@@ -93,6 +93,12 @@ int ref_silu_mul           (const RadArgs*, RadStream);
 int ref_swiglu_clamped     (const RadArgs*, RadStream);
 int ref_router_sigmoid_topk(const RadArgs*, RadStream);
 int ref_router_scored_topk(const RadArgs*, RadStream);
+int ref_router_scored_topk_vl(const RadArgs*, RadStream);
+/* DeepSeek-V4.1's vision tower: its own 2-D rotary (both axes one ladder) and the aligner's
+ * 3x3 zero-padded pack, plus the gate's per-row bias swap. */
+int ref_ds41_vit_rope2d(const RadArgs*, RadStream);
+int ref_ds41_pack3x3(const RadArgs*, RadStream);
+int ref_ds41_span_rows(const RadArgs*, RadStream);
 int ref_router_sigmoid_group_topk(const RadArgs*, RadStream);
 int ref_swiglu_step        (const RadArgs*, RadStream);
 int ref_dsa_pool(const RadArgs*, RadStream);
@@ -170,13 +176,10 @@ int ref_gemm_nt_q_gated    (const RadArgs*, RadStream);
 int ref_dflash_select      (const RadArgs*, RadStream);
 int ref_dflash_markov_greedy(const RadArgs*, RadStream);
 int ref_dflash_markov_greedy_f32(const RadArgs*, RadStream);
-int ref_dspark_rnn_markov_greedy(const RadArgs*, RadStream);
-int ref_markov_rnn_greedy(const RadArgs*, RadStream);
 int ref_dflash_tree        (const RadArgs*, RadStream);
 int ref_gram_accum         (const RadArgs*, RadStream);
 int ref_rmsnorm_had_quant_i8(const RadArgs*, RadStream);
 int ref_gated_had_quant_i8 (const RadArgs*, RadStream);
-int ref_gated_quant_i8    (const RadArgs*, RadStream);
 int ref_dequant            (const RadArgs*, RadStream);
 int ref_dequant_w4         (const RadArgs*, RadStream);
 
@@ -204,10 +207,12 @@ int ref_attn_cross         (const RadArgs*, RadStream);
 int ref_table_add          (const RadArgs*, RadStream);
 int ref_mix_rows           (const RadArgs*, RadStream);
 int ref_chan_stats         (const RadArgs*, RadStream);
-/* Unlimited-OCR's SAM tower: windowed attention with decomposed relative position (ref_sam_attn.cpp). */
+/* Unlimited-OCR's SAM tower: windowed attention with decomposed relative position
+ * (ref_sam_attn.cpp). */
 int ref_sam_attn           (const RadArgs*, RadStream);
 int ref_kv_store           (const RadArgs*, RadStream);
-/* the store of a streamed group: the host mirror always, the ring slot when the block is resident */
+/* the store of a streamed group: the host mirror always, the ring slot when the block is
+ * resident */
 int ref_kv_store_streamed  (const RadArgs*, RadStream);
 int ref_rope               (const RadArgs*, RadStream);
 int ref_position_scale     (const RadArgs*, RadStream);
@@ -369,6 +374,10 @@ int ref_gdn_kkt_solve      (const RadArgs*, RadStream);
 int ref_gdn_chunk_scan     (const RadArgs*, RadStream);
 int ref_gdn_recurrent_update(const RadArgs*, RadStream);
 int ref_gdn_conv_recurrent_update(const RadArgs*, RadStream);
+/* The decode trio over a tree verify (rad_drafter_tree): `spec_parent` appended. */
+int ref_gdn_conv_update_tree(const RadArgs*, RadStream);
+int ref_gdn_recurrent_update_tree(const RadArgs*, RadStream);
+int ref_gdn_conv_recurrent_update_tree(const RadArgs*, RadStream);
 int ref_gdn_gated_rmsnorm  (const RadArgs*, RadStream);
 
 /* ---- collectives */
@@ -446,6 +455,10 @@ REF_SHAPE_FN(ref_silu_mul);
 REF_SHAPE_FN(ref_swiglu_clamped);
 REF_SHAPE_FN(ref_router_sigmoid_topk);
 REF_SHAPE_FN(ref_router_scored_topk);
+REF_SHAPE_FN(ref_router_scored_topk_vl);
+REF_SHAPE_FN(ref_ds41_vit_rope2d);
+REF_SHAPE_FN(ref_ds41_pack3x3);
+REF_SHAPE_FN(ref_ds41_span_rows);
 REF_SHAPE_FN(ref_router_sigmoid_group_topk);
 REF_SHAPE_FN(ref_swiglu_step);
 REF_SHAPE_FN(ref_dsa_pool);
@@ -522,13 +535,10 @@ REF_SHAPE_FN(ref_gemm_nt_q_gated);
 REF_SHAPE_FN(ref_dflash_select);
 REF_SHAPE_FN(ref_dflash_markov_greedy);
 REF_SHAPE_FN(ref_dflash_markov_greedy_f32);
-REF_SHAPE_FN(ref_dspark_rnn_markov_greedy);
-REF_SHAPE_FN(ref_markov_rnn_greedy);
 REF_SHAPE_FN(ref_dflash_tree);
 REF_SHAPE_FN(ref_gram_accum);
 REF_SHAPE_FN(ref_rmsnorm_had_quant_i8);
 REF_SHAPE_FN(ref_gated_had_quant_i8);
-REF_SHAPE_FN(ref_gated_quant_i8);
 REF_SHAPE_FN(ref_dequant);
 REF_SHAPE_FN(ref_dequant_w4);
 
@@ -689,6 +699,9 @@ REF_SHAPE_FN(ref_gdn_kkt_solve);
 REF_SHAPE_FN(ref_gdn_chunk_scan);
 REF_SHAPE_FN(ref_gdn_recurrent_update);
 REF_SHAPE_FN(ref_gdn_conv_recurrent_update);
+REF_SHAPE_FN(ref_gdn_conv_update_tree);
+REF_SHAPE_FN(ref_gdn_recurrent_update_tree);
+REF_SHAPE_FN(ref_gdn_conv_recurrent_update_tree);
 REF_SHAPE_FN(ref_gdn_gated_rmsnorm);
 
 REF_SHAPE_FN(ref_all_reduce);

@@ -67,6 +67,9 @@ struct KernelRow {
     /* rad_kernel_chain said 2: its chained forms' acquire covers their scalar loads too, so their
      * packets need no acquire from the packet processor. */
     bool                 chain_fenced = false;
+    /* rad_kernel_fetches_rows: a row-gathering kernel reads the container's rows itself (its own
+     * row cache), so the page cache is not asked to prefetch them. False when unsaid. */
+    bool                 fetches_rows = false;
 };
 
 /* A kernel bound to one geometry, one domain and one variant, with init() already run. */
@@ -256,6 +259,7 @@ inline bool weight_file_direct(const WeightInfo& w, int world_size) {
            (w.decl.shard == RAD_SHARD_NONE || world_size <= 1);
 }
 
+
 struct BufferInfo {
     std::string name;
     RadBufDecl  decl{};
@@ -375,6 +379,10 @@ public:
     RadBuildCtx  ctx{};
     RadModelMeta meta{};
 
+    /* --control-vector-slots: hc_project's switch carries direction offsets, which the op oracle
+     * cannot follow (Ctx::oracle_before). Set by the engine after declare. */
+    bool cvec_slots = false;
+
     /* The step's logits buffer (rad_declare_logits). Zero when the plugin declared none, as an
      * encoder-only or embedding-only plugin does; the engine refuses to serve such a program at
      * startup. */
@@ -413,6 +421,11 @@ public:
         std::string module;
     };
     std::map<rad_weight, LoraReplacement> lora_replacements;
+    /* A generator's targeted modules (key) with a resolved reader on this rank that cannot apply
+     * the adapter's delta, and why (value). Captured once at the end of declaration, so
+     * POST /v1/loras/validate refuses a combination that would leave such a reader on the base
+     * weights; a module with no reader on this rank is not listed. */
+    std::map<std::string, std::string> lora_placement_issues;
 
     /* The declared draft head (rad_declare_drafter). `kind == RAD_DRAFT_NONE` when none, the
      * normal case: the engine then speculates with the scheduler's prompt-lookup drafter or not at
@@ -566,14 +579,14 @@ public:
 
 };
 
-/* Brilliance: the kernel whose relayout produces `w`'s stored form (the one at lay_op, lay_band,
- * lay_dom), or null when the weight is stored as it lies or the slot names nothing. */
+/* The kernel whose layout hook settled `w`'s stored form, or null when it is stored as is or
+ * widened. */
 inline const RadKernelInfo* weight_layout_kernel(const Program& prog, const WeightInfo& w) {
-    if (w.lay_op < 0 || w.lay_band < 0 || w.lay_dom < 0 || w.lay_dom >= RAD_N_DOMAINS ||
-        (size_t)w.lay_op >= prog.ops.size())
-        return nullptr;
+    if (w.identity || w.widen || w.lay_op < 0 || (size_t)w.lay_op >= prog.ops.size()) return nullptr;
     const OpInfo& op = prog.ops[(size_t)w.lay_op];
-    if ((size_t)w.lay_band >= op.bands.size()) return nullptr;
+    if (w.lay_band < 0 || (size_t)w.lay_band >= op.bands.size() || w.lay_dom < 0 ||
+        w.lay_dom >= RAD_N_DOMAINS)
+        return nullptr;
     const KernelRow* row = op.bands[(size_t)w.lay_band].dom[w.lay_dom].row;
     return row ? row->info : nullptr;
 }
@@ -762,6 +775,21 @@ struct Request {
      * keys on the uid, so a reload under the same name starts cold. */
     int32_t              lora_slot = -1;
     uint64_t             lora_uid = 0;
+    /* With --control-vector-slots, which slot's directions a projected request
+     * (SamplingParams::use_control_vector) takes (core/cvec.h, CvecSlots::Lease): the first
+     * element of its block in the table, the hash of the block's bytes, which keys its
+     * prefix-cache blocks, and the claim that keeps the block from being written. The scheduler
+     * drops the claim when it closes the request; the salt stays. All zero without slots. */
+    int32_t              cvec_offset = 0;
+    uint64_t             cvec_salt = 0;
+    bool                 cvec_add = false;
+    std::shared_ptr<void> cvec_hold;
+    /* Optional second stacked control-vector slot (applied right after pass 1 on every steered
+     * layer, e.g. project refusal then add style). Only valid with --control-vector-slots. */
+    bool                 cvec_on2 = false;
+    int32_t              cvec_offset2 = 0;
+    bool                 cvec_add2 = false;
+    std::shared_ptr<void> cvec_hold2;
     std::vector<int32_t> prompt;
     std::vector<int32_t> output;
     SamplingParams       sp;
@@ -829,6 +857,15 @@ struct Request {
      * quantum) and writes a checkpoint (Scheduler::plan_chunk), so following requests reuse the
      * whole head. /v1/systemone sets it on the first of several questions over one state. */
     int64_t              checkpoint_at = 0;
+    /* Where this prompt's rendered chat history ends, in prompt tokens: the template's generation
+     * prompt (the assistant prefix, and whatever a template puts before it, such as a reasoning
+     * effort block) follows it. 0 when unknown. The next turn of the conversation renders the same
+     * history and replaces the generation prompt with the reply, so it diverges from this prompt
+     * exactly here. Under --prefix-resume nearest the scheduler snapshots the linear state here
+     * (rounded down to its quantum) in place of the prompt's tail snapshot, which lies past that
+     * point (Scheduler::plan_chunk). Set by the server for a chat request
+     * (oai.cpp chat_history_end). */
+    int64_t              history_end = 0;
 
     /* Non-null: read the raw logits at these ids at the prompt's last position (TokenScores).
      * The request still samples the one token max_tokens allows; the caller discards it. */
@@ -881,6 +918,9 @@ struct Config {
      * collectives (RadBuildCtx::weight_prefetch_off), for an engine that shares its cards with
      * another server, where the second lane's read costs a queue switch every decode step. */
     bool  weight_prefetch = true;
+    /* --row-prefetch: read a host gather's table rows on the mapped tier ahead of or beside its
+     * kernel (runtime/rowprefetch.h); CtxDesc::row_prefetch. */
+    bool  row_prefetch = true;
     /* Smallest all-reduce message, in KiB, that the lossy wire compresses; smaller ones are sent
      * exact. Compression pays only when the transfer is bandwidth-bound: a decode step's handful
      * of residual rows costs more to rotate than it saves, while a prefill chunk is far larger.
@@ -905,6 +945,11 @@ struct Config {
      * steps for as long as a chunk step took) except under --deterministic, in KL mode and for a
      * generator; the Config default 0 is what a Scheduler built directly (tests) gets. */
     bool    prefill_interleave_set = false;
+    /* --long-prefill-token-threshold: cap a long prefill's chunk at N tokens while other
+     * requests exist. The effective cap is max(N, token budget / eligible requests), so a lone
+     * prefill still gets the whole budget. 0 (default) is off; this is the vLLM-style throttle
+     * that stops one long prompt from taking every token in a mixed step. */
+    int64_t long_prefill_token_threshold = 0;
     int64_t prefill_interleave = 0;    /* --prefill-interleave: decode-only steps between chunks;
                                         * -1 auto (Scheduler::interleave_steps) */
     /* --mixed-step-target-ms: soft duration target for a mixed prefill/decode step. The scheduler
@@ -954,8 +999,8 @@ struct Config {
     int64_t vram_weights_mib = 0;
     int64_t vram_kv_mib = 0;
     int64_t gpu_headroom_mib = 96;     /* --gpu-headroom-mib, left unclaimed on every card */
-    /* A fleet may replace that reserve on named cards (e.g. a desktop card). The single-model
-     * path has no broker, so the budget and each rank's pool plan need this map directly. */
+    /* memory.card-headroom-mib, by card index: what that card keeps free in place of
+     * gpu_headroom_mib (a card that drives a display). Set by the fleet; no flag sets it. */
     std::map<int, int64_t> card_headroom_mib;
     /* --gpu-memory-mib: claim this much of every card; 0 uses gpu_headroom_mib. Inverse of
      * headroom: N + headroom = the card, in MiB. Not with --gpu-headroom-mib. */
@@ -963,9 +1008,10 @@ struct Config {
     /* --kv-cache-dtype bf16|i8|fp8. i8 keeps K and V as int8 codes with one f16 scale each per
      * (token, head) (abi/rad_builder.h); it halves the per-token cost, most of the KV pool at
      * production context. fp8 is an E4M3 cache, served only where the plugin's probe says so
-     * (RadArchProbe::kv_fp8_ok: GLM-5.3's latent attention). Each changes the model's output
-     * slightly, so it is explicit and bf16 is the default. No "auto": it would always resolve to
-     * bf16 and only add another name. */
+     * (RadArchProbe::kv_fp8_ok: GLM-5.3's latent attention; DeepSeek-V4.1's compressed latent
+     * and index keys, which E4M3 entries hold exactly). i8 and GLM-5.3's fp8 change the model's
+     * output slightly, so the dtype is explicit and bf16 is the default. No "auto": it would
+     * always resolve to bf16 and only add another name. */
     std::string kv_cache_dtype = "bf16";
     std::string state_cache_dtype = "f32";   /* --state-cache-dtype: f32 | f16 */
     /* --kv-resident N: tokens of the sparse attention group's context its VRAM ring holds
@@ -1049,6 +1095,12 @@ struct Config {
      * default on. The graph is declared once, so this flag is the deployment's only decision about
      * whether the op exists at all; the value names the startup switch. */
     std::string control_vector = "disabled";
+    /* --control-vector was given: without it, --control-vector-slots turns the feature on with
+     * the default off. */
+    bool control_vector_given = false;
+    /* --control-vector-slots: 0 is the one vector found at startup; N holds N vectors on each
+     * card, uploaded and replaced while serving (core/cvec.h, CvecSlots). */
+    int control_vector_slots = 0;
     /* --control-vector-variant NAME: a second name for this model, listed as MODEL:NAME the way an
      * adapter is, whose requests run with the vector on whatever the default; the model's own name
      * keeps the default. Empty -- the default -- lists nothing, so a deployment that does not pick
@@ -1116,6 +1168,12 @@ struct Config {
      *   at its last quantum boundary. Up to a chunk less is re-prefilled a turn, and a hit can
      *   differ from a cold run in the last bits (a near-tie in greedy text). */
     bool    prefix_exact = true;
+    /* --checkpoint-draft-window: a block drafter's window KV group (a windowed DFlash/DSpark block,
+     * such as Inkling 2's DFlash2) also rides in the checkpoint slots of a model WITH
+     * linear state, so a prefix hit restores it instead of capping the hit for draft refill. Costs one
+     * drafter window of pinned host memory per slot (auto sizing then holds fewer slots). Off by
+     * default. Needs the prefix cache and --checkpoint-interval > 0. */
+    bool    checkpoint_draft_window = false;
     /* geometric-backoff | tip-only | keep-all. §19.1 records the default as unmeasured;
      * core/mem/prefix.h ships the two extremes so they can be compared. */
     std::string checkpoint_policy = "geometric-backoff";
@@ -1170,6 +1228,33 @@ struct Config {
      * (rad_drafter_tree), whose nodes are verify rows every drafting sequence pays for. Ignored
      * without a drafter that declares a short block. */
     int64_t draft_short_from = -1;      /* --draft-short-from */
+    /* --draft-max-lanes K: a block drafter drafts only while at most K sequences decode; above K
+     * the step is the plain target step (no query pass, no drafts proposed) and drafting resumes
+     * when the load falls back. The context pass still runs, so the drafter's KV stays whole. 0
+     * (the default) never gates. Ignored without a block drafter. */
+    int64_t draft_max_lanes = 0;        /* --draft-max-lanes */
+    /* --draft-min-accept X: a block drafter stops proposing for a sequence whose smoothed tokens
+     * per verify step (1 + accepted drafts) is below X, resumes above X + 0.4, and while stopped
+     * proposes one block after 128 generated tokens to measure again (doubling after a failed
+     * probe, up to 1024). 0 (default) never gates. */
+    double  draft_min_accept = 0.0;     /* --draft-min-accept */
+    /* --draft-depth0: under --draft-window adaptive the window may also choose depth 0 (no query
+     * pass, no verify row) where the measured plain step emits more tokens a millisecond than the
+     * drafting depth (DraftController). --draft-probe N: a step at the drafting depth every N cycles
+     * at 0 keeps that estimate measured; --draft-probe-backoff N doubles the interval after each
+     * probe that leaves 0 in place, up to N doublings. Off by default. */
+    bool    draft_depth0 = false;
+    int     draft_probe = 16;
+    int     draft_probe_backoff = 0;
+    /* --draft-hybrid: beside a chain draft head, a sequence whose prompt lookup matches at least
+     * --draft-hybrid-match tokens back verifies the lookup's proposal instead of the head's (the
+     * scheduler's hybrid_). Off by default. */
+    bool    draft_hybrid = false;
+    int     draft_hybrid_match = 8;
+    /* --dspark-walk: DeepSeek-V4.1's DSpark drafter walks its Markov tables over the whole
+     * vocabulary (RadBuildCtx::dspark_walk). Off by default: the walk re-ranks the head's top
+     * candidates. */
+    bool    dspark_walk = false;
 
     /* --draft-coupling off|on: a linear serial drafter (or DFlash2's block walk) samples its
      * proposals and the sampler applies the maximal coupling at the verify
@@ -1415,6 +1500,9 @@ struct Config {
      * directory) carries, for chat rendering and for the reply format derived from it (reasoning
      * markers, tool calls). Empty serves the container's. */
     std::string override_chat_template;
+    /* Brilliance: --override-add-bos true|false. -1 (not given) keeps the container's add-BOS rule;
+     * 0 or 1 replaces it at load (vocab_override_add_bos, core/text/tokenizer.h). */
+    int     override_add_bos = -1;
 
     bool    debug_graph = false;
     bool    debug_selection = false;
@@ -1430,11 +1518,15 @@ struct Config {
      * rank the expert plane, instead of the container's activation profile. Empty serves the
      * container's profile. */
     std::string expert_profile;
-    bool    expert_profile_given = false;
+    /* --expert-split LIST: the routed experts a layer each rank holds, in rank order
+     * (RadBuildCtx::expert_split, arch/common/rad_expert_split.h); empty is the even split. */
+    std::string expert_split;
+    /* --weight-sidecar FILE: a container whose entries replace the model container's of the same
+     * name and logical shape in another encoding (Engine::open_weight_sidecar); empty is none. */
+    std::string weight_sidecar;
     /* --expert-pin-top F: pin the hottest F of the routed experts (0 < F <= 1) by the profile's
      * share, keeping them resident: heat never demotes them. 0 is off. */
     float   expert_pin_top = 0.0f;
-    bool    expert_pin_top_given = false;
     /* --draft-expert-placement auto|host. `host` pins a draft head's (MTP/DSpark) routed experts
      * in the host pool before any strategy runs, read in place like a pooled expert, so they fit
      * beside a trunk that already fills the card. `auto` (the default) leaves them to the

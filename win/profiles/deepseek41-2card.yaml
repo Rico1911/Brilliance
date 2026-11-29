@@ -3,8 +3,9 @@
 # routed experts: each rank keeps what fits on its card, then in its share of a pinned host pool, and
 # the rest in ordinary RAM, repacked once at load; the file on disk is the fallback for what RAM
 # does not hold. A short-context baseline: 4,096 tokens, one request, a bf16 KV cache, plain decoding.
-# Runs, not yet qualified: it loads, serves plain completions and chat with thinking on and off,
-# and stops cleanly on Ctrl-Break. No soak, stop or concurrency checks have run on it.
+# Runs, not yet qualified: it loads, serves raw completions (with the BOS this profile adds) and
+# chat with thinking on and off, and stops cleanly on Ctrl-Break. No soak, stop or concurrency
+# checks have run on it.
 #
 # What the settings do:
 #   placement: expert_tiered      each rank's 192 routed experts a layer go to its card first, then
@@ -30,6 +31,13 @@
 #   ngram-placement: disk         the 103 GiB Engram table stays in the container's file mapping;
 #                                 each step reads the rows it needs from it on the host.
 #   deterministic: true           placement is fixed at load.
+#   override-add-bos: true        raw prompts (/completion, /v1/completions) get the BOS token in
+#                                 front. The model expects it, but its reference tokenizer adds
+#                                 none (tokenizer_config.json: add_bos_token false), so neither does
+#                                 the container; without it a raw prompt degenerates into repeated
+#                                 filler. Chat is unaffected: its template writes the BOS. A prompt
+#                                 that already opens with <｜begin▁of▁sentence｜> gets no second
+#                                 one. Served without this profile, send that token yourself.
 #   kernels: libr4d,libref        the card kernels, and the reference library for the host-side
 #                                 rows (libavx has no rows for this model's new ops yet).
 #
@@ -84,5 +92,6 @@ models:
     num-speculative-tokens: 0
     ngram-placement: disk
     deterministic: true
+    override-add-bos: true
     # weight-prefetch off: Windows TP2 A/B on flashnext-2card-fast (prefetch-ab, 2026-11-22): update p50 18.2 -> 13.1 ms, combined decode +37%, greedy output identical; same host-staged collective path.
     weight-prefetch: off

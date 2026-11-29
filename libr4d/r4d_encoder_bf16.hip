@@ -797,6 +797,7 @@ __global__ __launch_bounds__(kLrThreads) void attn_local_rel_kernel(
 
 // ============================================================== launchers
 
+// act: 0 silu, 1 gelu (erf), 2 gelu_tanh, 3 sigmoid, 4 quick_gelu (sigmoid(bf16(1.702*a))), 5 relu.
 static int act_mul_launch(long long a, long long b, long long y, int M, int n, int act, int a_ld, int b_ld,
                           int y_ld, long long stream, bool chain) {
     if (!a || !b || !y) return -1;
@@ -818,12 +819,6 @@ static int act_mul_launch(long long a, long long b, long long y, int M, int n, i
 #undef R4D_AM
     if (emit_rc != RAD_OK) return -4;
     return hipGetLastError() == hipSuccess ? 0 : -4;
-}
-
-// act: 0 silu, 1 gelu (erf), 2 gelu_tanh, 3 sigmoid, 4 quick_gelu (sigmoid(bf16(1.702*a))), 5 relu.
-extern "C" int r4d_act_mul_bf16(long long a, long long b, long long y, int M, int n, int act, int a_ld, int b_ld,
-                                int y_ld, long long stream) {
-    return act_mul_launch(a, b, y, M, n, act, a_ld, b_ld, y_ld, stream, false);
 }
 
 extern "C" int r4d_seg_mean_bf16(long long x, long long cu, long long y, int S, int n, int x_ld, int y_ld,

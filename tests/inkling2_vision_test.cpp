@@ -38,9 +38,7 @@ struct RefTable {
 const RefTable& ref_table() {
     static RefTable t = [] {
         RefTable r;
-        /* RAD_INK2V_KERNELS names another kernel library (libavx.so) to run the same ops through. */
-        const char* lib = std::getenv("RAD_INK2V_KERNELS");
-        const std::string file = lib ? lib : "libref.so";
+        const std::string file = "libref.so";
         std::vector<std::string> paths;
         if (const char* home = std::getenv("RADIANCE_HOME")) paths.push_back(std::string(home) + "/kernels/" + file);
         paths.push_back("build/radiance_home/kernels/" + file);

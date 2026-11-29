@@ -72,8 +72,8 @@ int copy_vocab(RadWriter& writer, const RadFile& base, bool aux) {
     const VocabSection section = aux ? base.aux_vocab() : base.vocab();
     if (!section) return RAD_OK;
     if (section.h->flags & ~uint64_t(RAD_VOCAB_IGNORE_MERGES)) {
-        RAD_ERR("--add-vision: the container's %svocabulary carries flags 0x%llx this tool does not "
-                "copy", aux ? "auxiliary " : "", (unsigned long long)section.h->flags);
+        RAD_ERR("--add-vision: the container's %svocabulary carries flags 0x%llx this tool "
+                "does not copy", aux ? "auxiliary " : "", (unsigned long long)section.h->flags);
         return RAD_E_UNSUPPORTED;
     }
     VocabBuild vocab;
@@ -356,7 +356,8 @@ int rad_add_gemma4_vision(const std::string& base_path, const std::string& input
         if (job.base) {
             for (uint32_t k = 0; k < job.base->n_planes; ++k) {
                 const RadFilePlane& plane = base.plane(*job.base, (int)k);
-                if (writer.plane_bytes(job.index, (int)k) != (int64_t)plane.bytes) return RAD_E_FORMAT;
+                if (writer.plane_bytes(job.index, (int)k) != (int64_t)plane.bytes)
+                    return RAD_E_FORMAT;
                 for (int64_t off = 0; off < (int64_t)plane.bytes; off += chunk) {
                     const int64_t n = std::min(chunk, (int64_t)plane.bytes - off);
                     RAD_TRY(base.read_at(buf.data(), n, plane.offset + off));

@@ -668,7 +668,8 @@ static void prefetch_plane_rows(const RadArgs* a, const RadTensor& cd, const Rad
  * decode once imported as planes (libquant/lq_ggml_planes.h), product for product. Padding, bounds
  * and `vocab_offset` behave as embed_lookup's. */
 int ref_embed_lookup_planes(const RadArgs* a, RadStream) {
-    if (a->n_t < 5 || !rad_arg_in(a, 0) || !rad_arg_in(a, 1) || !rad_arg_in(a, 2) || !rad_arg_in(a, 4))
+    if (a->n_t < 5 || !rad_arg_in(a, 0) || !rad_arg_in(a, 1) || !rad_arg_in(a, 2) ||
+        !rad_arg_in(a, 4))
         return RAD_E_INVAL;
     const RadTensor &tok = a->t[0], &cd = a->t[1], &sc = a->t[2], &tb = a->t[3], &x = a->t[4];
     const bool tab = tb.data != nullptr;
@@ -679,10 +680,12 @@ int ref_embed_lookup_planes(const RadArgs* a, RadStream) {
         cd.shape[1] != E || sc.rank != 2 || sc.shape[0] < V || sc.shape[1] != E / G)
         return RAD_E_SHAPE;
     const uint32_t cdt = cd.dtype;
-    const int bits = (cdt == RAD_U4 || cdt == RAD_I4) ? 4 : (cdt == RAD_U8 || cdt == RAD_I8) ? 8 : 0;
+    const int bits = (cdt == RAD_U4 || cdt == RAD_I4) ? 4 : (cdt == RAD_U8 || cdt == RAD_I8) ? 8
+        : 0;
     if (!bits) return RAD_E_DTYPE;
     /* A table is indexed by an unsigned code and must hold every one of them. */
-    if (tab && (cdt == RAD_I4 || cdt == RAD_I8 || numel(&tb) < (int64_t)1 << bits)) return RAD_E_DTYPE;
+    if (tab && (cdt == RAD_I4 || cdt == RAD_I8 || numel(&tb) < (int64_t)1 << bits))
+        return RAD_E_DTYPE;
     const int64_t rb = rad_dtype_bytes(cdt, E);
     const int64_t M = numel(&x) / E;
     if (rb <= 0 || M <= 0 || numel(&tok) < M) return RAD_E_SHAPE;
@@ -730,10 +733,12 @@ int ref_embed_lookup_planes(const RadArgs* a, RadStream) {
  */
 int ref_embed_lookup_q(const RadArgs* a, RadStream) {
     /* `scale` (operand 2) is optional; the other three are required. */
-    if (a->n_t < 4 || !rad_arg_in(a, 0) || !rad_arg_in(a, 1) || !rad_arg_in(a, 3)) return RAD_E_INVAL;
+    if (a->n_t < 4 || !rad_arg_in(a, 0) || !rad_arg_in(a, 1) || !rad_arg_in(a, 3))
+        return RAD_E_INVAL;
     const RadTensor* sc = &a->t[2];
     /* An absent scale is 1, so a plain bf16 n-gram embedding read in place from a container takes
-     * the same op and host path, keeping a table too large for any device pool on the mapped tier. */
+     * the same op and host path, keeping a table too large for any device pool on the mapped
+     * tier. */
     const float scale = sc->data && numel(sc) >= 1 ? ldt(sc, 0) : 1.0f;
     /* With one entry per table row (`n_vocab` of them) the scale is per row: x[m] =
      * decode(wte[id]) * scale[id - vocab_offset], the product in f32 rounded once. One entry keeps

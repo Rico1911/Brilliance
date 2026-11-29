@@ -24,6 +24,21 @@
         "quoted_licence_sections": [["10. Additional Commercial Terms.", "END OF TERMS AND CONDITIONS"]]
       }
     },
+    "hy4-flash-iqr-v4-u4": {
+      "file": "keptn/hy4-flash-iqr-v4/hy4-flash-iqr-v4-u4.rad",
+      "licence": "tencent-hy-1.0",
+      "gated": false,
+      "index_row": "Hy4-flash",
+      "use_restrictions": [
+        "A Model-as-a-Service business needs a separate written licence from Tencent before use when its worldwide revenue exceeds US$50 million in 12 months, or in a product or service with more than 100 million monthly active users, except qualifying internal use.",
+        "Keep the licence, the copyright and attribution notices and the NOTICE file with copies and derivative works."
+      ],
+      "terms": {
+        "heading": "Hy4-flash",
+        "required_text": ["By using Hy4-flash here you agree to its licence.", "hy_partners@tencent.com"],
+        "quoted_licence_sections": [["10. Additional Commercial Terms.", "END OF TERMS AND CONDITIONS"]]
+      }
+    },
     "gemma4-12b": {
       "file": "keptn/gemma4-12b-i8g/gemma4-12b-i8g.rad",
       "licence": "apache-2.0",
@@ -64,6 +79,56 @@
         ]
       }
     },
+    "embeddinggemma2": {
+      "file": "google/embeddinggemma-2/embeddinggemma2-bf16.rad",
+      "licence": "apache-2.0",
+      "gated": false,
+      "index_row": "EmbeddingGemma 2 (embeddings)",
+      "use_restrictions": [
+        "Deployments must adhere to the Gemma Prohibited Use Policy."
+      ],
+      "terms": {
+        "heading": "EmbeddingGemma 2 (embeddings)",
+        "required_text": [
+          "By using EmbeddingGemma 2 here you agree to follow the Gemma Prohibited Use Policy",
+          "https://ai.google.dev/gemma/prohibited_use_policy"
+        ]
+      }
+    },
+    "qwen3-asr-1.7b": {
+      "file": "hf/Qwen/Qwen3-ASR-1.7B-hf",
+      "licence": "apache-2.0",
+      "gated": false,
+      "index_row": "Qwen3-ASR 1.7B (transcription)",
+      "use_restrictions": []
+    },
+    "sdxl-base-1.0": {
+      "file": "stabilityai/stable-diffusion-xl-base-1.0/sdxl-base-1.0-bf16.rad",
+      "licence": "creativeml-openrail-pp-m",
+      "gated": false,
+      "index_row": "SDXL base 1.0 (pictures)",
+      "use_restrictions": [
+        "Pass through paragraph 5 of the licence and its Attachment A use restrictions, and require every user to comply with them."
+      ],
+      "terms": {
+        "heading": "SDXL base 1.0 (pictures)",
+        "required_text": [
+          "they are an enforceable part of these terms",
+          "You shall require all of Your users who use the Model or a Derivative of the Model to comply with the terms of this paragraph (paragraph 5).",
+          "Use Restrictions"
+        ]
+      }
+    },
+    "nemotron-3.5-rerank-8b": {
+      "file": "hf/nvidia/Nemotron-3.5-Rerank-8B-BF16",
+      "licence": "openmdw-1.1",
+      "notices": [
+        "nemotron-3.5-rerank-notice"
+      ],
+      "gated": false,
+      "index_row": "Nemotron 3.5 Rerank 8B (rerank)",
+      "use_restrictions": []
+    },
     "minicpm5-2b": {
       "file": "StillDeadcode/minicpm5-2b-iq8r/minicpm5-2b-iq8r.rad",
       "licence": "apache-2.0",
@@ -71,15 +136,8 @@
       "index_row": "MiniCPM5-2B",
       "use_restrictions": []
     },
-    "inkling2-mini-iq8r": {
-      "file": "StillDeadcode/inkling-2-mini-iq8r/inkling-2-mini-iq8r.rad",
-      "licence": "apache-2.0",
-      "gated": false,
-      "index_row": "Inkling 2 Mini",
-      "use_restrictions": []
-    },
-    "inkling2-mini-dspark": {
-      "file": "gostar77/inkling2-mini-i8-dspark-radiance/inkling2-mini-i8-vl-dspark.rad",
+    "inkling2-mini-iq4r-v4": {
+      "file": "StillDeadcode/inkling-2-mini-iq4r-v4/inkling-2-mini-iq4r-v4.rad",
       "licence": "apache-2.0",
       "gated": false,
       "index_row": "Inkling 2 Mini",
@@ -152,6 +210,30 @@
     }
   },
   "profiles": {
+    "embeddinggemma2-1card": {
+      "support": "Qualified",
+      "models": {
+        "embeddinggemma2": "embeddinggemma2"
+      }
+    },
+    "qwen3-asr-1card": {
+      "support": "Qualified",
+      "models": {
+        "qwen3-asr": "qwen3-asr-1.7b"
+      }
+    },
+    "sdxl-1card": {
+      "support": "Qualified",
+      "models": {
+        "sdxl": "sdxl-base-1.0"
+      }
+    },
+    "nemotron-rerank-1card": {
+      "support": "Qualified",
+      "models": {
+        "nemotron-rerank": "nemotron-3.5-rerank-8b"
+      }
+    },
     "deepseek41-2card": {
       "support": "Runs, not yet qualified",
       "models": {
@@ -180,6 +262,24 @@
       "support": "Preview",
       "models": {
         "hy4-flash": "hy4-flash-iqr-v4-u3"
+      }
+    },
+    "hy4-2card-u4": {
+      "support": "Preview",
+      "models": {
+        "hy4-flash": "hy4-flash-iqr-v4-u4"
+      }
+    },
+    "hy4-4card-dfly-u4": {
+      "support": "Preview",
+      "models": {
+        "hy4-flash": "hy4-flash-iqr-v4-u4"
+      }
+    },
+    "flashnext-1card": {
+      "support": "Preview",
+      "models": {
+        "qwen3.8-next-flash": "qwen3.8-next-flash"
       }
     },
     "flashnext-2card": {
@@ -230,16 +330,10 @@
         "minicpm5-2b": "minicpm5-2b"
       }
     },
-    "inkling2-mini-1card": {
-      "support": "Supported",
+    "inkling2-mini-iqr-v4-1card": {
+      "support": "Preview",
       "models": {
-        "inkling2-mini": "inkling2-mini-iq8r"
-      }
-    },
-    "inkling2-mini-dspark-1card": {
-      "support": "Supported",
-      "models": {
-        "inkling2-mini-dspark": "inkling2-mini-dspark"
+        "inkling2-mini": "inkling2-mini-iq4r-v4"
       }
     },
     "qwen-image-1card": {
@@ -282,7 +376,12 @@
       "support": "Preview",
       "models": {
         "deepseek41-2card": "deepseek-v4.1-flash",
+        "embeddinggemma2-1card": "embeddinggemma2",
+        "nemotron-rerank-1card": "nemotron-3.5-rerank-8b",
+        "qwen3-asr-1card": "qwen3-asr-1.7b",
+        "sdxl-1card": "sdxl-base-1.0",
         "deepseek41-4card": "deepseek-v4.1-flash",
+        "flashnext-1card": "qwen3.8-next-flash",
         "flashnext-2card": "qwen3.8-next-flash",
         "flashnext-2card-512k": "qwen3.8-next-flash",
         "flashnext-2card-fast": "qwen3.8-next-flash",
@@ -291,9 +390,10 @@
         "gemma4-31b-1card": "gemma4-31b",
         "hy4-2card": "hy4-flash-iqr-v4-u3",
         "hy4-2card-dfly": "hy4-flash-iqr-v4-u3",
+        "hy4-2card-u4": "hy4-flash-iqr-v4-u4",
         "hy4-4card-dfly": "hy4-flash-iqr-v4-u3",
-        "inkling2-mini-1card": "inkling2-mini-iq8r",
-        "inkling2-mini-dspark-1card": "inkling2-mini-dspark",
+        "hy4-4card-dfly-u4": "hy4-flash-iqr-v4-u4",
+        "inkling2-mini-iqr-v4-1card": "inkling2-mini-iq4r-v4",
         "ltx-2.5-1card": "ltx-2.5",
         "minicpm5-2b-1card": "minicpm5-2b",
         "qwen-image-1card": "qwen-image",

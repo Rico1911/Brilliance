@@ -159,9 +159,11 @@ GgufFile::~GgufFile() { close(); }
 
 void GgufFile::close() {
     if (base_) {
-        ::munmap(const_cast<uint8_t*>(base_), (size_t)file_bytes_);
+        if (owned_.empty()) ::munmap(const_cast<uint8_t*>(base_), (size_t)file_bytes_);
         base_ = nullptr;
     }
+    owned_.clear();
+    owned_.shrink_to_fit();
     kv_.clear();
     tensors_.clear();
     kv_index_.clear();
@@ -197,7 +199,24 @@ int GgufFile::open(const char* path) {
     }
     base_ = static_cast<const uint8_t*>(m);
     file_bytes_ = (uint64_t)st.st_size;
-    /* Every refusal from here on unmaps the file. */
+    return parse();
+}
+
+int GgufFile::open_memory(std::vector<uint8_t> bytes, const std::string& label) {
+    close();
+    path_ = label;
+    if (bytes.empty()) {
+        RAD_ERR("gguf: %s is empty", path_.c_str());
+        return RAD_E_IO;
+    }
+    owned_ = std::move(bytes);
+    base_ = owned_.data();
+    file_bytes_ = owned_.size();
+    return parse();
+}
+
+int GgufFile::parse() {
+    /* Every refusal releases the bytes. */
     auto fail = [this] {
         close();
         return RAD_E_FORMAT;
@@ -361,6 +380,9 @@ int GgufFile::open(const char* path) {
     }
 
     data_off_ = align_up((int64_t)c.off, (int64_t)alignment_);
+    /* A split GGUF's first shard may carry the metadata alone (llama.cpp's gguf-split); its padded
+     * data section then starts past the end of the file and holds nothing, which is not damage. */
+    if (data_off_ > file_bytes_ && tensors_.empty()) data_off_ = file_bytes_;
     if (data_off_ > file_bytes_) {
         RAD_ERR("gguf: %s: data section starts at %llu, past the end of a %llu-byte file",
                 path_.c_str(), (unsigned long long)data_off_, (unsigned long long)file_bytes_);

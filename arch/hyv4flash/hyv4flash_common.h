@@ -6,7 +6,7 @@
 #define HYV4FLASH_COMMON_H
 
 #include <arch/rad_arch.h>
-#include <arch/rad_fp8.h>
+#include <arch/rad_linear.h>
 
 #include <cmath>
 #include <cstdio>
@@ -230,7 +230,7 @@ inline RadOperand rope_pos_of(const Shape& s, const RadBatch* batch, int64_t T) 
  * The trunk is bf16 wherever a recipe left it so; a linear a recipe made int8 (`i8*bf16[1x128]`,
  * rotated `/fwht128` or not, IQ8R) or one of the forms an i8a8h GEMM decodes (the IQR trellis at
  * u5 and its kin, the rotated four- and five-bit asymmetric ones) reads int8 activation codes,
- * which it writes itself from its input's bf16 plane (LinearFP8's op_q: quant_act_i8g, or
+ * which it writes itself from its input's bf16 plane (LinearQ's op_q: quant_act_i8g, or
  * had_quant_act_i8g for a rotated weight) right in front of its GEMM. No producer of this graph
  * writes codes, so one scratch pair a width K serves every such linear of the rank: [max_tok, K]
  * int8 and its f32 scales, declared at the first one of that K (`Codes`, one a builder; a pair is
@@ -356,7 +356,7 @@ inline bool dual_fuse_on() { return fuse_on("RADIANCE_HY4_FUSE_QPROJ"); }
  * is then two of its 16-row tiles or one. A part's N must be a whole number of them. */
 inline int64_t dual_block_rows(int64_t n) { return n >= 4096 ? 32 : 16; }
 
-/* MoeFP8's fused selection and sort (Config::router_fuse). Off: RADIANCE_HY4_ROUTER_FUSE=0. */
+/* MoeQ's fused selection and sort (Config::router_fuse). Off: RADIANCE_HY4_ROUTER_FUSE=0. */
 inline bool router_fuse_on() {
     const char* e = std::getenv("RADIANCE_HY4_ROUTER_FUSE");
     return !(e && *e && std::strcmp(e, "0") == 0);
@@ -382,11 +382,11 @@ inline CodeForm code_form(RadBuilder* b, const char* wn) {
     return f;
 }
 
-/* A trunk linear: LinearFP8 at the encoding its weight is stored in (a plain bf16 GEMM, or the
- * int8 forms above over the rank's scratch pair), with LinearFP8's declare and step. */
-struct Lin : LinearFP8 {
+/* A trunk linear: LinearQ at the encoding its weight is stored in (a plain bf16 GEMM, or the
+ * int8 forms above over the rank's scratch pair), with LinearQ's declare and step. */
+struct Lin : LinearQ {
     rad_buf q8 = 0, s8 = 0;
-    int64_t g8 = RAD_FP8_BLOCK;
+    int64_t g8 = RAD_SCALE_GROUP;
     CodeForm form{};
     /* Set before declare. `lead`: this linear opens a shared input (a tag naming the role, e.g.
      * "attn_in"), quantising into that role's own pair. `feed`: it reads the codes `feed` wrote
@@ -395,7 +395,7 @@ struct Lin : LinearFP8 {
      * caller declared after checking the form (Lin::code_form). */
     const char* lead = nullptr;
     const Lin* feed = nullptr;
-    const ActFP8* fed_codes = nullptr;
+    const ActQ* fed_codes = nullptr;
     bool fed = false;   /* declared without a quantiser: its codes come from `feed` or `fed_codes` */
     /* The pair's launch (`gemm_nt_q_dual`, K-02): `op_dual` over this Lin's weight and `w2`'s, both
      * products written where their own launches write them -- this Lin's into its `y`, the mate's
@@ -409,12 +409,12 @@ struct Lin : LinearFP8 {
     /* The heights a pair's launch serves: the GEMV's, one token a step. The pair is two launches'
      * launch and ramp cost, which only the GEMV pays; a wider pass keeps both Lins' launches. */
     static constexpr int64_t kDualMaxM = 1;
-    /* This Lin's weight encoding as LinearFP8 read it: a pair's launch reads one form's codes for
+    /* This Lin's weight encoding as LinearQ read it: a pair's launch reads one form's codes for
      * both weights, so the two must be one encoding -- its planes' runs and row-blocks included,
      * which is what rad_enc_equal sees and what the fold needs to agree on. */
     RadEncoding wenc{};
-    ActFP8 with_codes(const ActFP8& a) const {
-        ActFP8 r = a;
+    ActQ with_codes(const ActQ& a) const {
+        ActQ r = a;
         if (q8 && !r.q8) {
             r.q8 = q8;
             r.s8 = s8;
@@ -431,7 +431,7 @@ struct Lin : LinearFP8 {
     }
     int declare(RadBuilder* b, Names& nm, const Geom& g, const char* base, int64_t n_out,
                 int64_t n_in, int shard, RadWeightGroup grp,
-                std::initializer_list<const char*> src, const ActFP8& a, rad_buf y,
+                std::initializer_list<const char*> src, const ActQ& a, rad_buf y,
                 int64_t max_rows = 0, std::initializer_list<int64_t> row_parts = {},
                 int64_t span_lo = 0, int64_t span_hi = 0) {
         const char* wn = nm.f("%s.weight", base);
@@ -482,7 +482,7 @@ struct Lin : LinearFP8 {
             ++c->n_linear;
             if (fed) ++c->n_fed;
         }
-        return LinearFP8::declare(b, nm, gl, base, n_out, n_in, shard, grp, src, with_codes(a), y,
+        return LinearQ::declare(b, nm, gl, base, n_out, n_in, shard, grp, src, with_codes(a), y,
                                   max_rows, row_parts, span_lo, span_hi);
     }
     /* One launch over this Lin's weight and `mate`'s, both over the codes this Lin's input was
@@ -519,7 +519,7 @@ struct Lin : LinearFP8 {
     }
     /* The pair's launch: this Lin's quantiser (it owns the codes then) and one GEMM over both
      * weights into both products. */
-    void dual_step(RadCtx* c, const ActFP8& a, rad_buf y, int64_t T, int64_t r0, int64_t rows,
+    void dual_step(RadCtx* c, const ActQ& a, rad_buf y, int64_t T, int64_t r0, int64_t rows,
                    int64_t y0, bool codes_ready) const {
         if (rows <= 0) rows = T - r0;
         const int64_t yr = y0 < 0 ? r0 : y0;
@@ -531,14 +531,14 @@ struct Lin : LinearFP8 {
                     brow_slice(y, yr, rows, N), RAD_W(w2), RAD_W(ws2),
                     brow_slice(dual_y, yr, rows, dual_n));
     }
-    void step(RadCtx* c, const ActFP8& a, rad_buf y, int64_t T, int64_t r0 = 0, int64_t rows = 0,
+    void step(RadCtx* c, const ActQ& a, rad_buf y, int64_t T, int64_t r0 = 0, int64_t rows = 0,
               int64_t y0 = -1, bool codes_ready = false) const {
         const int64_t n = rows > 0 || !T ? rows : T - r0;
         /* The pair's second Lin: within the band the first Lin's launch writes this product. */
         if (dual_mate && n <= kDualMaxM) return;
-        const ActFP8 in = with_codes(a);
+        const ActQ in = with_codes(a);
         if (op_dual && n <= kDualMaxM) return dual_step(c, in, y, T, r0, rows, y0, codes_ready);
-        LinearFP8::step(c, in, y, T, r0, rows, y0, codes_ready);
+        LinearQ::step(c, in, y, T, r0, rows, y0, codes_ready);
     }
 };
 
@@ -713,10 +713,10 @@ struct Junction {
     /* G-3b: the rotated int8 codes of the next block's input norm (had_quant_act_i8g's, group 128)
      * this junction writes beside `xn`, so the readers of `xn` issue no quantiser; unset (q8 0) where
      * the chain runs or the junction does not write them. */
-    ActFP8 codes{};
+    ActQ codes{};
     explicit operator bool() const { return op != 0; }
     /* The codes the readers of xn find, or null. */
-    const ActFP8* codes_if() const { return op && codes.q8 ? &codes : nullptr; }
+    const ActQ* codes_if() const { return op && codes.q8 ? &codes : nullptr; }
     /* Whether the second lane may take this junction's reduction (the narrow twin exists). */
     bool pipe_ok() const { return op_reduce_ov != 0; }
 

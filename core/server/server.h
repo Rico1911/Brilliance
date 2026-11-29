@@ -14,6 +14,7 @@
  */
 #pragma once
 #include <functional>
+#include "cvec.h"
 #include "http.h"
 #include "iface.h"
 #include "laya.h"
@@ -84,7 +85,23 @@ struct Deps {
         std::function<bool()>        available;
         std::function<bool()>        get_default;
         std::function<void(bool)>    set_default;
+        std::function<bool()>        is_add;
         std::function<std::string()> json;
+        /* --control-vector-slots (core/cvec.h, CvecSlots); all null without it, and the single
+         * vector above is the whole feature. With it a request's `control_vector` may name a
+         * slot, `acquire` claims the one a request runs with, and the rest serve
+         * /admin/control-vectors. Their results are CvecSlots' (RAD_E_*), the error text in the
+         * last argument. */
+        std::function<int(const std::string&, CvecSlots::Lease*, std::string*)> acquire;
+        /* Turns the runtime default on if the `default` slot is ready (CvecSlots). */
+        std::function<int(std::string*)> enable_default;
+        std::function<std::string()> list;
+        std::function<int(const std::string&, std::vector<uint8_t>, const CvecTune&,
+                          std::string*)> upload;
+        std::function<int(const std::string&, const std::string&, const CvecTune&,
+                          std::string*)> upload_path;
+        std::function<int(const std::string&, const CvecTune&, std::string*)> retune;
+        std::function<int(const std::string&, std::string*)> remove;
     };
     ControlVectorSwitch control_vector;
 };
@@ -220,7 +237,8 @@ struct ServerOptions {
      * left out; `gen_lora_names` is GET /v1/loras. Unset without adapters. */
     std::function<int(const std::vector<std::pair<std::string, double>>&, int32_t*,
                       std::shared_ptr<void>*, std::string*, std::string*)> gen_lora_acquire;
-    std::function<std::vector<std::string>()>                                gen_lora_names;
+    std::function<std::vector<std::string>()> gen_lora_names;
+    std::function<int(const std::vector<std::pair<std::string, double>>&, std::string*)> gen_lora_validate;
 
     std::string api_key;
     /* Extra Host authorities the keyless "loopback only" guards accept (--allow-host): names an
@@ -291,11 +309,17 @@ public:
     /* The reasoning efforts the chat template takes, found by parsing a one-message chat with each
      * known word (low, medium, high, xhigh, max), with no deployment defaults. If the template
      * also takes a nonsense word it takes any word, and the result is empty. Used to refuse words
-     * outside the set and for /server_info; called once, before run(). */
+     * outside the set and for /server_info; called once, before run(). Also settles how "none"
+     * and "minimal" reach this template (probe_off_efforts). */
     std::vector<std::string> probe_reasoning_efforts();
     /* The effort the template applies to a request that names none, found by the probe above as
      * the one whose render is the same; "" when none matches or the probe found no set. */
     const std::string& template_default_effort() const { return template_default_effort_; }
+    /* Which of "none" and "minimal" the probe above found the template takes as levels of its
+     * own (OaiLimits::template_off_efforts); empty when they turn thinking off. */
+    const std::vector<std::string>& template_off_efforts() const {
+        return lim_.template_off_efforts;
+    }
     /* Renders each --reasoning-effort-map target as a request's effort. Empty when the template
      * takes all of them; otherwise the first refusal, naming the target. */
     std::string check_reasoning_effort_map() const;
@@ -375,6 +399,7 @@ private:
     void realtime_run(RealtimeSession& s, WsConn& ws);
     bool realtime_loop(RealtimeSession& s, WsConn& ws);
     HttpResponse handle_models(const HttpRequest& req);
+    HttpResponse handle_validate_loras(const HttpRequest& req);
     HttpResponse handle_loras(const HttpRequest& req);
     HttpResponse handle_metrics(const HttpRequest& req);
     std::optional<HttpResponse> refuse_text(const std::string& peer,
@@ -463,10 +488,16 @@ private:
      * like every other route but the health probes and the page; without a key, POST answers
      * loopback clients only. */
     HttpResponse handle_control_vector(const HttpRequest& req);
+    /* The control-vector slots (dashboard.cpp), guarded as the switch above: GET and POST
+     * /admin/control-vectors list and upload, POST and DELETE /admin/control-vectors/:name
+     * re-tune and delete. A change to a slot a request holds is a 409. */
+    HttpResponse handle_control_vectors(const HttpRequest& req);
     HttpResponse handle_session_release(const HttpRequest& req);
 
     HttpResponse error_response(const ApiError& e, const std::string& peer,
                                 ApiShape shape = ApiShape::OpenAI);
+    /* The 499 answer for a request whose client hung up, counted in the HTTP metrics. */
+    HttpResponse client_closed();
     /* Request log: one info line at admission and one from record() at the end (who asked what,
      * how long, how it ended). The debug level adds the opening of the last user message. */
     void log_admitted(const OaiRequest& r) const;

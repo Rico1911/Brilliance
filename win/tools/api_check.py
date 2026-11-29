@@ -25,7 +25,10 @@ Without --only, the checks are chosen from the model's capabilities at /v1/model
   embeddings_video    (capability video, --video FILE) a clip makes one finite unit vector
   embeddings_compare  (--dump FILE, --compare FILE) the vectors of a fixed set of texts, pictures
                       and clips, written to a file and held against an earlier one: the same
-                      container on a card and on the CPU kernels gives the same vectors
+                      container on a card and on the CPU kernels gives the same vectors. The
+                      dump records --query-prompt and --doc-prompt; a --compare against a dump
+                      made with other prompt names is refused, and one made before they were
+                      recorded (2026-11-28) warns that its options are unknown
   rerank              the relevant document ranks first; scores finite and descending; top_n and
                       return_documents:false are honoured
   rerank_batch        a repeat is identical; each document scores as it does alone, reversed, as
@@ -534,9 +537,56 @@ def check_embeddings_video(facts):
         os.path.basename(ARGS.video), len(v[0]), facts["prompt_tokens"])
 
 
+# The request options that change embeddings_compare's vectors, kept in each --dump under this key
+# and held against --compare's before any request: on 2026-11-28 a dump made with the task prompts
+# was compared with vectors made without them, and the check reported a drift that was not there.
+# Its requests send no dimensions, encoding_format or truncation, so the prompt names are all of it.
+DUMP_OPTIONS = "_options"
+COMPARE_OPTIONS = (("query_prompt", "--query-prompt"), ("doc_prompt", "--doc-prompt"))
+
+
+def compare_options():
+    return {key: getattr(ARGS, key) or None for key, _ in COMPARE_OPTIONS}
+
+
+def option_flags(opts):
+    """The command-line flags that make these options, e.g. "--query-prompt query"."""
+    flags = ["%s %s" % (flag, opts[key]) for key, flag in COMPARE_OPTIONS if opts.get(key)]
+    return " ".join(flags) or "no %s" % " and no ".join(flag for _, flag in COMPARE_OPTIONS)
+
+
+def check_compare_options(theirs, facts):
+    """Refuse a --compare whose dump was made with other options; warn when it records none."""
+    mine = compare_options()
+    recorded = theirs.get(DUMP_OPTIONS)
+    if not isinstance(recorded, dict):
+        facts["compare_options"] = "unknown"
+        print("WARNING: %s records no request options (a dump from before 2026-11-28): its vectors "
+              "may have been made with other prompt names than this run's (%s); a low cosine can "
+              "mean that, not a drift" % (ARGS.compare, option_flags(mine)), flush=True)
+        return "; %s's options unknown (an older dump)" % ARGS.compare
+    unknown = [flag for key, flag in COMPARE_OPTIONS if key not in recorded]
+    differ = [key for key, _ in COMPARE_OPTIONS if key in recorded and recorded[key] != mine[key]]
+    facts["compare_options"] = recorded
+    need(not differ, "%s was dumped with %s; this run has %s. The vectors would differ by the "
+         "options, not the engine: rerun with %s to compare against it, or --dump a new reference"
+         % (ARGS.compare, option_flags(recorded), option_flags(mine), option_flags(recorded)))
+    if unknown:
+        print("WARNING: %s does not record %s" % (ARGS.compare, ", ".join(unknown)), flush=True)
+    return "; the dump's options match (%s)" % option_flags(mine)
+
+
 def check_embeddings_compare(facts, caps):
     """The vectors of a fixed set of inputs, written to --dump and held against --compare: the same
-    container on another backend (a card and the CPU kernels) gives the same vectors."""
+    container on another backend (a card and the CPU kernels) gives the same vectors. The dump
+    records the prompt names (DUMP_OPTIONS); a --compare against a dump made with others is
+    refused before any request, and one against an older dump without them warns."""
+    theirs, note = None, ""
+    if ARGS.compare:
+        with open(ARGS.compare, "r", encoding="utf-8") as f:
+            theirs = json.load(f)
+        need(isinstance(theirs, dict), "%s is not a --dump file" % ARGS.compare)
+        note = check_compare_options(theirs, facts)
     names = ["query%d" % i for i in range(len(TRIPLETS))]
     vecs, _ = embed(with_prompt({"input": [t[0] for t in TRIPLETS]}, ARGS.query_prompt),
                     len(TRIPLETS))
@@ -567,11 +617,9 @@ def check_embeddings_compare(facts, caps):
     if ARGS.dump:
         os.makedirs(os.path.dirname(os.path.abspath(ARGS.dump)), exist_ok=True)
         with open(ARGS.dump, "w", encoding="utf-8") as f:
-            json.dump(mine, f)
+            json.dump(dict(mine, **{DUMP_OPTIONS: compare_options()}), f)
     detail = "%d vectors" % len(mine) + (" written to " + ARGS.dump if ARGS.dump else "")
     if ARGS.compare:
-        with open(ARGS.compare, "r", encoding="utf-8") as f:
-            theirs = json.load(f)
         both = [n for n in names if n in theirs]
         need(both, "%s holds none of these inputs" % ARGS.compare)
         cosines = {n: cos(mine[n], theirs[n]) for n in both}
@@ -581,6 +629,7 @@ def check_embeddings_compare(facts, caps):
              % (worst, ARGS.compare, cosines[worst], ARGS.compare_min))
         detail += "; %d held against %s: min cosine %.6f (%s), mean %.6f" % (
             len(both), ARGS.compare, cosines[worst], worst, sum(cosines.values()) / len(both))
+        detail += note
     return detail
 
 
@@ -1570,8 +1619,10 @@ def main():
     ap.add_argument("--video", default="", help="a clip for embeddings_video")
     ap.add_argument("--concurrency", type=int, default=16,
                     help="embedding requests in flight together")
-    ap.add_argument("--dump", default="", help="write embeddings_compare's vectors here (JSON)")
-    ap.add_argument("--compare", default="", help="hold them against an earlier --dump")
+    ap.add_argument("--dump", default="", help="write embeddings_compare's vectors here (JSON), "
+                    "with the prompt names they were made with")
+    ap.add_argument("--compare", default="", help="hold them against an earlier --dump, "
+                    "made with the same --query-prompt and --doc-prompt")
     ap.add_argument("--compare-min", type=float, default=0.999,
                     help="the lowest cosine --compare accepts")
     ap.add_argument("--speech-text", default=SPEECH_TEXT)

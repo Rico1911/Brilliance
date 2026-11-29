@@ -29,6 +29,24 @@ scheduler:
   load-timeout: 1200s
   warm-up: false
 models:
+  embeddinggemma2-1card:              # profiles/embeddinggemma2-1card.yaml (its model: embeddinggemma2), 1 card
+    model: D:/models/hf/google/embeddinggemma-2/embeddinggemma2-bf16.rad
+    tp: 1
+    max-num-seqs: 64
+    max-num-batched-tokens: 8192
+  flashnext-1card:              # profiles/flashnext-1card.yaml (its model: qwen3.8-next-flash), 1 card
+    model: D:/models/hf/StillDeadcode/qwen3.8-next-flash-iqr-v4/qwen3.8-next-flash-iqr-v4.rad
+    tp: 1
+    max-num-seqs: 4
+    max-model-len: 200000
+    placement: expert_tiered
+    host-pool-mib: 43000
+    kv-cache-dtype: i8
+    prefix-cache-mib: 1024
+    num-speculative-tokens: 3
+    max-num-batched-tokens: 4096
+    checkpoint-interval: 4096
+    ngram-placement: disk
   gemma4-12b-1card:              # profiles/gemma4-12b-1card.yaml (its model: gemma4-12b), 1 card
     model: D:/models/hf/keptn/gemma4-12b-i8g/gemma4-12b-i8g.rad
     tp: 1
@@ -41,16 +59,8 @@ models:
     max-num-seqs: 2
     max-model-len: 32768
     chat-template-kwargs: {"enable_thinking": false}
-  inkling2-mini-1card:              # profiles/inkling2-mini-1card.yaml (its model: inkling2-mini), 1 card
-    model: D:/models/hf/StillDeadcode/inkling-2-mini-iq8r/inkling-2-mini-iq8r.rad
-    tp: 1
-    max-num-seqs: 4
-    max-model-len: 32768
-    kv-cache-dtype: i8
-    num-speculative-tokens: 0
-    chat-template-kwargs: {"reasoning_effort": "none"}
-  inkling2-mini-dspark-1card:              # profiles/inkling2-mini-dspark-1card.yaml (its model: inkling2-mini-dspark), 1 card
-    model: D:/models/hf/gostar77/inkling2-mini-i8-dspark-radiance/inkling2-mini-i8-vl-dspark.rad
+  inkling2-mini-iqr-v4-1card:              # profiles/inkling2-mini-iqr-v4-1card.yaml (its model: inkling2-mini), 1 card
+    model: D:/models/hf/StillDeadcode/inkling-2-mini-iq4r-v4/inkling-2-mini-iq4r-v4.rad
     tp: 1
     max-num-seqs: 4
     max-model-len: 131072
@@ -69,6 +79,11 @@ models:
     max-model-len: 32768
     chat-template-kwargs: {"enable_thinking": false}
     # num-speculative-tokens: 0
+  nemotron-rerank-1card:              # profiles/nemotron-rerank-1card.yaml (its model: nemotron-rerank), 1 card
+    model: D:/models/hf/nvidia/Nemotron-3.5-Rerank-8B-BF16
+    tp: 1
+    max-model-len: 32768
+    max-num-batched-tokens: 32768
   qwen-image-1card:              # profiles/qwen-image-1card.yaml (its model: qwen-image), 1 card
     model: D:/models/hf/StillDeadcode/radiance-qwen-image-2.1-iq8r/qwen-image-2.1-iq8r.rad
     tp: 1
@@ -90,6 +105,13 @@ models:
     tp: 1
     max-num-seqs: 4
     max-model-len: 32768
+  qwen3-asr-1card:              # profiles/qwen3-asr-1card.yaml (its model: qwen3-asr), 1 card
+    model: D:/models/hf/Qwen/Qwen3-ASR-1.7B-hf
+    tp: 1
+    max-num-seqs: 16
+  sdxl-1card:              # profiles/sdxl-1card.yaml (its model: sdxl), 1 card
+    model: D:/models/hf/stabilityai/stable-diffusion-xl-base-1.0/sdxl-base-1.0-bf16.rad
+    tp: 1
   deepseek41-2card:              # profiles/deepseek41-2card.yaml (its model: deepseek-v4.1-flash), 2 cards
     model: D:/models/hf/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad/deepseek-v4.1-flash-1017-uncensored.rad
     tp: 2
@@ -106,6 +128,7 @@ models:
     num-speculative-tokens: 0
     ngram-placement: disk
     deterministic: true
+    override-add-bos: true
     # weight-prefetch off: Windows TP2 A/B on flashnext-2card-fast (prefetch-ab, 2026-11-22): update p50 18.2 -> 13.1 ms, combined decode +37%, greedy output identical; same host-staged collective path.
     weight-prefetch: off
   flashnext-2card:              # profiles/flashnext-2card.yaml (its model: qwen3.8-next-flash), 2 cards
@@ -218,6 +241,21 @@ models:
     ngram-placement: disk
     mm-max-patches: 0
     deterministic: true
+  hy4-2card-u4:              # profiles/hy4-2card-u4.yaml (its model: hy4-flash), 2 cards
+    model: D:/models/hf/keptn/hy4-flash-iqr-v4/hy4-flash-iqr-v4-u4.rad
+    tp: 2
+    tp-wire: exact
+    p2p: off
+    placement: expert_tiered
+    host-pool-mib: 21504
+    max-model-len: 8192
+    max-num-seqs: 1
+    max-num-batched-tokens: 2048
+    kv-cache-dtype: bf16
+    num-speculative-tokens: 0
+    ngram-placement: disk
+    mm-max-patches: 0
+    deterministic: true
   qwen27-iq8r-2card:              # profiles/qwen27-iq8r-2card.yaml (its model: qwen3.8-27b), 2 cards
     model: D:/models/hf/StillDeadcode/qwen3.8-27b-iqr-v4/qwen3.8-27b-iq8r-v4.rad
     tp: 2
@@ -247,6 +285,7 @@ models:
     num-speculative-tokens: 0
     ngram-placement: disk
     deterministic: true
+    override-add-bos: true
     # weight-prefetch off: not measured at TP4; same host-staged collective path as TP2, where an A/B (prefetch-ab, 2026-11-22) measured update p50 18.2 -> 13.1 ms, combined decode +37%, greedy output identical. The G6 gate measures it.
     weight-prefetch: off
   flashnext-4card:              # profiles/flashnext-4card.yaml (its model: qwen3.8-next-flash), 4 cards
@@ -276,6 +315,29 @@ models:
     weight-prefetch: off
   hy4-4card-dfly:              # profiles/hy4-4card-dfly.yaml (its model: hy4-flash), 4 cards
     model: D:/models/hf/keptn/hy4-flash-iqr-v4/hy4-flash-iqr-v4-u3.rad
+    tp: 4
+    tp-wire: exact
+    p2p: off
+    placement: all_vram
+    max-model-len: 65536
+    max-num-seqs: 8
+    max-num-batched-tokens: 8192
+    checkpoint-interval: 4096
+    prefill-span: 2
+    kv-cache-dtype: bf16
+    num-speculative-tokens: 5
+    draft-window: fixed
+    draft-coupling: on
+    draft-verify: traversal
+    draft-depth: adaptive
+    draft-depth-load: on
+    draft-depth-load-from: 1
+    draft-suffix: on
+    ngram-placement: disk
+    mm-max-patches: 0
+    deterministic: true
+  hy4-4card-dfly-u4:              # profiles/hy4-4card-dfly-u4.yaml (its model: hy4-flash), 4 cards
+    model: D:/models/hf/keptn/hy4-flash-iqr-v4/hy4-flash-iqr-v4-u4.rad
     tp: 4
     tp-wire: exact
     p2p: off

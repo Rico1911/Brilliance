@@ -311,7 +311,7 @@ TEST(every_checkpoint_tensor_is_read_and_kept_as_the_release_holds_it) {
     /* The latent's in and out are the checkpoint's "down" and "up", by direction in width. */
     CHECK(plain(f, "blk.1.ffn_latent_in.weight") == at(l1 + "mlp.routed_expert_down_proj.weight"));
     CHECK(plain(f, "blk.1.ffn_latent_out.weight") == at(l1 + "mlp.routed_expert_up_proj.weight"));
-    /* The router is MoeFP8's GlmRouter's, in f32 (the reference scores in f32). */
+    /* The router is MoeQ's GlmRouter's, in f32 (the reference scores in f32). */
     CHECK(plain(f, "blk.1.glm_router.correction") == at(l1 + "mlp.gate.e_score_correction_bias"));
     CHECK(plain(f, "blk.1.glm_router.weight") == at(l1 + "mlp.gate.weight"));
     CHECK(f.find("blk.1.ffn_gate_inp.weight") == nullptr);

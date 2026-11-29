@@ -21,10 +21,6 @@ using ojson = Json;
 
 namespace {
 
-/* The whitespace set std::isspace accepts in the C locale, which is the set the format's grammar
- * skips between tags. */
-inline bool is_ws(unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
-
 /* The whitespace a reasoning block may consist of and still count as empty. */
 inline bool is_blank(unsigned char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
 
@@ -915,7 +911,29 @@ int ReplyFormat::compile(const ChatFormat& f, std::shared_ptr<const ReplyFormat>
 namespace {
 struct Param {
     bool typed = false;       /* read as JSON when it parses as JSON */
+    /* '[' or '{' when the schema's type is an array or an object (a list of types may add only
+     * "null"), else 0. A dialect string written where such a value belongs is decoded when its
+     * whole text is JSON of that type (ReplyStream::Impl, the held string). */
+    char container = 0;
 };
+
+/* The container a parameter's schema declares, as Param::container. */
+static char declared_container(const ojson& s) {
+    if (!s.is_object() || !s.contains("type")) return 0;
+    const ojson& t = s.at("type");
+    auto of = [](const ojson& n) -> char {
+        if (!n.is_string()) return 0;
+        const std::string& v = n.get_ref<const std::string&>();
+        return v == "array" ? '[' : v == "object" ? '{' : 0;
+    };
+    if (!t.is_array()) return of(t);
+    char c = 0;
+    for (const ojson& n : t) {
+        if (n.is_string() && n.get_ref<const std::string&>() == "null") continue;
+        if (c || !(c = of(n))) return 0;
+    }
+    return c;
+}
 struct Tool {
     std::string name;
     std::unordered_map<std::string, Param> params;
@@ -925,6 +943,154 @@ struct Tool {
     bool has_props = false;
     bool has_required = false;
 };
+
+/* DeepSeek-V4.1's unconstrained output has been seen to write DSML tags with the typed argument
+ * tags but without the `invoke` prefix on the first call (`<skill_view">`), or with a bare
+ * `<invoke name="...">` instead of the format's `name_prefix`. The grammar only opens a call at
+ * `name_prefix`, so such a reply otherwise becomes plain content: no `tool_calls`, finish reason
+ * `stop`. This fallback reads the tags after the reply is complete, when the normal parser found
+ * no call at all. It accepts the format's DSML marker on any tag, whitespace around it, a bare
+ * `<tool_name">` opener, and both `string="true"`/`string="false"` argument tags. It is a reply
+ * parser concern, not a per-model special case: any format declaring tools and typed tags can
+ * reach it, and it only runs when the request sent tools and the normal read found no calls. */
+static constexpr std::string_view kDsml = "\xEF\xBD\x9C" "DSML" "\xEF\xBD\x9C";
+
+static bool tool_declared(const std::vector<Tool>& tools, std::string_view name) {
+    for (const Tool& t : tools)
+        if (t.name == name) return true;
+    return false;
+}
+
+/* At `at` a call opener: `<... invoke name="NAME">`, or the observed bare `<NAME">`. `body` is
+ * just after the tag's `>`. */
+static bool loose_call_open(std::string_view s, size_t at, const std::vector<Tool>& tools,
+                            std::string& name, size_t& body) {
+    if (at >= s.size() || s[at] != '<') return false;
+    size_t p = at + 1;
+    if (s.compare(p, kDsml.size(), kDsml) == 0) {
+        p += kDsml.size();
+        while (p < s.size() && is_ws((unsigned char)s[p])) ++p;
+    }
+    if (p + 7 <= s.size() && s.compare(p, 7, "invoke ") == 0) {
+        const size_t q = s.find("name=\"", p);
+        if (q == std::string_view::npos || q + 6 >= s.size()) return false;
+        const size_t e = s.find('"', q + 6);
+        if (e == std::string_view::npos) return false;
+        name.assign(s.substr(q + 6, e - (q + 6)));
+        if (!tool_declared(tools, name)) return false;
+        body = s.find('>', e);
+        return body != std::string_view::npos && ++body != 0;
+    }
+    size_t q = p;
+    while (q < s.size() && (isalnum((unsigned char)s[q]) || s[q] == '_' || s[q] == '.' ||
+                            s[q] == ':' || s[q] == '-')) ++q;
+    if (q == p) return false;
+    name.assign(s.substr(p, q - p));
+    if (!tool_declared(tools, name)) return false;
+    while (q < s.size() && is_ws((unsigned char)s[q])) ++q;
+    if (q >= s.size() || (s[q] != '>' && s[q] != '"')) return false;
+    body = s.find('>', q);
+    return body != std::string_view::npos && ++body != 0;
+}
+
+/* The argument tag after `at`: `<... parameter name="ARG" string="true|false">value</parameter>`.
+ * The value is returned with its tag removed; `is_text` follows the tag's `string` attribute. */
+static bool loose_argument(std::string_view s, size_t at, size_t end, std::string& name,
+                           std::string& value, bool& is_text) {
+    const size_t p = s.find("parameter", at);
+    if (p == std::string_view::npos || p >= end) return false;
+    const size_t q = s.find("name=\"", p);
+    if (q == std::string_view::npos || q + 6 >= end) return false;
+    const size_t e = s.find('"', q + 6);
+    if (e == std::string_view::npos || e >= end) return false;
+    name.assign(s.substr(q + 6, e - (q + 6)));
+    const size_t close = s.find('>', e);
+    if (close == std::string_view::npos || close >= end) return false;
+    size_t tail = s.find("</parameter", close + 1);
+    if (tail == std::string_view::npos)
+        tail = s.find("</" + std::string(kDsml) + " parameter", close + 1);
+    if (tail == std::string_view::npos || tail > end) return false;
+    is_text = true;
+    const size_t type = s.find("string=\"", e);
+    if (type != std::string_view::npos && type < close) {
+        const size_t type_end = s.find('"', type + 8);
+        if (type_end != std::string_view::npos && type_end < close)
+            is_text = s.compare(type + 8, type_end - (type + 8), "false") != 0;
+    }
+    value.assign(s.substr(close + 1, tail - (close + 1)));
+    return true;
+}
+
+/* Read a DSML reply the normal parser missed. Returns true and fills `msg.calls`/`msg.content`
+ * when a declared tool call was found. */
+static bool parse_loose_dsml(ReplyMessage& msg, const std::vector<Tool>& tools) {
+    const std::string_view s(msg.content);
+    size_t first = std::string_view::npos;
+    for (size_t at = s.find('<'); at != std::string_view::npos; at = s.find('<', at + 1)) {
+        std::string name;
+        size_t body = 0;
+        if (loose_call_open(s, at, tools, name, body)) { first = at; break; }
+    }
+    if (first == std::string_view::npos) return false;
+    const size_t section_end = s.find("</calls", first);
+    const size_t last_end = s.find("</invoke", first);
+    if (section_end == std::string_view::npos && last_end == std::string_view::npos) return false;
+
+    std::vector<ReplyCall> calls;
+    size_t last_call_end = first;   /* the last parsed call's `</invoke` */
+    size_t p = first;
+    while (p != std::string_view::npos && p < s.size()) {
+        std::string name;
+        size_t body = 0;
+        if (!loose_call_open(s, p, tools, name, body)) break;
+        const size_t call_end = s.find("</invoke", body);
+        if (call_end == std::string_view::npos || (section_end != std::string_view::npos && call_end > section_end)) break;
+        std::string args = "{";
+        bool first_arg = true;
+        size_t arg = body;
+        while (true) {
+            std::string aname, avalue;
+            bool is_text = true;
+            if (!loose_argument(s, arg, call_end, aname, avalue, is_text)) break;
+            if (!first_arg) args += ',';
+            args += json_quote(aname);
+            args += ':';
+            if (is_text) {
+                args += json_quote(avalue);
+            } else {
+                if (Json::accept(avalue)) args += avalue;
+                else args += json_quote(avalue);
+            }
+            first_arg = false;
+            const size_t gt = s.find('>', s.find("</parameter", arg) == std::string_view::npos
+                                            ? s.find("</" + std::string(kDsml) + " parameter", arg)
+                                            : s.find("</parameter", arg));
+            if (gt == std::string_view::npos) break;
+            arg = gt + 1;
+        }
+        args += '}';
+        ReplyCall c;
+        c.name = name;
+        c.arguments = std::move(args);
+        c.closed = true;
+        calls.push_back(std::move(c));
+        last_call_end = call_end;
+        const size_t next_call = s.find('<', call_end + 8);
+        if (next_call == std::string_view::npos || (section_end != std::string_view::npos && next_call > section_end)) break;
+        p = next_call;
+    }
+    if (calls.empty()) return false;
+    /* The calls are cut out, together with their section's close when there is one. */
+    size_t end = s.find('>', section_end != std::string_view::npos ? section_end : last_call_end);
+    end = end == std::string_view::npos ? s.size() : end + 1;
+    msg.content = std::string(s.substr(0, first)) + std::string(s.substr(end));
+    size_t b = 0, e2 = msg.content.size();
+    while (b < e2 && is_ws((unsigned char)msg.content[b])) ++b;
+    while (e2 > b && is_ws((unsigned char)msg.content[e2 - 1])) --e2;
+    msg.content = msg.content.substr(b, e2 - b);
+    msg.calls = std::move(calls);
+    return true;
+}
 }  /* namespace */
 
 struct ReplyParser::Impl {
@@ -999,6 +1165,7 @@ static int bind_tools(const ReplyFormat::Impl& F, const ojson& tools, ReplyParse
                 if (!required.count(pname) && info.unsatisfiable(pschema)) continue;
                 Param p;
                 p.typed = F.f.other_value == ChatValue::Json && !info.resolves_to_string(pschema);
+                p.container = declared_container(pschema);
                 t.has_props = true;
                 if (required.count(pname)) {
                     t.has_required = true;
@@ -1178,6 +1345,10 @@ struct ReplyStream::Impl {
     ReplyMessage msg;
     ContentOut   content;
     bool         think_text = false;    /* the reasoning has had a non-blank byte */
+    /* Answer messages whose content_open header was read and whose content_close has not come
+     * yet. Counted only for a format that declares content_close; without one it stays zero and
+     * every reasoning close in the answer leaves the format, as it always did. */
+    int          open_answers = 0;
     std::string  think_pend;            /* its leading blanks, until then */
     std::vector<ReplyEvent>* out = nullptr;
 
@@ -1255,6 +1426,18 @@ struct ReplyStream::Impl {
     size_t      nq = 0, nb = 0, ns = 0;
     uint8_t     qmode = 0;
     char        qc = '"';
+    /* A dialect string held whole (`sheld`, its text so far in `shtxt`): the value of a top-level
+     * member whose schema declares a container (`vcont`, Param::container, set as each key of
+     * the arguments object closes), while its text, blanks aside, opens with that container's
+     * bracket. Some fine-tunes write `dietary:<|"|>["vegan", "gluten-free"]<|"|>` for Gemma 4's
+     * `dietary:[<|"|>vegan<|"|>,<|"|>gluten-free<|"|>]`. At its close the string becomes the
+     * JSON value when its whole text parses as that container; else, or as soon as its text
+     * opens otherwise, it goes out as the string it is. `kat`: where a quoted key's JSON
+     * begins in the arguments. */
+    bool        sheld = false;
+    char        vcont = 0;
+    std::string shtxt;
+    size_t      kat = 0;
 
     /* published offsets, for the deltas */
     size_t sent_r = 0, sent_c = 0, sent_a = 0;
@@ -1644,6 +1827,17 @@ struct ReplyStream::Impl {
     /* Whitespace after a loose opener: any byte at or below a space, which covers a model's stray
      * control characters. */
     static bool loose_ws(unsigned char c) { return c <= ' '; }
+    /* A reasoning close in the answer, with no reasoning block open: the content_close of an answer
+     * message still open (chat_format_check allows content_close only as reasoning_close), or else
+     * outside the format. Either way not part of the answer. */
+    void close_with_no_block() {
+        if (open_answers > 0) --open_answers;
+        else lenient();
+    }
+    /* The answer's header was read: its declared close is now in the format, once. */
+    void answer_opened() {
+        if (!F.f.content_close.empty()) ++open_answers;
+    }
 
     /* Not a call after all: the opener's first byte is text of the region it was found in, and
      * everything after it is read again from there. */
@@ -1692,6 +1886,9 @@ struct ReplyStream::Impl {
             okey = ocomma = vpending = false;
             ofirst = true;
             jhi.clear();
+            sheld = false;
+            vcont = 0;
+            shtxt.clear();
             st = F.ns_object ? St::ObjKey : St::ObjStart;
             return;
         }
@@ -1791,6 +1988,7 @@ struct ReplyStream::Impl {
     /* A JSON string, which is the dialect's own only when it declares no string delimiters. */
     void json_string_begin() {
         if (!F.f.object_string_open.empty()) lenient();
+        if (okey) kat = msg.calls.back().arguments.size();
         obj_out("\"");
         vheld.clear();
         st = St::ObjJStr;
@@ -1801,7 +1999,10 @@ struct ReplyStream::Impl {
         if (kind == ReplyFormat::Impl::LitString) {
             obj_sep();
             if (!okey) vpending = false;
-            obj_out("\"");
+            else kat = msg.calls.back().arguments.size();
+            sheld = !okey && vcont != 0 && ostack.size() == 1;
+            shtxt.clear();
+            if (!sheld) obj_out("\"");
             ds = 0;
             hold.clear();
             str_begin();
@@ -1860,8 +2061,42 @@ struct ReplyStream::Impl {
         nq += (size_t)std::count(q, q + n, '"');
         nb += (size_t)std::count(q, q + n, '`');
         ns += (size_t)std::count(q, q + n, '\'');
+        if (sheld) {
+            shtxt.append(q, n);
+            const size_t i = shtxt.find_first_not_of(" \t\r\n");
+            if (i != std::string::npos && shtxt[i] != vcont) held_release();
+            return;
+        }
         touch(2);
         json_escape_into(msg.calls.back().arguments, q, n);
+    }
+
+    /* The held string goes out as a string: its opening quote and its text so far. */
+    void held_release() {
+        sheld = false;
+        obj_out("\"");
+        if (!shtxt.empty()) {
+            touch(2);
+            json_escape_into(msg.calls.back().arguments, shtxt.data(), shtxt.size());
+        }
+        shtxt.clear();
+    }
+
+    /* The held string closed: its value, the container its whole text spells, or else the
+     * string it is. The decode is a recovery (the grammar writes such a value as a container),
+     * so it clears strict(). */
+    void held_done() {
+        bool over = false, deep = false;
+        const Json v = Json::parse_bounded(shtxt, (int64_t)shtxt.size() + 1, 256, &over, &deep);
+        if (vcont == '[' ? v.is_array() : v.is_object()) {
+            lenient();
+            sheld = false;
+            shtxt.clear();
+            obj_out(v.dump(-1, ' ', false, Json::error_handler_t::replace));
+            return;
+        }
+        held_release();
+        obj_out("\"");
     }
     void str_flush() { str_emit(srun.data(), srun.size()); srun.clear(); }
 
@@ -1912,7 +2147,8 @@ struct ReplyStream::Impl {
         str_emit(srun.data(), keep);
         srun.clear();
         jhi.clear();
-        obj_out(okey ? "\":null" : "\"");
+        if (sheld) held_done();
+        else obj_out(okey ? "\":null" : "\"");
         vpending = false;
         ocomma = false;
         /* As after a call's close of its own: a repeated close goes with it. */
@@ -1971,8 +2207,28 @@ struct ReplyStream::Impl {
     /* A string or a key closed. */
     void obj_string_done() {
         if (!jhi.empty()) { lenient(); jhi.clear(); obj_out("\\ufffd"); }
-        obj_out("\"");
+        if (sheld) held_done();
+        else obj_out("\"");
+        if (okey) {
+            /* The key's JSON, from its quote: what it names decides the value's container. */
+            vcont = 0;
+            const std::string& a = msg.calls.back().arguments;
+            if (ostack.size() == 1 && kat < a.size()) {
+                const std::string_view kj = std::string_view(a).substr(kat);
+                if (Json::accept(kj)) member_key(Json::parse(kj).get_ref<const std::string&>());
+            }
+        }
         st = okey ? St::ObjColon : St::ObjAfter;
+    }
+
+    /* A key of the object closed: at the top level, the container its parameter declares. */
+    void member_key(std::string_view k) {
+        vcont = 0;
+        if (ostack.size() != 1) return;
+        if (const Tool* t = cur_tool()) {
+            auto it = t->params.find(std::string(k));
+            if (it != t->params.end()) vcont = it->second.container;
+        }
     }
 
     /* The core of call_end has matched. The whitespace the format writes after it is part of the
@@ -2178,7 +2434,11 @@ struct ReplyStream::Impl {
             const unsigned char c = (unsigned char)*p;
             if (lpos < F.f.content_open.size() && (unsigned char)F.f.content_open[lpos] == c) {
                 lhold.push_back((char)c);
-                if (++lpos == F.f.content_open.size()) { lhold.clear(); st = after_think(); }
+                if (++lpos == F.f.content_open.size()) {
+                    lhold.clear();
+                    answer_opened();
+                    st = after_think();
+                }
                 return p + 1;
             }
             /* Not the header: what was held is content (or the start of the document). */
@@ -2232,7 +2492,7 @@ struct ReplyStream::Impl {
             if (hit < 0) return p;
             if (P.anywhere && !P.calls) {
                 if (hit == 0) { trail = 0; st = St::ThinkOpenWs; }
-                else lenient();  /* A reasoning close with no block open. */
+                else close_with_no_block();
                 return p;
             }
             if ((size_t)hit < n_open) {
@@ -2260,7 +2520,7 @@ struct ReplyStream::Impl {
                 st = St::ThinkOpenWs;
             } else if ((size_t)hit == F.think_close_hit) {
                 /* Its close with no block open: not part of the answer. */
-                lenient();
+                close_with_no_block();
             }
             return p;
 
@@ -2580,6 +2840,7 @@ struct ReplyStream::Impl {
                 if (k.empty()) lenient();
                 obj_sep();
                 std::string out = json_quote(k);
+                if (hit == 0) member_key(k);
                 name.clear();
                 if (hit == 0) {
                     obj_out(out + ":");
@@ -3141,6 +3402,7 @@ struct ReplyStream::Impl {
             }
             if (!co.empty() && rest == co) {
                 fr_drop(fh.size());
+                answer_opened();
                 fh.clear();
                 fr = Fr::Scan;
                 return;
@@ -3367,6 +3629,8 @@ struct ReplyStream::Impl {
             rerun();
         }
         if (st == St::ObjStr || st == St::ObjQStr) str_flush();
+        /* A held string the reply ended inside: as it arrived, unclosed. */
+        if (sheld) held_release();
         /* The reply ended inside a header that never completed: its bytes are the reply. */
         while (!F.f.content_open.empty() && !lhold.empty() &&
                (st == St::ContentOpen || st == St::ThinkOpen)) {
@@ -3426,6 +3690,10 @@ struct ReplyStream::Impl {
         if (think_hold_on) flush_think_hold(true);
         if (!think_text) think_pend.clear();
         content.finish(msg.content);
+        /* The grammar opens a call only at name_prefix; an unconstrained DeepSeek reply can write
+         * the typed tags without it. Recover that reply here, after content has been read, so a
+         * finished message carries structured calls rather than markup. */
+        if (P.calls && msg.calls.empty()) parse_loose_dsml(msg, P.tools);
         if (cur >= 0) publish(cur, true);
         publish(0, true);
         publish(1, true);
@@ -3497,7 +3765,7 @@ ReplyHeld ReplyStream::held() const {
                        ? m.fh.size() : 0);
     h.space = m.content.held_space() + m.think_pend.size();
     h.structure = m.att.size() + m.name.size() + m.vheld.size() + m.val.held_container() +
-                  m.jhi.size() +
+                  m.jhi.size() + m.shtxt.size() +
                   (m.fr == ReplyStream::Impl::Fr::EnvHead || m.fr == ReplyStream::Impl::Fr::EnvTail
                        ? m.fh.size() : 0);
     return h;

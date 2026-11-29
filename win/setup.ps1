@@ -105,11 +105,12 @@ $FfmpegInner = 'brilliance-ffmpeg-8.1.3-win64-lgpl-20261118'
 # (win\tools\msvc-toolset.ps1 chooses; win\tests\msvc_toolset_test.ps1 covers it).
 $MsvcToolset = '14.51'
 $SdkVersion  = '10.0.26100.0'
-# The AMD driver. 0.3.0 is tested on 32.0.32015.12012 (Adrenalin 26.10.2) and needs it or later,
-# as README.md and PREVIEW.md say; older drivers are not tested with this HIP runtime. Older than
+# The AMD driver. 0.3.2 is tested on 32.0.32029.2010 (Adrenalin 26.11.2; 0.3.0 and 0.3.1 on
+# 32.0.32015.12012, Adrenalin 26.10.2) and needs it or later, as README.md and PREVIEW.md say; older
+# drivers are not tested with this release. Older than
 # 32.0.32015.2008 (Adrenalin 26.9.2) is known bad as well: those drivers move an idle R9700's VRAM
 # to system RAM (ROCm/TheRock#7221; radiance warns at start, win\device\hipnative.cpp).
-$TestedDriver = [version]'32.0.32015.12012'
+$TestedDriver = [version]'32.0.32029.2010'
 $MinDriver   = [version]'32.0.32015.2008'
 
 $script:Problems = New-Object System.Collections.Generic.List[string]
@@ -143,7 +144,7 @@ else {
   $drv = (Get-PnpDeviceProperty -InstanceId $r9700[0].InstanceId -KeyName DEVPKEY_Device_DriverVersion -ErrorAction SilentlyContinue).Data
   Say-Info ("{0} x Radeon AI PRO R9700, driver {1}" -f $r9700.Count, $drv)
   if ($drv -and ([version]$drv -lt $MinDriver)) { Say-Warn "driver $drv is older than $MinDriver (idle VRAM is moved to system RAM) and than $TestedDriver, the tested driver; update it" }
-  elseif ($drv -and ([version]$drv -lt $TestedDriver)) { Say-Warn "driver $drv is older than $TestedDriver, the driver Brilliance 0.3.0 is tested on and needs; update it" }
+  elseif ($drv -and ([version]$drv -lt $TestedDriver)) { Say-Warn "driver $drv is older than $TestedDriver, the driver this release is tested on and needs; update it" }
   else { Say-Ok "driver new enough (tested on $TestedDriver)" }
 }
 if ([Environment]::GetEnvironmentVariable('HIP_PATH', 'Machine')) { Say-Warn 'a machine-wide HIP_PATH is set; win\env.ps1 overrides it per shell' }

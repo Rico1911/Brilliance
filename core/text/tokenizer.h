@@ -340,6 +340,16 @@ inline bool meta_textless(const char* v) { return v && std::string_view(v) == "n
  * RAD_OK, or RAD_E_IO when the file cannot be read. */
 int read_chat_template_path(const char* path, VocabBuild& out);
 
+/* Brilliance: --override-add-bos. Replaces the vocabulary's add-BOS rule, the one
+ * `Tokenizer::encode(..., add_special=true)` follows for a raw prompt (`/completion`,
+ * `/v1/completions`, infill, `/tokenize` with special tokens). `want` is -1 (keep the container's
+ * rule), 0 (add none) or 1 (add one). A model can need a BOS its reference tokenizer never adds:
+ * DeepSeek-V4.1's tokenizer_config.json states add_bos_token false and its post-processor adds
+ * none, while its chat encoding always writes one. Turning it on for a vocabulary with no BOS
+ * token is refused (RAD_E_INVAL, the reason in *why) rather than silently doing nothing. Encode
+ * still adds no second BOS to a text that opens with one. */
+int vocab_override_add_bos(VocabBuild& vb, int want, std::string* why);
+
 /* Build a VocabBuild from a GGUF's tokenizer.ggml.* metadata.
  *
  * GGUF has no declared chain, only `tokenizer.ggml.pre`, a name llama.cpp derived by hashing the

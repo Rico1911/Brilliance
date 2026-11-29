@@ -126,10 +126,20 @@ inline SchedMetrics bridge_metrics(const rad::SchedMetrics& m) {
     o.prefill_tokens = m.prefill_tokens;   o.decode_tokens = m.decode_tokens;
     o.draft_tokens = m.draft_tokens;       o.draft_accepted = m.draft_accepted;
     o.draft_refills = m.draft_refills;     o.draft_refill_tokens = m.draft_refill_tokens;
+    o.window_seed_failures = m.window_seed_failures;
+    o.draft_window_stale_ckpts = m.draft_window_stale_ckpts;
+    o.draft_gated_steps = m.draft_gated_steps;
+    o.draft_acc_gated_steps = m.draft_acc_gated_steps;
+    o.draft_reach_declined_steps = m.draft_reach_declined_steps;
+    o.draft_spec_off_seqs = m.draft_spec_off_seqs;
     o.lookup_proposals = m.lookup_proposals;     o.lookup_held = m.lookup_held;
     o.lookup_held_drafts = m.lookup_held_drafts; o.lookup_held_hits = m.lookup_held_hits;
     o.suffix_steps = m.suffix_steps;             o.suffix_rows = m.suffix_rows;
     o.suffix_accepted = m.suffix_accepted;
+    o.draft_zero_cycles = m.draft_zero_cycles;   o.draft_probe_cycles = m.draft_probe_cycles;
+    o.draft_zero_moves = m.draft_zero_moves;
+    o.hybrid_lookup = m.hybrid_lookup;           o.hybrid_head = m.hybrid_head;
+    o.hybrid_unahead = m.hybrid_unahead;
     o.linear_hit_rate = m.linear_hit_rate;
     o.attn_cached_tokens = m.attn_cached_tokens;
     o.linear_cached_tokens = m.linear_cached_tokens;
@@ -173,11 +183,11 @@ inline SchedMetrics bridge_metrics(const rad::SchedMetrics& m) {
         o.loras[i].prompt_tokens = m.loras[i].prompt_tokens;
         o.loras[i].output_tokens = m.loras[i].output_tokens;
         o.loras[i].running       = m.loras[i].running;
-        if (m.loras[i].requests || m.loras[i].running) o.n_loras = i + 1;
     }
     o.step_ns = m.step_ns;  o.step_ns_decode = m.step_ns_decode;
     o.step_ns_decode_best = m.step_ns_decode_best;
     o.step_ns_decode_recent = m.step_ns_decode_recent;
+    o.step_open_phase = m.step_open_phase;  o.step_open_ns = m.step_open_ns;
     o.encode_items = m.encode_items;      o.encode_patches = m.encode_patches;
     o.encode_ns = m.encode_ns;            o.encode_pending = m.encode_pending;
     return o;

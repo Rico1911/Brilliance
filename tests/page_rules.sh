@@ -96,6 +96,24 @@ for f in "$PAGE" "$BITS"; do
   fi
 done
 
+echo "== the Requests view's mean speed is weighted by the tokens each request produced =="
+# A plain mean of per-request tok/s counts a 14-token reply at 146 tok/s as much as a 457-token one
+# at 78, so a few short replies lift the figure: 98.0 against a weighted 75.9 on three live
+# requests (GitHub PR #3, ldissing). The mean is sum(tps x out) / sum(out), and its detail says so.
+REQS="$ROOT/dashboard/src/pages/requests.tsx"
+if [ -f "$REQS" ]; then
+  if grep -qE 'reduce\(\(a, b\) => a \+ b, 0\) / speeds\.length' "$REQS"; then
+    bad "requests.tsx averages per-request tok/s with every request counted once"
+  elif grep -qE 'reduce\(\(a, r\) => a \+ r\.tps! \* r\.out, 0\) / [a-z]+\.reduce\(\(a, r\) => a \+ r\.out, 0\)' "$REQS" \
+       && grep -q 'token-weighted over' "$REQS"; then
+    good "Mean speed is sum(tps x out) / sum(out), and its detail says token-weighted"
+  else
+    bad "requests.tsx's Mean speed is not the token-weighted sum(tps x out) / sum(out)"
+  fi
+else
+  bad "the Requests view (requests.tsx) is gone from the page"
+fi
+
 echo
 if [ "$fails" -ne 0 ]; then echo "page_rules: $fails check(s) failed"; exit 1; fi
 echo "page_rules: all checks passed"

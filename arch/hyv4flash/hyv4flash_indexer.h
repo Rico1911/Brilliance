@@ -139,7 +139,7 @@ struct Indexer {
         const auto grp = grp_layer(l);
         const char* ip = nm.ckpt("%s.compressed_indexer", ap);
         auto act = [](rad_buf x) {
-            ActFP8 v{};
+            ActQ v{};
             v.x = x;
             return v;
         };
@@ -338,7 +338,7 @@ struct Indexer {
         const int64_t work = (T + s.ix_pool - 1) / s.ix_pool + S;
         const int64_t pitch = tb->state_index_pitch > 0 ? tb->state_index_pitch : 1;
         auto act = [](rad_buf x) {
-            ActFP8 v{};
+            ActQ v{};
             v.x = x;
             return v;
         };

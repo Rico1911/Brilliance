@@ -26,6 +26,7 @@
 #include "lq_ggml_dequant.h"
 #include "lq_ggml_planes.h"
 
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -37,7 +38,8 @@ const lq::ggml::PlaneKind* kind_named(const char* s) {
     if (!s) return nullptr;
     for (uint32_t t = 0; t < 64; ++t) {
         const lq::ggml::PlaneKind* k = lq::ggml::plane_kind(t);
-        if (k && !std::strcmp(k->name, s) && lq::ggml::pack_of(t) && lq::ggml::dequant_of(t)) return k;
+        if (k && !std::strcmp(k->name, s) && lq::ggml::pack_of(t) && lq::ggml::dequant_of(t))
+            return k;
     }
     return nullptr;
 }
@@ -75,7 +77,9 @@ uint8_t* plane_row(const RadEncoding* enc, const RadTensor* planes, int i, int64
     return (uint8_t*)planes[i].data + r * rad_enc_row_bytes(pl.dtype, cols);
 }
 
-int64_t logical_rows(const RadTensor* planes) { return planes[0].rank >= 1 ? planes[0].shape[0] : 0; }
+int64_t logical_rows(const RadTensor* planes) {
+    return planes[0].rank >= 1 ? planes[0].shape[0] : 0;
+}
 
 /* The values a weight row holds: `K` for the GEMMs, `n_embd` for the vocabulary ops. */
 int64_t row_len(const RadParam* p, int n_p) {
@@ -86,7 +90,8 @@ int64_t row_len(const RadParam* p, int n_p) {
 }  // namespace
 
 extern "C" int ref_ggml_layout(const RadParam* p, int n_p, int operand, const RadEncoding* enc,
-                               const int* sel, const RadTensor* planes, int n_planes, RadLayout* out) {
+                               const int* sel, const RadTensor* planes, int n_planes,
+                                   RadLayout* out) {
     if (n_planes <= 1) return RAD_E_UNSUPPORTED;
     const lq::ggml::PlaneKind* k = nullptr;
     const int rc = ggml_check(p, n_p, operand, enc, sel, n_planes, &k);
@@ -175,7 +180,8 @@ static int gemm_ggml_impl(const RadArgs* a, const char* nN, const char* nK) {
             if (native)
                 dq((const uint8_t*)w.data + n * rb, wr.data(), K);
             else
-                for (int64_t i = 0; i < K; ++i) wr[(size_t)i] = ldt(&w, rowoff(&w, n, K) + i * laststride(&w));
+                for (int64_t i = 0; i < K; ++i)
+                    wr[(size_t)i] = ldt(&w, rowoff(&w, n, K) + i * laststride(&w));
             for (int64_t m = 0; m < M; ++m) {
                 const int64_t xb = rowoff(&x, m, K), xs = laststride(&x);
                 float acc = 0.0f;
@@ -232,7 +238,8 @@ int ref_embed_lookup_ggml(const RadArgs* a, RadStream) {
             if (native)
                 dq((const uint8_t*)w.data + id * rb, wr.data(), E);
             else
-                for (int64_t i = 0; i < E; ++i) wr[(size_t)i] = ldt(&w, rowoff(&w, id, E) + i * laststride(&w));
+                for (int64_t i = 0; i < E; ++i)
+                    wr[(size_t)i] = ldt(&w, rowoff(&w, id, E) + i * laststride(&w));
             for (int64_t i = 0; i < E; ++i) stt(&x, xb + i * xs, wr[(size_t)i] * mult);
         }
     }
@@ -274,11 +281,16 @@ int ref_moe_gemm_ggml(const RadArgs* a, RadStream) {
         if (!we[(size_t)e].data) return RAD_E_STRIDE;
     }
     /* Each row's expert and activation row, or -1 for a row of zeros; then the live rows grouped
-     * by expert in ascending row order. */
+     * by expert in ascending row order. A live row outside [off[0], off[n_expert]) (malformed
+     * routing) belongs to no expert's run and is left as it is, as the device rows leave it. */
     std::vector<int64_t> ex((size_t)T, -1), tk((size_t)T, 0);
+    std::vector<bool> outside((size_t)T, false);
+    const int64_t run_lo = ld_int(off.dtype, off.data, offlin(&off, 0));
+    const int64_t run_hi = ld_int(off.dtype, off.data, offlin(&off, ne));
     for (int64_t i = 0; i < T; ++i) {
         const int64_t flat = ld_int(sorted.dtype, sorted.data, offlin(&sorted, i));
         if (flat < 0) continue;
+        if (i < run_lo || i >= run_hi) { outside[(size_t)i] = true; continue; }
         int64_t lo = 0, hi = ne;
         while (lo + 1 < hi) {
             const int64_t mid = (lo + hi) / 2;
@@ -290,7 +302,8 @@ int ref_moe_gemm_ggml(const RadArgs* a, RadStream) {
     std::vector<std::vector<int64_t>> rows((size_t)ne);
     for (int64_t i = 0; i < T; ++i) {
         if (ex[(size_t)i] >= 0) rows[(size_t)ex[(size_t)i]].push_back(i);
-        else for (int64_t n = 0; n < N; ++n) stt(&Y, rowoff(&Y, i, N) + n * laststride(&Y), 0.0f);
+        else if (!outside[(size_t)i])
+            for (int64_t n = 0; n < N; ++n) stt(&Y, rowoff(&Y, i, N) + n * laststride(&Y), 0.0f);
     }
     /* One item per (expert, weight row): the row dequantised, dotted with each of its rows. */
     std::vector<std::pair<int64_t, int64_t>> items;
@@ -308,7 +321,8 @@ int ref_moe_gemm_ggml(const RadArgs* a, RadStream) {
             if (native)
                 dq((const uint8_t*)w.data + n * rb, wr.data(), K);
             else
-                for (int64_t c = 0; c < K; ++c) wr[(size_t)c] = ldt(&w, rowoff(&w, n, K) + c * laststride(&w));
+                for (int64_t c = 0; c < K; ++c)
+                    wr[(size_t)c] = ldt(&w, rowoff(&w, n, K) + c * laststride(&w));
             for (int64_t i : rows[(size_t)e]) {
                 const int64_t xb = rowoff(&A, tk[(size_t)i], K), xs = laststride(&A);
                 float acc = 0.0f;

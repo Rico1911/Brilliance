@@ -90,7 +90,7 @@ MetaKV mini_meta(bool wide = false, int64_t ff_exp = 128, int64_t n_embd = 128,
     return k;
 }
 
-/* A bf16 container: the experts plain (MoeFP8 reads the format off the first expert). */
+/* A bf16 container: the experts plain (MoeQ reads the format off the first expert). */
 void bf16_encs(RadBuilder* b) {
     b->encs.clear();
     b->encs.push_back({ "ffn_gate_up_exps", rad_enc_plain(RAD_BF16) });
@@ -1647,7 +1647,7 @@ TEST(quantised_trunk_linears_share_one_quantiser_an_input) {
         CHECK_EQ(count_op(b, "had_quant_act_i8g"), r.had);
         CHECK_EQ(count_op(b, "gated_had_quant_i8g"), r.gated);
         CHECK_EQ(count_op(b, "quant_act_i8g"), 1);
-        /* The routers' selection and sort in one launch where a library serves it (MoeFP8's
+        /* The routers' selection and sort in one launch where a library serves it (MoeQ's
          * router_fuse), the pair beside it for wider passes. */
         CHECK_EQ(count_op(b, "router_sigmoid_topk_scatter"), r.host ? 0 : 2);
         CHECK_EQ(count_op(b, "router_sigmoid_topk"), 2);

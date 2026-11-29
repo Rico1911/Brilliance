@@ -282,7 +282,7 @@ TEST(rendered_replies_read_back_as_the_template_wrote_them) {
         /* llama.cpp's parser reads the same calls and reasoning byte for byte. Where the template
          * writes content after the calls (its past-turn order, not the model's), the old parser
          * drops it and the new one keeps it. */
-        CHECK_EQ(o.calls.size(), m.calls.size());
+        REQUIRE_EQ(o.calls.size(), m.calls.size());
         for (size_t i = 0; i < std::min(o.calls.size(), m.calls.size()); ++i) {
             CHECK_EQ(o.calls[i].name, m.calls[i].name);
             CHECK_EQ(o.calls[i].arguments, m.calls[i].arguments);
@@ -530,6 +530,161 @@ TEST(the_shapes_in_the_format_read_as_llama_cpp_reads_them) {
         ++compared;
     }
     CHECK(compared >= 15);
+}
+
+/* ================================================================== JSON text for a container
+ *
+ * Gemma 4 writes an array argument as `dietary:[<|"|>vegan<|"|>,<|"|>gluten-free<|"|>]`. A
+ * fine-tune (an abliterated Gemma 4 31B) writes it as one string holding JSON text,
+ * `dietary:<|"|>["vegan", "gluten-free"]<|"|>`. Where the request's schema types the parameter as
+ * an array or an object, and the whole string is JSON of that type, the string is that value;
+ * anything else reads as before. The tolerance holds the string until its close, so what has
+ * streamed is still final. */
+
+struct Tol { const char* what; std::string reply; std::string args; bool strict; bool closed; };
+
+static std::vector<Tol> tolerance_cases() {
+    const std::string vegan = "[\"vegan\", \"gluten-free\"]";
+    return {
+        /* As before: Gemma's own spelling, and strings where the schema wants one. */
+        { "a native array", G("configure", "tags:[" + S("vegan") + "," + S("gluten-free") + "]"),
+          "{\"tags\":[\"vegan\",\"gluten-free\"]}", true, true },
+        { "a native object", G("configure", "extra:{a:1,b:[" + S("x") + "]}"),
+          "{\"extra\":{\"a\":1,\"b\":[\"x\"]}}", true, true },
+        { "JSON text where the schema says string", G("write", "content:" + S(vegan) + ",path:" + S("/x")),
+          "{\"content\":\"[\\\"vegan\\\", \\\"gluten-free\\\"]\",\"path\":\"/x\"}", true, true },
+        { "JSON text where the schema says string or null", G("configure", "label:" + S("[1, 2]")),
+          "{\"label\":\"[1, 2]\"}", true, true },
+        { "malformed JSON where the schema says array", G("configure", "tags:" + S("[\"vegan\", \"gluten")),
+          "{\"tags\":\"[\\\"vegan\\\", \\\"gluten\"}", true, true },
+        { "JSON text with more after it", G("configure", "tags:" + S("[1] and [2]")),
+          "{\"tags\":\"[1] and [2]\"}", true, true },
+        { "an array's text where the schema says object", G("configure", "extra:" + S("[1, 2]")),
+          "{\"extra\":\"[1, 2]\"}", true, true },
+        { "an object's text where the schema says array", G("configure", "tags:" + S("{\"a\": 1}")),
+          "{\"tags\":\"{\\\"a\\\": 1}\"}", true, true },
+        { "a word where the schema says array", G("configure", "tags:" + S("vegan") + ",verbose:true"),
+          "{\"tags\":\"vegan\",\"verbose\":true}", true, true },
+        { "an empty string where the schema says array", G("configure", "tags:" + S("")),
+          "{\"tags\":\"\"}", true, true },
+        { "JSON text in a nested member", G("configure", "extra:{tags:" + S("[1]") + "}"),
+          "{\"extra\":{\"tags\":\"[1]\"}}", true, true },
+        { "JSON text in an array's element", G("configure", "tags:[" + S("[1]") + "]"),
+          "{\"tags\":[\"[1]\"]}", true, true },
+
+        /* Decoded: the whole string is JSON of the declared type. */
+        { "a JSON-text array", G("configure", "tags:" + S(vegan) + ",verbose:true"),
+          "{\"tags\":[\"vegan\",\"gluten-free\"],\"verbose\":true}", false, true },
+        { "an undeclared tool's JSON text", G("book", "dietary:" + S("[1]")),
+          "{\"dietary\":\"[1]\"}", false, true },
+        { "a JSON-text object", G("configure", "extra:" + S("{\"a\": 1, \"b\": [true, null], \"c\": \"x\"}")),
+          "{\"extra\":{\"a\":1,\"b\":[true,null],\"c\":\"x\"}}", false, true },
+        { "nested arrays", G("configure", "tags:" + S("[[1, 2], [3, [4, []]]]")),
+          "{\"tags\":[[1,2],[3,[4,[]]]]}", false, true },
+        { "an array of objects", G("edit", "edits:" + S("[{\"oldText\": \"a\", \"newText\": \"b\"}]") +
+                                           ",path:" + S("/x")),
+          "{\"edits\":[{\"oldText\":\"a\",\"newText\":\"b\"}],\"path\":\"/x\"}", false, true },
+        { "blanks around the JSON text", G("configure", "tags:" + S(" \n[\"a\"]\t ")),
+          "{\"tags\":[\"a\"]}", false, true },
+        { "a key written as a string", G("configure", S("tags") + ":" + S("[\"a\"]")),
+          "{\"tags\":[\"a\"]}", false, true },
+        { "JSON text the call's close cuts off", "<|tool_call>call:configure{tags:" + Q + "[\"a\"]}<tool_call|>",
+          "{\"tags\":[\"a\"]}", false, true },
+
+        /* A reply that ends inside the string: as it arrived, the call open. */
+        { "a reply ending inside the JSON text", "<|tool_call>call:configure{tags:" + Q + "[\"a\", ",
+          "{\"tags\":\"[\\\"a\\\", ", true, false },
+    };
+}
+
+TEST(json_text_for_a_declared_container_is_that_value) {
+    std::shared_ptr<const ReplyParser> p = parser(kOff);
+    for (const Tol& c : tolerance_cases()) {
+        bool strict = false;
+        const ReplyMessage m = parse(*p, c.reply, &strict);
+        const std::string tag = std::string(c.what) + ": " + quote(c.reply) + "\n  got " + show(m) +
+                                (strict ? " (strict)" : " (lenient)");
+        if (m.calls.size() != 1) { ::radtest::fail(__FILE__, __LINE__, tag); continue; }
+        if (m.calls[0].arguments != c.args || strict != c.strict || m.calls[0].closed != c.closed)
+            ::radtest::fail(__FILE__, __LINE__, tag);
+        if (m.calls[0].closed && !json::accept(m.calls[0].arguments))
+            ::radtest::fail(__FILE__, __LINE__, tag + "\n  arguments are no JSON");
+        streams(*p, c.reply, c.what);
+        ++::radtest::checks();
+    }
+}
+
+/* With the request's own tool, the reply the abliterated 31B wrote reads as the stock model's. */
+TEST(the_abliterated_31b_reply_reads_as_the_stock_reply) {
+    const json tools = json::parse(R"([{"type":"function","function":{"name":"book_table",
+      "parameters":{"type":"object","properties":{"party_size":{"type":"integer"},
+       "time":{"type":"string"},"dietary":{"type":"array","items":{"type":"string"}},
+       "outdoor":{"type":"boolean"},"budget_per_person":{"type":"number"},
+       "contact":{"type":"object","properties":{"name":{"type":"string"},"phone":{"type":"string"}}}},
+       "required":["party_size","time"]}}}])");
+    ChatFormat f;
+    std::string why;
+    std::shared_ptr<const ReplyFormat> rf;
+    REQUIRE(chat_format_from_abi(rad::arch::gemma4_chat_format(), &f, &why) >= 0);
+    REQUIRE(ReplyFormat::compile(f, &rf, &why) >= 0);
+    ReplyOptions ro;
+    ro.generation_prompt = kOff;
+    ro.tools             = &tools;
+    ro.terminators       = gemma().terminators;
+    std::shared_ptr<const ReplyParser> p;
+    REQUIRE(ReplyParser::create(rf, ro, &p, &why) >= 0);
+    const std::string head = "budget_per_person:35.5,contact:{name:" + S("Dana Lee") + ",phone:" +
+                             S("555-0142") + "},";
+    const std::string tail = ",outdoor:true,party_size:4,time:" + S("19:30");
+    const std::string stock = G("book_table", head + "dietary:[" + S("vegan") + "," +
+                                              S("gluten-free") + "]" + tail);
+    const std::string huihui = G("book_table", head + "dietary: " +
+                                               S("[\"vegan\", \"gluten-free\"]") + tail);
+    const std::string want = "{\"budget_per_person\":35.5,\"contact\":{\"name\":\"Dana Lee\","
+                             "\"phone\":\"555-0142\"},\"dietary\":[\"vegan\",\"gluten-free\"],"
+                             "\"outdoor\":true,\"party_size\":4,\"time\":\"19:30\"}";
+    bool strict = false;
+    const ReplyMessage a = parse(*p, stock, &strict);
+    REQUIRE_EQ(a.calls.size(), (size_t)1);
+    CHECK_EQ(a.calls[0].arguments, want);
+    CHECK(strict);
+    const ReplyMessage b = parse(*p, huihui, &strict);
+    REQUIRE_EQ(b.calls.size(), (size_t)1);
+    CHECK_EQ(b.calls[0].arguments, want);
+    CHECK(!strict);
+    streams(*p, stock, "the stock reply");
+    streams(*p, huihui, "the abliterated reply");
+}
+
+/* The string is held only while it may still be the declared container: text that opens
+ * otherwise streams from its first byte, as before, and JSON text is held to its close. */
+TEST(only_a_string_that_may_be_the_container_is_held) {
+    std::shared_ptr<const ReplyParser> p = parser(kOff);
+    {
+        std::unique_ptr<ReplyStream> s = p->open();
+        s->feed("<|tool_call>call:configure{tags:" + Q + "vegan and", nullptr);
+        CHECK_EQ(s->message().calls.at(0).arguments, std::string("{\"tags\":\"vegan and"));
+        CHECK_EQ(s->held().structure, (size_t)0);
+    }
+    {
+        std::unique_ptr<ReplyStream> s = p->open();
+        s->feed("<|tool_call>call:configure{tags:" + Q + "[\"vegan\", \"gl", nullptr);
+        CHECK_EQ(s->message().calls.at(0).arguments, std::string("{\"tags\":"));
+        CHECK(s->held().structure > 0);
+        s->feed("uten-free\"]" + Q + "}<tool_call|>", nullptr);
+        s->finish(nullptr);
+        CHECK_EQ(s->message().calls.at(0).arguments,
+                 std::string("{\"tags\":[\"vegan\",\"gluten-free\"]}"));
+        CHECK_EQ(s->held().structure, (size_t)0);
+    }
+    {
+        /* A string that held while its text was blank goes out whole once it is a word. */
+        std::unique_ptr<ReplyStream> s = p->open();
+        s->feed("<|tool_call>call:configure{tags:" + Q + "  ", nullptr);
+        CHECK_EQ(s->message().calls.at(0).arguments, std::string("{\"tags\":"));
+        s->feed("vegan", nullptr);
+        CHECK_EQ(s->message().calls.at(0).arguments, std::string("{\"tags\":\"  vegan"));
+    }
 }
 
 /* ================================================================== the request switches */

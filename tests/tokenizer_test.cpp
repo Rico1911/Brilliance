@@ -595,6 +595,58 @@ TEST(a_text_that_opens_with_bos_gets_no_second_one) {
     CHECK(enc("<|end|>x", true, false) == (std::vector<int32_t>{ 12, 11 }));
 }
 
+/* Brilliance: --override-add-bos. A vocabulary whose tokenizer adds no BOS (DeepSeek-V4.1's:
+ * add_bos_token false) gets one in front of a raw prompt once the override is on, and still no
+ * second one when the client sent it; -1 keeps the container's rule; false turns a container's
+ * BOS off; true with no BOS token is refused. */
+TEST(override_add_bos_replaces_the_containers_rule) {
+    auto enc = [](VocabBuild vb, const char* s) {
+        std::vector<int32_t> ids;
+        auto v = load(std::move(vb));
+        CHECK(v != nullptr);
+        if (!v) return ids;
+        Tokenizer t;
+        CHECK_OK(t.init(v));
+        t.encode(s, ids, /*add_special=*/true, /*parse_special=*/true);
+        return ids;
+    };
+    VocabBuild none;
+    REQUIRE(parse_tokenizer_json_buf(k_tiny, "test.json", none) >= 0);
+    none.bos = 12;
+    none.add_bos = false;
+    std::string why;
+
+    /* Not given: the container's rule, no BOS. */
+    VocabBuild keep = none;
+    CHECK_OK(vocab_override_add_bos(keep, -1, &why));
+    CHECK(!keep.add_bos);
+    CHECK(enc(keep, "ab") == (std::vector<int32_t>{ 4 }));
+
+    /* true: one BOS in front, never two. */
+    VocabBuild on = none;
+    CHECK_OK(vocab_override_add_bos(on, 1, &why));
+    CHECK(on.add_bos);
+    CHECK(enc(on, "ab") == (std::vector<int32_t>{ 12, 4 }));
+    CHECK(enc(on, "<|end|>ab") == (std::vector<int32_t>{ 12, 4 }));
+
+    /* false: a container that adds one adds none. */
+    VocabBuild off = none;
+    off.add_bos = true;
+    CHECK(enc(off, "ab") == (std::vector<int32_t>{ 12, 4 }));
+    CHECK_OK(vocab_override_add_bos(off, 0, &why));
+    CHECK(!off.add_bos);
+    CHECK(enc(off, "ab") == (std::vector<int32_t>{ 4 }));
+
+    /* true with no BOS token in the vocabulary: refused, the rule left as it was. */
+    VocabBuild nobos = none;
+    nobos.bos = -1;
+    why.clear();
+    CHECK_EQ(vocab_override_add_bos(nobos, 1, &why), RAD_E_INVAL);
+    CHECK(!nobos.add_bos);
+    CHECK(why.find("no BOS") != std::string::npos);
+    CHECK_EQ(vocab_override_add_bos(none, 2, &why), RAD_E_INVAL);
+}
+
 /* Special tokens are claimed longest first, not leftmost: "bcde" beats "ab" in "abcde" even
  * though "ab" starts earlier, and "<|im_start|>" is never cut by its prefix "<|im". */
 TEST(special_tokens_are_claimed_by_priority) {

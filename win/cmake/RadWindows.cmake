@@ -12,10 +12,10 @@ include_guard(GLOBAL)
 
 # Brilliance's own release: what the package name carries. The project() version stays radiance's,
 # the release this tree was taken from.
-set(BRILLIANCE_VERSION "0.3.1" CACHE INTERNAL "Brilliance's release")
+set(BRILLIANCE_VERSION "0.3.2" CACHE INTERNAL "Brilliance's release")
 # The upstream revision the port is on, as `git describe --tags` names it, and its commit; an upstream
-# merge moves it. Since the merge of upstream's main at 1c104de4 (2026-11-24) it is past v2.2.0.
-set(BRILLIANCE_UPSTREAM "v2.2.0-119-g1c104de4 1c104de400239a2c8eabb384d8ea218b30f9c9b9" CACHE INTERNAL
+# merge moves it. Since the merge of upstream's main at 855c1b07 (2026-11-28) it is past v2.3.0.
+set(BRILLIANCE_UPSTREAM "v2.3.0-80-g855c1b07 855c1b0726928067a588130237c19978cbfdc5de" CACHE INTERNAL
     "the upstream tag and commit Brilliance is pinned to")
 
 # An install goes to Program Files\Brilliance unless the configure named a prefix; CMake's own
@@ -473,6 +473,10 @@ function(brl_windows_finalize)
   # THE LICENCES OF WHAT THE WINDOWS BUILD ADDS (win/licenses): LLVM's for libomp.dll, the terms the
   # VC++ runtime is distributed under, and where the FFmpeg DLLs' source is.
   install(DIRECTORY "${CMAKE_SOURCE_DIR}/win/licenses/" DESTINATION share/doc/radiance/third_party)
+  # radiance-exl3 (exl3/, upstream 2.3): the EXL3 plugins the package ships compile in its decode, a
+  # transcription of exllamav3's (MIT). NOTICE names both by their source paths, which a package lacks;
+  # exl3/NOTICE carries radiance-exl3's notice and exllamav3's MIT text (its Apache text is LICENSE's).
+  install(FILES "${CMAKE_SOURCE_DIR}/exl3/NOTICE" DESTINATION share/doc/radiance/third_party RENAME radiance-exl3.NOTICE)
   # THE WINDOWS CONTRACT TESTS (win/tests), beside the tree's own; before the pass below, so their
   # executables get the manifest and the runtime DLLs too.
   if(RAD_BUILD_TESTS AND TARGET radiance)

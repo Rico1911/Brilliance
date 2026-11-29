@@ -613,7 +613,8 @@ static int grid_embed_bilinear(const RadArgs* a, bool square) {
             const int64_t k = g[1] < 0 ? 0 : (g[1] >= npre ? npre - 1 : g[1]);
             const int64_t xb0 = rowoff(x, r, n), xs0 = laststride(x);
             for (int64_t i = 0; npre > 0 && i < n; ++i) {
-                const float pe = round_act(x->dtype, ldt(pre, rowoff(pre, k, n) + i * laststride(pre)));
+                const float pe = round_act(x->dtype,
+                                           ldt(pre, rowoff(pre, k, n) + i * laststride(pre)));
                 stt(x, xb0 + i * xs0, ldt(x, xb0 + i * xs0) + pe);
             }
             continue;
@@ -647,7 +648,8 @@ AVX_KERNEL(grid_embed_hw) { return grid_embed_bilinear(a, false); }
  * for operation: per axis the coordinate S * (i + 0.5) / T - 0.5 clamped into [0, S - 1], taps
  * floor and the next clamped at S - 1, the four products summed in f32 in libref's order and
  * stored once. Scalar, one output row per grid cell, as the other resamples are. */
-static void posemb_taps_avx(int64_t i, int64_t S, int64_t T, int64_t* lo, int64_t* hi, float* frac) {
+static void posemb_taps_avx(int64_t i, int64_t S, int64_t T, int64_t* lo, int64_t* hi,
+                            float* frac) {
     const float c = (float)S * ((float)i + 0.5f) / (float)T - 0.5f;
     const float cc = c < 0.0f ? 0.0f : (c > (float)(S - 1) ? (float)(S - 1) : c);
     const int64_t f = (int64_t)std::floor(cc);
@@ -687,7 +689,8 @@ AVX_KERNEL(posemb_resample) {
 }
 
 /* l2_clip: libref's ref_l2_clip. The group norm is taken in double, as libref takes it, before any
- * element of the group is stored, and each element is read before it is written, so y may alias x. */
+ * element of the group is stored, and each element is read before it is written, so y may alias
+ * x. */
 AVX_KERNEL(l2_clip) {
     if (!a || a->n_t < 4 || !a->t[0].data || !a->t[3].data) return RAD_E_INVAL;
     const RadTensor *x = &a->t[0], *y = &a->t[3];

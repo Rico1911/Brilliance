@@ -24,7 +24,7 @@
 namespace {
 
 #define R4D_INK_CHK() do { hipError_t e_ = hipGetLastError();                        \
-                           if (e_ != hipSuccess) return -100 - (int)e_; } while (0)
+                           if (e_ != hipSuccess) return R4D_NO(RAD_E_DEVICE); } while (0)
 
 constexpr long long kLoopCtlMaxM    = 16;
 constexpr long long kLoopCtlMaxN    = 8192;

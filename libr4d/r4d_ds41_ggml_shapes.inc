@@ -1,5 +1,6 @@
-/* r4d_ds41_ggml_shapes.inc -- operand descriptions of DeepSeek-V4.1's ggml ops; included at the end
- * of r4d_shapes.cpp for its helpers (opd, opd_idx, opd_none, pick, R4D_PICK, pi, dt_act).
+/* r4d_ds41_ggml_shapes.inc -- operand descriptions of the ggml ops (the GEMMs over llama.cpp's
+ * native blocks); included at the end of r4d_shapes.cpp for its helpers (opd, opd_idx, opd_none,
+ * pick, R4D_PICK, pi, dt_act).
  *
  * libref's (ref_shapes.cpp, ref_*_ggml_shape) operand for operand: each weight in its float
  * logical form ([N, K] f32, [n_expert, N, K] f32 for the grouped GEMM), which every row reads as
@@ -14,7 +15,7 @@ int64_t ds41_ggml_block(const RadParam* p, int n_p) {
     if (!s) return 0;
     if (!std::strcmp(s, "q8_0") || !std::strcmp(s, "iq4_nl")) return 32;
     if (!std::strcmp(s, "q5_K") || !std::strcmp(s, "q6_K") || !std::strcmp(s, "iq2_xxs") ||
-        !std::strcmp(s, "iq1_s"))
+        !std::strcmp(s, "iq1_s") || !std::strcmp(s, "iq3_xxs"))
         return 256;
     return 0;
 }

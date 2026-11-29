@@ -138,7 +138,7 @@ struct Attn {
      * (rmsnorm_had_quant_i8g, fused_quant_on): q_a then writes `qa_raw`, the norm `qa` and the
      * codes `qcodes`. */
     bool qfuse = false;
-    ActFP8 qcodes{};
+    ActQ qcodes{};
     rad_buf qa_out = 0;   /* q_a's output: w.qa (normed in place) or, behind the fused norm, qa_raw */
     rad_op op_store_stream = 0, op_resolve = 0;   /* a streamed sparse group (--kv-resident) */
     rad_op op_row_front = 0;   /* the cache row's norm, rotary and store in one launch (WP16.5) */
@@ -178,7 +178,7 @@ struct Attn {
     int declare(RadBuilder* b, Names& nm, const Shape& shape, const Geom& geom, int l,
                 bool is_sliding, AttnWire& wire, rad_buf in, rad_buf outb, rad_kvgroup group,
                 int64_t block, const char* ap, bool first_of_group,
-                const ActFP8* in_codes = nullptr) {
+                const ActQ* in_codes = nullptr) {
         s = shape;
         g = geom;
         layer = l;
@@ -195,7 +195,7 @@ struct Attn {
         const double theta = sliding ? s.theta_sliding : s.theta_sparse;
         const auto grp = grp_layer(l);
         auto act = [](rad_buf x) {
-            ActFP8 v{};
+            ActQ v{};
             v.x = x;
             return v;
         };
@@ -394,7 +394,7 @@ struct Attn {
         const int l = layer;
         const auto grp = grp_layer(l);
         auto act = [](rad_buf x) {
-            ActFP8 v{};
+            ActQ v{};
             v.x = x;
             return v;
         };
@@ -487,13 +487,13 @@ struct Attn {
          * where o_proj reads rotated int8 codes of the 128 group its own quantiser writes, and no tap
          * or calibration reads the gated plane between. */
         if (fuse_on("RADIANCE_HY4_FUSE_EXPAND_QUANT") && op_expand_gate && out.i8 && out.i8_rot &&
-            !out.fed && out.op_q && out.g8 == RAD_FP8_BLOCK && out.q8 && out.s8 &&
+            !out.fed && out.op_q && out.g8 == RAD_SCALE_GROUP && out.q8 && out.s8 &&
             calib_dir() == nullptr && rad_op_declared(b, "mla_expand_gate_had_quant_i8g")) {
             op_expand_quant =
                 mk(b, "mla_expand_gate_had_quant_i8g",
                    { RAD_RANGE("M", 1, std::min<int64_t>(T, kFuseRows)), RAD_INT("heads", H),
                      RAD_INT("k_dim", N), RAD_INT("v_dim", a.v), RAD_INT("latent_dim", L),
-                     RAD_INT("group", RAD_FP8_BLOCK), RAD_STR("dtype", "bf16") },
+                     RAD_INT("group", RAD_SCALE_GROUP), RAD_STR("dtype", "bf16") },
                    { kv_b }, { w.lat, w.gate }, { out.q8, out.s8 });
             if (op_expand_quant && !rad_op_resolved(b, op_expand_quant)) op_expand_quant = 0;
         }
@@ -521,7 +521,7 @@ struct Attn {
         }
         const int64_t T = batch->n_tok, L = s.kv_lora, R = a.qk_rope;
         auto act = [](rad_buf x) {
-            ActFP8 v{};
+            ActQ v{};
             v.x = x;
             return v;
         };
@@ -687,7 +687,7 @@ struct Attn {
         const int64_t T = p.T;
         const auto* kb = kv_batch(batch, kv);
         auto act = [](rad_buf x) {
-            ActFP8 v{};
+            ActQ v{};
             v.x = x;
             return v;
         };

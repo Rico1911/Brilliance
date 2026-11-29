@@ -153,7 +153,11 @@ struct FakeKV : IKVManager {
 
     int64_t rows_for(int gi, int64_t n) const {
         const KVGeom::G& e = geom.g[(size_t)gi];
-        return e.paged ? (n + e.block_size - 1) / e.block_size : 1;
+        if (!e.paged) return 1;
+        /* WINDOW/RING recycle past their window; the real manager's blocks_for caps the same way. */
+        if ((e.kind == RAD_KV_WINDOW || e.kind == RAD_KV_RING) && e.window > 0 && n > e.window)
+            n = e.window;
+        return (n + e.block_size - 1) / e.block_size;
     }
 
     int add_sequence(uint64_t id) override {
@@ -475,6 +479,9 @@ struct FakePC : IPrefixCache {
      * fake fills it the way the real cache does, one hash a whole block of the prompt, so a test
      * can see that a request that waits kept its chain instead of starting over (S-09). */
     mutable std::vector<int64_t> chain_blocks;
+    /* Lookups that only probe (no blocks asked for) and carried a cap: the preempted-prefill gate's
+     * credit under a drafter refill. */
+    mutable int64_t capped_probes = 0;
     /* A cap (HitCap) as prefix.cpp applies one: attention ends at a block at or below it, the
      * linear state at the deepest checkpoint under that (checkpoints at multiples of `interval`,
      * none below `ckpt_lo`), and the whole hit stands if that gives back too much. */
@@ -490,6 +497,7 @@ struct FakePC : IPrefixCache {
         } else {
             chain_blocks.push_back(-1);
         }
+        if (!out && cap) ++capped_probes;
         if (out) {
             out->resize(groups.size());
             for (size_t i = 0; i < groups.size() && i < seeded.size(); ++i)

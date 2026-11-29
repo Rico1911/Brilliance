@@ -548,7 +548,7 @@ struct Dfly {
             p.q = true;
             p.lin.mapped = true;   /* the manifest made the name map */
             if (s.world <= 1) { shard = RAD_SHARD_NONE; parts = {}; }
-            ActFP8 a{};
+            ActQ a{};
             a.x = in;
             if (persist) {
                 RadEncoding e{};
@@ -915,7 +915,7 @@ struct Dfly {
     /* A draft linear's step over `n` rows of `in` into `out`. */
     static void run(RadCtx* c, const Proj& p, rad_buf in, rad_buf out, int64_t n) {
         if (p.q) {
-            ActFP8 a{};
+            ActQ a{};
             a.x = in;
             a.q8 = p.q8;
             a.s8 = p.s8;

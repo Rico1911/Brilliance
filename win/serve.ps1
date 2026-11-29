@@ -68,6 +68,14 @@
   copy a complete fetch left is served, and said so. -Fetch -WhatIf prints the fetcher's plan and
   transfers nothing. With several models in the profile, -ModelName says which one these replace.
 
+  DEPRECATED MODELS: a profile name this release removed (0.3.1's inkling2-mini-1card and
+  inkling2-mini-dspark-1card, 0.2.2's .psd1 names) is answered with the profile that replaces it.
+  A model file this release does not serve (by its file name, its Hugging Face repository, its .rad
+  header, or a checkpoint folder's config.json) is refused before anything loads, naming what was
+  found and what to download or run instead; a -Fetch line naming one is refused before any
+  transfer. In a profile of several models such an entry is reported and left to radiance. An EXL3
+  container is reported and left to radiance too. SUPPORT.md, "Deprecated and unsupported models".
+
   ENVIRONMENT: radiance's YAML has no environment key, so a profile names the variables its server
   needs in a marked comment line, which radiance itself skips as a comment:
       # brilliance-env: BRILLIANCE_MAILBOX_MEM=noncoherent-slots
@@ -423,9 +431,159 @@ if ($Exe) {
   $exePath = Join-Path $bin 'radiance.exe'
 }
 
+# ---- deprecated models (DEPRECATED MODELS above). Radiance refuses each of these too, for its own
+# reasons (a retired weight format, a drafter it does not serve); these tables say what was found
+# and what replaces it, before a byte is fetched or loaded. A supported file never matches: an
+# entry is an exact file or repository name of a container this release does not serve, or a
+# header field only those containers carry.
+$deprecatedSee = 'See SUPPORT.md (beside serve.ps1), "Deprecated and unsupported models".'
+$inklingInstead = "StillDeadcode/inkling-2-mini-iq4r-v4 (the file inkling-2-mini-iq4r-v4.rad, 14.43 GiB) with the profile inkling2-mini-iqr-v4-1card: .\serve.ps1 inkling2-mini-iqr-v4-1card -Fetch -Bus <bus> fetches and serves it"
+$q27Instead = "StillDeadcode/qwen3.8-27b-iqr-v4: qwen3.8-27b-iq4r-l-v4.rad (17.42 GiB) with the profile qwen27-preview (.\serve.ps1 qwen27-preview -Fetch -Bus <bus>), or qwen3.8-27b-iq8r-v4.rad (27.58 GiB) with qwen27-iq8r-1card or qwen27-iq8r-2card"
+$fnInstead = "StillDeadcode/qwen3.8-next-flash-iqr-v4 (qwen3.8-next-flash-iqr-v4.rad, 113.32 GiB) with the profile flashnext-2card or flashnext-4card"
+$deprecatedModels = @(
+  @{ Files = @('inkling-2-mini-iq8r.rad'); Repos = @('StillDeadcode/inkling-2-mini-iq8r'); Act = 'refuse'; Since = '0.3.2 (Radiance 2.3)'
+     What = "Inkling 2 Mini IQ8R (StillDeadcode/inkling-2-mini-iq8r: int8 routed experts)"; Instead = $inklingInstead }
+  @{ Files = @('inkling2-mini-i8-vl-dspark.rad'); Repos = @('gostar77/inkling2-mini-i8-dspark-radiance'); Act = 'refuse'; Since = '0.3.2 (Radiance 2.3)'
+     What = "Inkling 2 Mini with DSpark (gostar77/inkling2-mini-i8-dspark-radiance: NVFP4 routed experts and the release's DSpark drafter)"; Instead = $inklingInstead }
+  @{ Header = 'inkling2-dspark'; Act = 'refuse'; Since = '0.3.2 (Radiance 2.3)'
+     What = "an Inkling 2 Mini container with the release's DSpark drafter (the form of Brilliance 0.3.1's two Inkling profiles)"; Instead = $inklingInstead }
+  @{ Files = @('qwen3.8-27b-exl3-6.00bpw-plain.rad'); Repos = @('Hero422/qwen3.8-27b-exl3-turboderp-ladder'); Act = 'refuse'; Since = '0.3.0'
+     What = "Brilliance 0.2.2's Qwen3.8-27B EXL3 container"; Instead = $q27Instead }
+  @{ Files = @('qwen3.8-27b-fp8.rad'); Repos = @('StillDeadcode/qwen3.8-27b-fp8'); Act = 'refuse'; Since = '0.3.0'
+     What = "Brilliance 0.2.2's Qwen3.8-27B FP8 container (block FP8 weights)"; Instead = $q27Instead }
+  @{ Files = @('Qwen3.8-27B-FP8'); Repos = @('Qwen/Qwen3.8-27B-FP8'); Act = 'refuse'; Since = '0.3.0'
+     What = "Qwen's Qwen3.8-27B-FP8 checkpoint (block FP8 weights)"; Instead = $q27Instead }
+  @{ Files = @('qwen3.8-next-flash-fp8-iq4r-moe.rad', 'qwen3.8-next-flash-uncensored-fp8-iq4r-moe.rad')
+     Repos = @('StillDeadcode/qwen3.8-next-flash-fp8-iq4r-moe', 'StillDeadcode/qwen3.8-next-flash-uncensored-fp8-iq4r-moe'); Act = 'refuse'; Since = '0.3.0'
+     What = "Brilliance 0.2.2's Qwen3.8-Flash-Next FP8/IQ4R container"; Instead = $fnInstead }
+  @{ Files = @('glm-5.3-flash-mxfp4.rad'); Repos = @('eniga/GLM-5.3-Flash-radiance-MXFP4'); Act = 'refuse'; Since = '0.3.0'
+     What = "Brilliance 0.2.2's GLM-5.3-Flash MXFP4 container"; Instead = 'nothing on Windows yet: no GLM-5.3-Flash container has a profile or has been run here' }
+  @{ Files = @('gemma4-26b-a4b-dflash-fp8.rad'); Repos = @('StillDeadcode/gemma4-26b-a4b-dflash-fp8'); Act = 'refuse'; Since = '0.3.0'
+     What = "Brilliance 0.2.2's Gemma 4 26B-A4B FP8 container"; Instead = "no Gemma 4 26B-A4B profile; the profiled Gemma 4 models are keptn/gemma4-31b-a4 (gemma4-31b-1card) and keptn/gemma4-12b-i8g (gemma4-12b-1card)" }
+  @{ Header = 'block-fp8'; Act = 'refuse'; Since = '0.3.0'
+     What = 'a block-FP8 checkpoint (E4M3 weights under a scale a 128 x 128 block)'; Instead = "the model's published IQ8R or IQR-V4 .rad, or a conversion with an IQ8R recipe (bin\rad-convert.exe, share\radiance\recipes)" }
+  @{ Header = 'rad-version'; Act = 'refuse'; Since = '0.3.0'
+     What = 'a .rad container of an older format version (this build reads version 2 only)'; Instead = "the model's current container from its repository, or a fresh conversion with bin\rad-convert.exe" }
+  @{ Files = @('deepseek-v4.1-flash-1017-exl3-2.25bpw.rad'); Repos = @('mikoskinen/DeepSeek-V4.1-Flash-1017-exl3-2.25bpw-rad'); Act = 'warn'; Since = ''
+     What = 'an EXL3 DeepSeek-V4.1-Flash-1017 container: EXL3 experts have not been run on Windows cards, and radiance may refuse it'
+     Instead = 'bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad (deepseek-v4.1-flash-1017-uncensored.rad, 251.13 GiB) with deepseek41-2card or deepseek41-4card' }
+)
+# The profiles this release no longer ships, by name, and what replaces each.
+$removedProfiles = @{
+  'inkling2-mini-1card'        = "it was removed in Brilliance 0.3.2: Radiance 2.3 no longer serves its model, Inkling 2 Mini IQ8R (StillDeadcode/inkling-2-mini-iq8r). Use instead $inklingInstead."
+  'inkling2-mini-dspark-1card' = "it was removed in Brilliance 0.3.2: Radiance 2.3 no longer serves its model, Inkling 2 Mini with DSpark (gostar77/inkling2-mini-i8-dspark-radiance). Use instead $inklingInstead."
+}
+$old022 = "is a Brilliance 0.2.2 profile; 0.2.2's containers do not load in this version, and its .psd1 profiles are now YAML files in profiles\."
+foreach ($n in 'qwen3.8-27b-exl3', 'qwen3.8-27b-fp8', 'qwen3.8-27b-iq8r') { $removedProfiles[$n] = "it $old022 Use instead $q27Instead." }
+foreach ($n in 'flashnext', 'flashnext-standard', 'flashnext-uncensored') { $removedProfiles[$n] = "it $old022 Use instead StillDeadcode/qwen3.8-next-flash-iqr-v4 (113.32 GiB) with the profile flashnext-2card (two cards)." }
+foreach ($n in 'flashnext-tp4', 'flashnext-tp2x2') { $removedProfiles[$n] = "it $old022 Use instead StillDeadcode/qwen3.8-next-flash-iqr-v4 (113.32 GiB) with the profile flashnext-4card (four cards)." }
+$removedProfiles['deepseek41'] = "it $old022 Use instead the profile deepseek41-2card, with bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad as that repository has it now."
+foreach ($n in 'deepseek41-tp4', 'deepseek41-tp2x2') { $removedProfiles[$n] = "it $old022 Use instead the profile deepseek41-4card, with bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad as that repository has it now." }
+$removedProfiles['glm53-flash-tp4'] = "it $old022 No GLM-5.3-Flash container has a profile or has been run on Windows yet."
+$removedProfiles['gemma4-26b-a4b-fp8'] = "it $old022 There is no Gemma 4 26B-A4B profile; the profiled Gemma 4 models are gemma4-31b-1card and gemma4-12b-1card."
+
+# A .rad's header, read without loading: magic, format version, architecture and the metadata's
+# string values (abi\rad_format.h: RadFileHeader, then RadFileKV of 24 bytes each). $null when the
+# file cannot be read or does not hold together; radiance's own reader says why.
+function Read-RadHeader([string]$path) {
+  try { $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite) } catch { return $null }
+  try {
+    $len = [uint64]$fs.Length
+    if ($len -lt 232) { return $null }
+    $br = New-Object IO.BinaryReader($fs)
+    $h = @{ Magic = $br.ReadUInt32(); Version = $br.ReadUInt32(); Arch = ''; Meta = @{} }
+    if ($h.Magic -ne 0x31444152 -or $h.Version -ne 2) { return $h }
+    $null = $br.ReadUInt64()
+    $archOff = $br.ReadUInt64()
+    $fs.Position = 56
+    $strOff = $br.ReadUInt64(); $strBytes = $br.ReadUInt64(); $metaOff = $br.ReadUInt64(); $metaCount = $br.ReadUInt64()
+    if ($strBytes -eq 0 -or $strBytes -gt 64MB -or $strOff + $strBytes -gt $len -or $metaCount -gt 1000000 -or
+        $metaOff + $metaCount * 24 -gt $len) { return $null }
+    $fs.Position = [int64]$strOff
+    $blob = $br.ReadBytes([int]$strBytes)
+    $str = {
+      param([uint64]$o)
+      if ($o -ge [uint64]$blob.Length) { return '' }
+      $e = [Array]::IndexOf($blob, [byte]0, [int]$o)
+      if ($e -lt 0) { return '' }
+      return [Text.Encoding]::UTF8.GetString($blob, [int]$o, $e - [int]$o)
+    }
+    $h.Arch = & $str $archOff
+    $fs.Position = [int64]$metaOff
+    for ($i = [uint64]0; $i -lt $metaCount; $i++) {
+      $k = $br.ReadUInt64(); $t = $br.ReadUInt32(); $null = $br.ReadUInt32(); $v = $br.ReadUInt64()
+      if ($t -eq 2) { $h.Meta[(& $str $k)] = (& $str $v) }   # RAD_P_STR
+    }
+    return $h
+  } catch { return $null } finally { $fs.Dispose() }
+}
+# A checkpoint folder's config.json states block FP8: quant_method fp8 with a 128 x 128 block.
+function Test-BlockFp8Folder([string]$dir) {
+  $cfg = Join-Path $dir 'config.json'
+  if (-not (Test-Path -LiteralPath $cfg -PathType Leaf)) { return $false }
+  try { $j = [IO.File]::ReadAllText($cfg) | ConvertFrom-Json } catch { return $false }
+  foreach ($q in @($j.quantization_config, $j.text_config.quantization_config)) {
+    if (-not $q) { continue }
+    $blk = @($q.weight_block_size)
+    if ("$($q.quant_method)" -eq 'fp8' -and $blk.Count -eq 2 -and "$($blk[0])" -eq '128' -and "$($blk[1])" -eq '128') { return $true }
+  }
+  return $false
+}
+# What a model: value (a file, a folder or a repository id) is, when this release does not serve it:
+# the entry and how it was recognised; $null otherwise.
+function Find-DeprecatedModel([string]$m) {
+  $m = $m.Trim().Trim('"', "'").TrimEnd('/', '\')
+  if (-not $m) { return $null }
+  $segs = @($m -split '[\\/]' | Where-Object { $_ })
+  $leaf = $segs[-1]
+  $tail = if ($segs.Count -ge 2) { $segs[-2] + '/' + $segs[-1] } else { '' }
+  foreach ($e in $deprecatedModels) {
+    if ($e.Files -and ($e.Files -contains $leaf)) { return [pscustomobject]@{ Entry = $e; By = "its name, $leaf" } }
+    if ($e.Repos -and $tail -and ($e.Repos -contains $tail)) { return [pscustomobject]@{ Entry = $e; By = "its Hugging Face repository, $tail" } }
+  }
+  $full = $null
+  try { $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($m) } catch { }
+  if (-not $full) { return $null }
+  $byHeader = { param($k) $deprecatedModels | Where-Object { $_.Header -eq $k } | Select-Object -First 1 }
+  if (Test-Path -LiteralPath $full -PathType Leaf) {
+    $h = Read-RadHeader $full
+    if (-not $h -or $h.Magic -ne 0x31444152) { return $null }
+    if ($h.Version -ne 2) { return [pscustomobject]@{ Entry = (& $byHeader 'rad-version'); By = "its header, .rad format version $($h.Version)" } }
+    if ($h.Arch -eq 'inkling2' -and $h.Meta['draft.model_type'] -eq 'inkling2_dspark') {
+      return [pscustomobject]@{ Entry = (& $byHeader 'inkling2-dspark'); By = 'its header, architecture inkling2 with draft.model_type inkling2_dspark' }
+    }
+  } elseif (Test-Path -LiteralPath $full -PathType Container) {
+    if (Test-BlockFp8Folder $full) { return [pscustomobject]@{ Entry = (& $byHeader 'block-fp8'); By = 'its config.json, quant_method fp8 with weight_block_size [128, 128]' } }
+  }
+  return $null
+}
+function Format-Deprecated($hit, [string]$label) {
+  $e = $hit.Entry
+  $since = if ($e.Since) { ", which Brilliance has not served since $($e.Since)" } else { '' }
+  return "$label is $($e.What)$since (recognised by $($hit.By)).`n  Use instead: $($e.Instead).`n  $deprecatedSee"
+}
+# The profile's models: entries and each one's model: value, in a block layout (a flow mapping is
+# left to radiance).
+function Get-ProfileModels([string[]]$text) {
+  $out = @(); $inModels = $false; $cur = $null
+  foreach ($l in $text) {
+    if ($l -match '^([A-Za-z_][\w-]*)\s*:') { $inModels = ($Matches[1] -eq 'models'); $cur = $null; continue }
+    if (-not $inModels) { continue }
+    if ($l -match '^  ([^\s#][^:]*?)\s*:') { $cur = $Matches[1] }
+    elseif ($cur -and $l -match '^\s{3,}model\s*:\s*(.*?)\s*(\s#.*)?$' -and $Matches[1]) {
+      $out += [pscustomobject]@{ Name = $cur; Model = $Matches[1] }
+    }
+  }
+  return $out
+}
+
 $yaml = $Profile
 if (-not (Test-Path $yaml)) { $yaml = Join-Path $PSScriptRoot "profiles\$Profile.yaml" }
-if (-not (Test-Path $yaml)) { throw "no profile '$Profile' (looked for a file, and for profiles\$Profile.yaml)" }
+if (-not (Test-Path $yaml)) {
+  $gone = $removedProfiles[($stem -replace '\.psd1$', '')]
+  if ($gone) { throw "no profile '$Profile': $gone`n  $deprecatedSee" }
+  throw "no profile '$Profile' (looked for a file, and for profiles\$Profile.yaml)"
+}
 $yaml = (Resolve-Path $yaml).Path
 
 $lines = [IO.File]::ReadAllLines($yaml)
@@ -758,6 +916,12 @@ function Invoke-Fetch {
     throw "-Fetch: '$($marks[0].Trim())' is not '# brilliance-fetch: <owner/repo> <revision> [<file>]'"
   }
   $repo = $f[0]; $rev = $f[1]; $file = $(if ($f.Count -eq 3) { $f[2] } else { '' })
+  # A container this release does not serve is refused before any transfer.
+  foreach ($what in @($(if ($file) { "$repo/$file" }), $repo)) {
+    if (-not $what) { continue }
+    $hit = Find-DeprecatedModel $what
+    if ($hit -and $hit.Entry.Act -eq 'refuse') { throw ("-Fetch, in the profile $profileLeaf's brilliance-fetch line: " + (Format-Deprecated $hit $what)) }
+  }
   $store = $ModelDir
   if (-not $store) { $store = $env:BRILLIANCE_HF_CACHE }
   if (-not $store -and $env:XDG_CACHE_HOME) { $store = Join-Path $env:XDG_CACHE_HOME 'radiance\hf' }
@@ -805,6 +969,26 @@ function Invoke-Fetch {
 }
 # -Fetch: the profile's model, fetched (or found whole) and verified, then served as -Model would.
 if ($Fetch) { Invoke-Fetch }
+
+# The model each entry will serve: the profile's model: lines, with -Model's or -Fetch's file over
+# the entry it replaces. One this release does not serve is refused here, before radiance loads
+# anything; in a profile of several models (none of which need load at start) it is reported and
+# left to radiance, as is an entry marked 'warn'.
+$served = @(Get-ProfileModels $lines)
+if ($serverEnv['BRILLIANCE_MODEL_PATH']) {
+  $over = $(if ($ModelName) { $ModelName } elseif ($served.Count -eq 1) { $served[0].Name } else { '' })
+  $served = @($served | Where-Object { $_.Name -ne $over }) +
+            [pscustomobject]@{ Name = $over; Model = $serverEnv['BRILLIANCE_MODEL_PATH']; From = $serverFrom['BRILLIANCE_MODEL_PATH'] }
+}
+foreach ($s in $served) {
+  $hit = Find-DeprecatedModel $s.Model
+  if (-not $hit) { continue }
+  $from = if ($s.PSObject.Properties['From']) { "$($s.From)'s model" } else { "the profile's model" }
+  $label = $(if ($s.Name) { "$from for '$($s.Name)', $($s.Model)," } else { "$from, $($s.Model)," })
+  $msg = Format-Deprecated $hit $label
+  if ($hit.Entry.Act -eq 'refuse' -and ($served.Count -eq 1 -or $s.PSObject.Properties['From'])) { throw $msg }
+  Write-Host "serve: note: $msg"
+}
 foreach ($n in $serverEnv.Keys) { if ($serverEnv[$n]) { Write-Host "serve: environment $n=$($serverEnv[$n]) (from $($serverFrom[$n]); over the profile)" } }
 
 # Set for radiance, and this shell's own values put back after it (a value like

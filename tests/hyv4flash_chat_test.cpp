@@ -31,12 +31,7 @@ static const char* kKeyEnd = "</arg_key:opensource>";
 static const char* kVal = "<arg_value:opensource>";
 static const char* kValEnd = "</arg_value:opensource>";
 
-static std::string read_file(const std::string& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::ostringstream s;
-    s << f.rdbuf();
-    return s.str();
-}
+/* read_file: rad_test.h's (upstream added it there). */
 
 static ChatTemplate& tmpl() {
     static ChatTemplate* t = [] {

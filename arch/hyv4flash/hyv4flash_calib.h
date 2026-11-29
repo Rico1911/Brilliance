@@ -9,7 +9,7 @@
  *     a recipe's `gptq calib=DIR` looks for `gram.r<rank>.<the weight's own stem>.bin`
  *     (RADGRAM2, libquant/lq_hess.cpp), so `tools/calib_st2gram.py` turns each site file into one
  *     such file for every stem in its `linears`.
- *   MoeFP8's own tap (rad_block_moe_fp8.h) the latent experts: the pooled gate_up Gram
+ *   MoeQ's own tap (rad_block_moe_q.h) the latent experts: the pooled gate_up Gram
  *     `gram.r0.blk.L.ffn_gate_up_exps.bin` and the pooled and per-expert down Grams
  *     `gram.r0.blk.L.ffn_down_exps[.E].bin`, RADGRAM2 as written, read by libquant as they are. It
  *     is driven by the environment (RADIANCE_CALIB_DIR / _TOKENS / _LAYERS, rad_arch.h);
@@ -53,7 +53,7 @@
 namespace hyv4flash {
 
 /* The CLI's --calib-dir / --calib-tokens / --calib-layers for the blocks that read the
- * environment (MoeFP8's tap). A value the caller already exported must agree: a run recording
+ * environment (MoeQ's tap). A value the caller already exported must agree: a run recording
  * the trunk into one directory and the experts into another would leave the Grams a recipe needs
  * in two places. Returns RAD_OK when nothing is being recorded. Call before the first block's
  * probe (rad_arch.h's calib_dir() caches the first read). */
@@ -101,7 +101,7 @@ struct Calib {
     std::vector<Layer> layers;
     int head = -1;
     int64_t lat_w = 0;   /* kv_lora */
-    /* At more ranks each holds the routed sum of its own experts only (MoeFP8 no_reduce, the
+    /* At more ranks each holds the routed sum of its own experts only (MoeQ no_reduce, the
      * reduction runs behind latent_out): latent_out's whole input is the sum over ranks, so a
      * copy of the plane is reduced here (exact) and tapped. */
     rad_buf lat_src = 0, lat_sum = 0;

@@ -39,7 +39,7 @@ contexts those encoders open. Hardware decoding is configured out (`--disable-hw
 
 What ships and what does not:
 
-- **No H.264 encoder implementation ships in Brilliance 0.3.1.** OpenH264 and x264 are not in
+- **No H.264 encoder implementation ships in Brilliance 0.3.2.** OpenH264 and x264 are not in
   the package; `avcodec-62.dll` holds none of OpenH264's `Wels*` symbols.
 - **The bundled FFmpeg keeps exactly two H.264 encoders.** Both are thin wrappers that hand the
   work to an encoder its maker licenses; neither contains an H.264 encoder of its own.
@@ -53,7 +53,7 @@ What ships and what does not:
 - **What produces H.264.** Video generation (`/v1/videos`) writes its MP4s through them, and an
   image-to-video model's first frame goes through an H.264 round trip with the same two. Video
   generation works on one card and is not yet qualified. Speech synthesis (TTS) is not supported
-  in 0.3.1, and music generation, which shares its route, is not served; music writes WAV or raw
+  in 0.3.2, and music generation, which shares its route, is not served; music writes WAV or raw
   PCM itself and needs no encoder.
 - **Who covers H.264 output.** H.264 output through `h264_amf` or `h264_mf` is covered by the
   licence terms of that encoder's vendor (AMD for AMF, Microsoft for Media Foundation), not by

@@ -17,9 +17,7 @@
 #include "rad_internal.h"
 
 #include <cstring>
-#include <fstream>
 #include <new>
-#include <sstream>
 
 namespace rad {
 
@@ -659,14 +657,11 @@ void read_config(const std::string& dir, VocabBuild& out) {
 
 int read_chat_template_path(const char* path, VocabBuild& out) {
     if (!path) return RAD_E_INVAL;
-    std::ifstream f(path);
-    if (!f) {
+    std::string t;
+    if (!read_file_bytes(path, &t)) {
         RAD_ERR("tokenizer: cannot read chat template %s", path);
         return RAD_E_IO;
     }
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    std::string t = ss.str();
     while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back();
     if (t.empty()) {
         RAD_ERR("tokenizer: chat template %s is empty", path);
@@ -675,6 +670,21 @@ int read_chat_template_path(const char* path, VocabBuild& out) {
     RAD_INFO("tokenizer: chat template from %s (%zu bytes), overriding the checkpoint's",
              path, t.size());
     out.chat_template = std::move(t);
+    return RAD_OK;
+}
+
+/* Brilliance: --override-add-bos (tokenizer.h). */
+int vocab_override_add_bos(VocabBuild& vb, int want, std::string* why) {
+    if (want < 0) return RAD_OK;
+    if (want > 1) {
+        if (why) *why = "takes -1 (the container's rule), 0 or 1";
+        return RAD_E_INVAL;
+    }
+    if (want == 1 && (vb.bos < 0 || vb.bos >= (int32_t)vb.tokens.size())) {
+        if (why) *why = "true, but the vocabulary names no BOS token to add";
+        return RAD_E_INVAL;
+    }
+    vb.add_bos = want == 1;
     return RAD_OK;
 }
 

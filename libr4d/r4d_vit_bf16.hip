@@ -434,7 +434,7 @@ constexpr uint32_t kVPB = kVFK * 2 + 16;                               // LDS ro
 constexpr uint32_t kVCPR = kVFK * 2 / 16;                              // 16-byte chunks a row
 constexpr uint32_t kVSPT = kVBM * kVCPR / kVThreads;                   // chunks a thread stages
 constexpr uint32_t kVWC = kVFK / 16;                                   // a lane's weight chunks a tile
-// Activation bands per raster group; see gemm_8a8_prefill_kernel (r4d_gemm_fp8a8.hip).
+// Activation bands per raster group; see gemm_8a8_prefill_kernel (r4d_gemm_i8a8.hip).
 constexpr uint32_t kVGroup = 8;
 static_assert(kVBM * kVCPR % kVThreads == 0, "whole chunks a thread");
 

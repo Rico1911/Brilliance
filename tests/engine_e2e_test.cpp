@@ -31,6 +31,7 @@
 
 #include "mm/media.h"
 #include "server/oai.h"
+#include "format/radfile.h"
 
 #include "util/json.h"
 
@@ -41,6 +42,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <fstream>
@@ -2045,6 +2047,164 @@ TEST(gemma4_s_calibration_tap_gives_gptq_a_container_closer_to_bf16_than_roundin
     CHECK(gptq * 3.0 < rtn);
 }
 
+/* The calibration taps sum Grams in arena memory, and the arena is not zeroed when it is
+ * allocated, so a tap must zero what it sums into before its first sum. The two cases below record
+ * the same corpus twice, with every device allocation filled with zeros and with 0xff
+ * (RADIANCE_DEBUG_POISON_ALLOC; 0xff is NaN as f32), and hold the two recordings to the same
+ * bytes: a tap that sums onto what the memory held writes NaN in the second. Seen on four R9700s
+ * serving Flash-Next from bf16: layer 0's two trunk Hessians came out with NaNs and values near
+ * 3.4e38, in files of the right size from a run that reported no error.
+ *
+ * The recordings can only be the same bytes because the steps are (each case says why its steps
+ * are), and libref sums in one order.
+ *
+ * `record(fill, dir, &log)` makes one recording into `dir`; `read(file bytes)` gives a file's
+ * values (GramFile). Every file must hold finite values and a positive diagonal sum: a tap that
+ * zeroed after its sums, or summed nothing, also writes the same bytes under both fills. Returns
+ * the files of the 0xff recording. */
+struct GramFile {
+    size_t values = 0, not_finite = 0;   /* values 0: not a recording file */
+    double trace = 0.0;                  /* the sum of the diagonal */
+};
+size_t check_recordings_ignore_the_fill(
+    tiny::TempDir& d,
+    const std::function<bool(const char*, const std::string&, std::string*)>& record,
+    const std::function<GramFile(const std::string&)>& read) {
+    const std::string zeros = d / "fill0", ones = d / "fill255";
+    std::string log0, log255;
+    if (::mkdir(zeros.c_str(), 0755) != 0 || ::mkdir(ones.c_str(), 0755) != 0) return 0;
+    const bool ran = record("0", zeros, &log0) && record("255", ones, &log255);
+    CHECK(ran);
+    if (!ran) return 0;
+    /* The fill ran: without it the case would pass on any tap. */
+    CHECK(log0.find("filled with 0x00") != std::string::npos);
+    CHECK(log255.find("filled with 0xff") != std::string::npos);
+    CHECK(log255.find("was not filled") == std::string::npos);
+    size_t files = 0, in_zeros = 0, bad = 0, differing = 0;
+    for (const auto& e : std::filesystem::directory_iterator(zeros)) { (void)e; ++in_zeros; }
+    for (const auto& e : std::filesystem::directory_iterator(ones)) {
+        const std::string name = e.path().filename().string();
+        const std::string a = tiny::read_text(ones + "/" + name);
+        const GramFile g = read(a);
+        ++files;
+        if (g.values == 0) {
+            ++bad;
+            fprintf(stderr, "    %s is not a recording file\n", name.c_str());
+        } else if (g.not_finite) {
+            ++bad;
+            fprintf(stderr, "    %s: %zu of %zu values are not finite\n", name.c_str(),
+                    g.not_finite, g.values);
+        } else if (!(g.trace > 0.0)) {
+            ++bad;
+            fprintf(stderr, "    %s: its diagonal sums to %g\n", name.c_str(), g.trace);
+        }
+        if (a != tiny::read_text(zeros + "/" + name)) {
+            ++differing;
+            fprintf(stderr, "    %s is not the zero-filled recording's\n", name.c_str());
+        }
+    }
+    CHECK_EQ(files, in_zeros);
+    CHECK_EQ(bad, (size_t)0);
+    CHECK_EQ(differing, (size_t)0);
+    return files;
+}
+
+/* The `n` f32 at byte `at` of `a`, a k x k Gram whose r-th diagonal entry is value `diag(r)`. */
+GramFile gram_file(const std::string& a, size_t at, size_t n, int64_t k,
+                   const std::function<size_t(int64_t)>& diag) {
+    GramFile g;
+    g.values = n;
+    for (size_t i = 0; i < n; ++i) {
+        float v;
+        std::memcpy(&v, a.data() + at + 4 * i, 4);
+        if (!std::isfinite(v)) ++g.not_finite;
+    }
+    for (int64_t r = 0; r < k; ++r) {
+        float v;
+        std::memcpy(&v, a.data() + at + 4 * diag(r), 4);
+        g.trace += v;
+    }
+    return g;
+}
+
+/* --calib-dir's tap (arch/common/rad_calib_full.h): one device scratch receives a step's Gram of
+ * each recorded input in turn, so the tap zeroes the K x K an input uses before its Gram. The
+ * tiny Qwen3.5 at --tp 2: four inputs a layer and the head's, each rank recording its layers.
+ * --max-num-seqs 1 makes the steps the same in both runs: a --calib-corpus run feeds documents
+ * as the KV pool frees, which follows timing once two can be in flight. */
+TEST(qwen35_calibration_hessians_do_not_depend_on_what_the_device_memory_held) {
+    REQUIRE(world().ok);
+    World& w = world();
+    const tiny::Qwen35 s;
+    tiny::TempDir d("e2e_calibfull");
+    const size_t files = check_recordings_ignore_the_fill(
+        d,
+        [&](const char* fill, const std::string& dir, std::string* log) {
+            const Ran r = radiance(w.qwen35, { "--tp", "2", "--calib-corpus", w.corpus_short,
+                                               "--calib-dir", dir, "--max-num-batched-tokens",
+                                               "512", "--max-num-seqs", "1" },
+                                   { "RADIANCE_HOST_DEVICES=2", "RADIANCE_TRACE_ALLOC=0",
+                                     std::string("RADIANCE_DEBUG_POISON_ALLOC=") + fill });
+            if (r.status != 0)
+                fprintf(stderr, "    the recording with fill %s exited %d:\n%s\n", fill, r.status,
+                        tail(r.log).c_str());
+            *log = r.log;
+            return r.status == 0;
+        },
+        /* safetensors: a u64 header length, the JSON header, then the one tensor: the upper
+         * triangle packed row by row, k (k + 1) / 2 f32. */
+        [](const std::string& a) -> GramFile {
+            uint64_t h = 0;
+            if (a.size() <= 8) return {};
+            std::memcpy(&h, a.data(), 8);
+            if (8 + h >= a.size() || (a.size() - 8 - h) % 4 != 0) return {};
+            const size_t n = (a.size() - 8 - h) / 4;
+            const int64_t k = (int64_t)((std::sqrt(8.0 * (double)n + 1.0) - 1.0) / 2.0 + 0.5);
+            if (k <= 0 || (size_t)(k * (k + 1) / 2) != n) return {};
+            return gram_file(a, (size_t)(8 + h), n, k,
+                             [k](int64_t r) { return (size_t)(r * k - r * (r - 1) / 2); });
+        });
+    CHECK_EQ(files, (size_t)(4 * s.layers + 1));
+}
+
+/* The taps that sum over the whole corpus in a buffer of their own (CalibTap in
+ * arch/common/rad_linear.h: Gemma 3 and 4, Spark, the MTP draft head): the first live step zeroes
+ * the accumulator, or every Gram of the recording carries what the memory held. The tiny Gemma 4
+ * at --tp 2, as the GPTQ case above records it: rank 0 writes q|k|v's and gate|up's inputs, each
+ * rank its part of o's and of down's. A --kld-record run submits its corpus under one hold, so
+ * its steps depend only on the corpus and the flags. */
+TEST(gemma4_calibration_grams_do_not_depend_on_what_the_device_memory_held) {
+    REQUIRE(world().ok);
+    World& w = world();
+    const tiny::Gemma4 s;
+    tiny::TempDir d("e2e_g4calibfill");
+    const size_t files = check_recordings_ignore_the_fill(
+        d,
+        [&](const char* fill, const std::string& dir, std::string* log) {
+            const Ran r = radiance(w.gemma4, { "--tp", "2", "--kld-record", dir + ".rec",
+                                               "--kld-corpus", w.corpus, "--max-num-batched-tokens",
+                                               "512", "--max-num-seqs", "1" },
+                                   { "RADIANCE_HOST_DEVICES=2", "RADIANCE_CALIB_DIR=" + dir,
+                                     "RADIANCE_CALIB_TOKENS=1000", "RADIANCE_TRACE_ALLOC=0",
+                                     std::string("RADIANCE_DEBUG_POISON_ALLOC=") + fill });
+            if (r.status != 0)
+                fprintf(stderr, "    the recording with fill %s exited %d:\n%s\n", fill, r.status,
+                        tail(r.log).c_str());
+            *log = r.log;
+            return r.status == 0;
+        },
+        /* RADGRAM2: a 32-byte header (k at byte 8), then k * k f32. */
+        [](const std::string& a) -> GramFile {
+            uint32_t k = 0;
+            if (a.size() <= 32 || a.compare(0, 8, "RADGRAM2") != 0) return {};
+            std::memcpy(&k, a.data() + 8, 4);
+            if (k == 0 || a.size() != 32 + (size_t)k * k * 4) return {};
+            return gram_file(a, 32, (size_t)k * k, (int64_t)k,
+                             [k](int64_t r) { return (size_t)(r * ((int64_t)k + 1)); });
+        });
+    CHECK_EQ(files, (size_t)(6 * s.layers));
+}
+
 /* A container rad-convert made block fp8 (llama_dense_fp8): the fp8 activation quantisers and
  * GEMMs are per row too, so the invariants hold through them. */
 TEST(llama_fp8_container_chunking_and_batching_change_no_logit) {
@@ -2441,52 +2601,39 @@ const std::vector<int32_t>& repetitive_prompt() {
 /* Prompt lookup drafts from n-grams the sequence already holds, and the model's own continuation
  * rejects some of them. Verifying a window must give exactly the tokens one-at-a-time greedy
  * decoding gives, and exactly as many: the conv window (lfm2), the sliding window (gemma4) and
- * the recurrent state (qwen35) each roll back what was rejected.
- *
- * The check means something only when drafts were made and some were wrong, and which drafts are
- * made rides on wall time: prompt lookup's gate (lookup.h) verifies a proposal only when it pays
- * at the measured step cost, and a key's first samples are not clipped. On a loaded machine (the
- * host suite at -j24) one verify step that loses the CPU can price every later proposal out, and
- * the reply then verifies only a first proposal that came true (drafted 4, accepted 4). So every
- * attempt must give the greedy tokens, and the drafts check needs one attempt of up to three to
- * hold, each on a fresh server that measures its costs anew. */
+ * the recurrent state (qwen35) each roll back what was rejected. */
 TEST(speculation_by_prompt_lookup_returns_the_greedy_tokens) {
     REQUIRE(world().ok);
-    constexpr int kAttempts = 3;
+    int64_t all_drafted = 0, all_accepted = 0;
     for (const Family& f : kSpecFamilies) {
-        Server plain;
+        Server plain, spec;
         REQUIRE(plain.start(world().*f.model, kPlain));
+        REQUIRE(spec.start(world().*f.model, kSpec));
+        int status = 0;
         const json a = post(plain.port, "/completion", completion(repetitive_prompt(), 48));
-        const std::vector<int32_t> ta = tokens_of(a);
+        const json b = post(spec.port, "/completion", completion(repetitive_prompt(), 48), &status);
+        CHECK_EQ(status, 200);
+        const std::vector<int32_t> ta = tokens_of(a), tb = tokens_of(b);
         CHECK_EQ(ta.size(), (size_t)48);
-        bool drafts_tested = false;
-        for (int attempt = 1; attempt <= kAttempts && !drafts_tested; ++attempt) {
-            Server spec;
-            REQUIRE(spec.start(world().*f.model, kSpec));
-            int status = 0;
-            const json b =
-                post(spec.port, "/completion", completion(repetitive_prompt(), 48), &status);
-            CHECK_EQ(status, 200);
-            const std::vector<int32_t> tb = tokens_of(b);
-            if (ta != tb)
-                fprintf(stderr, "    %s plain %s\n    %s spec  %s\n", f.name, show(ta).c_str(),
-                        f.name, show(tb).c_str());
-            CHECK(ta == tb);
-            const int64_t drafted = timing(b, "draft_n");
-            const int64_t accepted = timing(b, "draft_n_accepted");
-            drafts_tested = drafted > accepted && accepted > 0;
-            if (!drafts_tested)
-                fprintf(stderr,
-                        "    %s attempt %d of %d: drafted %lld, accepted %lld; the gate held back "
-                        "%.0f of %.0f proposals\n",
-                        f.name, attempt, kAttempts, (long long)drafted, (long long)accepted,
-                        metric(spec.port, "radiance:lookup_held_total"),
-                        metric(spec.port, "radiance:lookup_proposals_total"));
-            CHECK_EQ(spec.stop(), 0);
-        }
-        CHECK(drafts_tested);
+        if (ta != tb)
+            fprintf(stderr, "    %s plain %s\n    %s spec  %s\n", f.name, show(ta).c_str(), f.name,
+                    show(tb).c_str());
+        CHECK(ta == tb);
+        /* The check means something only where drafts were made and some were wrong. How many
+         * lookups the gate makes depends on step timing (sched/lookup.h), so one family may take
+         * every draft it made; across the families some must be taken and some rejected. */
+        const int64_t drafted = std::max<int64_t>(timing(b, "draft_n"), 0);
+        const int64_t accepted = std::max<int64_t>(timing(b, "draft_n_accepted"), 0);
+        fprintf(stderr, "    %s drafted %lld, accepted %lld\n", f.name, (long long)drafted,
+                (long long)accepted);
+        CHECK(drafted >= accepted);
+        all_drafted += drafted;
+        all_accepted += accepted;
         CHECK_EQ(plain.stop(), 0);
+        CHECK_EQ(spec.stop(), 0);
     }
+    CHECK(all_drafted > all_accepted);
+    CHECK(all_accepted > 0);
 }
 
 /* Sampling draws each position's random number from (seed, position), so a seeded request repeats
@@ -2508,12 +2655,12 @@ TEST(seeded_sampling_repeats_and_is_unchanged_by_speculation) {
                            completion(repetitive_prompt(), 64, 0.5, 99)));
         const std::vector<int32_t> greedy =
             tokens_of(post(plain.port, "/completion", completion(repetitive_prompt(), 64)));
-        const std::string oracle = world().dir / (std::string("oracle-") + f.name);
+        const std::string spec_oracle = world().dir / (std::string("oracle-") + f.name);
         std::string ids;
         for (int32_t t : a) ids += std::to_string(t) + " ";
-        REQUIRE(tiny::write_text(oracle, ids));
+        REQUIRE(tiny::write_text(spec_oracle, ids));
         std::vector<std::string> args = kSpec;
-        args.insert(args.end(), { "--debug-draft-oracle", oracle });
+        args.insert(args.end(), { "--debug-draft-oracle", spec_oracle });
         REQUIRE(spec.start(world().*f.model, args));
         int status = 0;
         const json sb = post(spec.port, "/completion", req, &status);
@@ -2526,11 +2673,151 @@ TEST(seeded_sampling_repeats_and_is_unchanged_by_speculation) {
         CHECK(a == b);
         CHECK(a != other);
         CHECK(a != greedy);
-        const int64_t drafted = timing(sb, "draft_n");
-        if (drafted <= 0) fprintf(stderr, "    %s: nothing drafted\n", f.name);
-        CHECK(drafted > 0);
+        /* Prompt lookup verifies a proposal only when it pays at the measured step cost
+         * (sched/lookup.h), and this sampled reply hardly repeats, so whether `spec` verified
+         * anything depends on the host's timings. The verify path at this temperature is held to
+         * the plain draw through the harness instead, which is always verified: it proposes the
+         * plain run's own reply with 30% of the drafts corrupted, so verifies accept and reject. */
+        const std::string oracle =
+            radtest::tmp_path(std::string("oracle-sampled-") + f.name + ".txt");
+        {
+            std::string ids;
+            for (int32_t t : a) ids += std::to_string(t) + " ";
+            FILE* fp = std::fopen(oracle.c_str(), "w");
+            REQUIRE(fp != nullptr);
+            std::fputs(ids.c_str(), fp);
+            std::fclose(fp);
+        }
+        Server orc;
+        REQUIRE(orc.start(world().*f.model, { "--spec-ngram", "4", "--no-prefix-cache",
+                                              "--debug-draft-oracle", oracle }));
+        const json ob = post(orc.port, "/completion", req);
+        CHECK_EQ(orc.stop(), 0);
+        if (a != tokens_of(ob)) fprintf(stderr, "    %s plain %s\n    %s oracle %s\n", f.name,
+                                        show(a).c_str(), f.name, show(tokens_of(ob)).c_str());
+        CHECK(a == tokens_of(ob));
+        const int64_t drafted = timing(ob, "draft_n"), accepted = timing(ob, "draft_n_accepted");
+        fprintf(stderr, "    %s: harness drafted %lld, accepted %lld (lookup drafted %lld)\n", f.name,
+                (long long)drafted, (long long)accepted,
+                (long long)std::max<int64_t>(0, timing(sb, "draft_n")));
+        CHECK(drafted > accepted);
+        CHECK(accepted > 0);
         CHECK_EQ(plain.stop(), 0);
         CHECK_EQ(spec.stop(), 0);
+    }
+}
+
+/* --spec-ngram K: prompt lookup alone at window K, here with single-token patterns allowed and,
+ * in the second arm, the adaptive window cutting each sequence's lookups to its own acceptance.
+ * Greedy text must equal one-token-a-step decoding token for token, a seeded draw must repeat
+ * its plain run's draw (a lookup draft is a point mass, for which accepting on agreement with the
+ * target's draw is the speculative-sampling rule: accept with probability p(x), else a draw from
+ * p without x), and the timings must show lookups made, some taken and some not, over all the
+ * runs: how many lookups the gate makes depends on step timing, so one run may take all of its own.
+ * The code-edit
+ * prompt asks for a copy with a rename, the case prompt lookup is for. */
+TEST(spec_ngram_alone_returns_the_tokens_plain_decoding_returns) {
+    REQUIRE(world().ok);
+    const std::vector<int32_t> edit = tiny::byte_ids(
+        "Rename total to acc in this function and keep the rest as it is.\n"
+        "def add_all(xs):\n    total = 0\n    for x in xs:\n        total = total + x\n"
+        "    return total\n\ndef add_all(xs):\n    acc = 0\n    for x in xs:\n");
+    const std::vector<std::string> kArms[] = {
+        { "--spec-ngram", "4", "--spec-ngram-min", "1", "--no-prefix-cache" },
+        { "--spec-ngram", "4", "--draft-window", "adaptive", "--no-prefix-cache" } };
+    int64_t all_drafted = 0, all_accepted = 0;
+    for (const Family& f : kSpecFamilies) {
+        Server plain;
+        REQUIRE(plain.start(world().*f.model, kPlain));
+        for (const std::vector<std::string>& arm : kArms) {
+            Server ng;
+            REQUIRE(ng.start(world().*f.model, arm));
+            CHECK(has(ng.output(), "speculation: prompt lookup only (--spec-ngram 4)"));
+            int64_t drafted = 0, accepted = 0;
+            for (const std::vector<int32_t>* p : { &repetitive_prompt(), &edit }) {
+                const json a = post(plain.port, "/completion", completion(*p, 48));
+                int status = 0;
+                const json b = post(ng.port, "/completion", completion(*p, 48), &status);
+                CHECK_EQ(status, 200);
+                const std::vector<int32_t> ta = tokens_of(a), tb = tokens_of(b);
+                CHECK_EQ(ta.size(), (size_t)48);
+                if (ta != tb)
+                    fprintf(stderr, "    %s %s plain %s\n    ngram %s\n", f.name, arm[3].c_str(),
+                            show(ta).c_str(), show(tb).c_str());
+                CHECK(ta == tb);
+                drafted += std::max<int64_t>(timing(b, "draft_n"), 0);
+                accepted += std::max<int64_t>(timing(b, "draft_n_accepted"), 0);
+            }
+            fprintf(stderr, "    %s %s %s: drafted %lld, accepted %lld\n", f.name, arm[2].c_str(),
+                    arm[3].c_str(), (long long)drafted, (long long)accepted);
+            CHECK(drafted >= accepted);
+            all_drafted += drafted;
+            all_accepted += accepted;
+
+            const json req = completion(repetitive_prompt(), 64, 0.7, 4321);
+            const std::vector<int32_t> sa = tokens_of(post(plain.port, "/completion", req));
+            const json sb = post(ng.port, "/completion", req);
+            if (sa != tokens_of(sb))
+                fprintf(stderr, "    %s seeded plain %s\n    ngram %s\n", f.name, show(sa).c_str(),
+                        show(tokens_of(sb)).c_str());
+            CHECK(sa == tokens_of(sb));
+            CHECK_EQ(ng.stop(), 0);
+        }
+        CHECK_EQ(plain.stop(), 0);
+    }
+    CHECK(all_drafted > all_accepted);
+    CHECK(all_accepted > 0);
+}
+
+/* The verify path with rejections at every depth, on text that never repeats: the harness
+ * (--debug-draft-oracle) proposes from the plain run's own continuation with 30% of the
+ * drafts corrupted, so a verify accepts 0..4 drafts and rolls back the rest, on each family's
+ * recurrent state, conv window and sliding window. Text and logprobs must be the plain run's. */
+TEST(verifies_that_reject_at_every_depth_return_the_plain_tokens) {
+    REQUIRE(world().ok);
+    for (const Family& f : kSpecFamilies) {
+        Server plain;
+        REQUIRE(plain.start(world().*f.model, kPlain));
+        const std::vector<int32_t> p = prompt_ids(77, 50);
+        const json a = post(plain.port, "/completion", completion(p, 40, 0.0, 0, 2));
+        CHECK_EQ(plain.stop(), 0);
+        const std::vector<int32_t> ta = tokens_of(a);
+        REQUIRE(ta.size() == 40);
+        const std::string oracle = radtest::tmp_path(std::string("oracle-") + f.name + ".txt");
+        {
+            std::string ids;
+            for (int32_t t : ta) ids += std::to_string(t) + " ";
+            FILE* fp = std::fopen(oracle.c_str(), "w");
+            REQUIRE(fp != nullptr);
+            std::fputs(ids.c_str(), fp);
+            std::fclose(fp);
+        }
+        Server ng;
+        REQUIRE(ng.start(world().*f.model, { "--spec-ngram", "4", "--no-prefix-cache",
+                                             "--debug-draft-oracle", oracle }));
+        const json b = post(ng.port, "/completion", completion(p, 40, 0.0, 0, 2));
+        CHECK_EQ(ng.stop(), 0);
+        const std::vector<int32_t> tb = tokens_of(b);
+        if (ta != tb)
+            fprintf(stderr, "    %s plain %s\n    oracle %s\n", f.name, show(ta).c_str(),
+                    show(tb).c_str());
+        CHECK(ta == tb);
+        const int64_t drafted = timing(b, "draft_n"), accepted = timing(b, "draft_n_accepted");
+        fprintf(stderr, "    %s: drafted %lld, accepted %lld\n", f.name, (long long)drafted,
+                (long long)accepted);
+        CHECK(drafted > 2 * accepted);
+        CHECK(accepted > 4);
+        /* Every emitted token's logprobs are its own row's, verify row or decode row alike. */
+        double worst = 0;
+        const json& pa = a["completion_probabilities"];
+        const json& pb = b["completion_probabilities"];
+        REQUIRE(pa.size() == pb.size());
+        for (size_t i = 0; i < pa.size(); ++i)
+            worst = std::max(worst,
+                             std::fabs(pa[i]["top_logprobs"][0]["logprob"].get<double>() -
+                                       pb[i]["top_logprobs"][0]["logprob"].get<double>()));
+        fprintf(stderr, "    %s: worst |dlogprob| %.3g\n", f.name, worst);
+        CHECK(worst < 0.1);
     }
 }
 
@@ -3647,6 +3934,55 @@ double psnr(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
 
 }  /* namespace */
 
+/* A transformed input must carry the adapter through the same public request path as its base.
+ * Basis reconstruction is covered separately in gen_lora_test; this verifies it reaches pixels. */
+TEST(rotated_generator_lora_changes_pixels_and_leaves_base_requests_exact) {
+    if (!rad::mm::decoder_available()) SKIP("this build has no image codec");
+    const auto& model = qwen_image();
+    REQUIRE(!model.i8.empty());
+    tiny::TempDir dir("e2e_qimg_rotated_lora");
+    REQUIRE(dir.ok());
+    const std::string adapter = dir / "rotated.safetensors";
+    tiny::Rng rng(81);
+    const std::string key = "transformer.transformer_blocks.0.attn.to_q";
+    REQUIRE(tiny::write_safetensors(adapter, {
+        tiny::noise(key + ".lora_A.weight", {1, 128}, rng, 1.0f, 0, "F32"),
+        tiny::noise(key + ".lora_B.weight", {128, 1}, rng, 1.0f, 0, "F32")}));
+    Server server;
+    const bool started = server.start(model.i8, {"--lora", "rotated=" + adapter,
+        "--max-loras", "1", "--max-lora-rank", "1", "--image-gen-max-pixels", "4096"},
+        device_env(2048));
+    if (!started) fprintf(stderr, "generator startup failed:\n%s\n", server.output().c_str());
+    REQUIRE(started);
+    std::vector<std::vector<uint8_t>> pixels;
+    for (bool adapted : {false, true, true, false}) {
+        json request = {{"prompt", "a red cat on a blue mat"}, {"size", "64x64"},
+            {"seed", 7}, {"num_inference_steps", 2}, {"true_cfg_scale", 1.0},
+            {"output_format", "png"}};
+        if (adapted) request["loras"] = json::array({"rotated"});
+        int status = 0;
+        const json response = post(server.port, "/v1/images/generations", request, &status);
+        if (status != 200) fprintf(stderr, "image request failed (%d): %s\n%s\n", status,
+            response.dump().c_str(), tail(server.output()).c_str());
+        REQUIRE_EQ(status, 200);
+        REQUIRE(response.contains("data") && response["data"].size() == 1);
+        std::vector<uint8_t> png;
+        REQUIRE(rad::server::base64_decode(response["data"][0].value("b64_json", std::string()), &png));
+        rad::mm::FrameRGBA image;
+        std::string why;
+        REQUIRE_EQ(rad::mm::decode_image_rgba(png.data(), png.size(), 1 << 20, &image, &why), RAD_OK);
+        REQUIRE_EQ(image.w, 64); REQUIRE_EQ(image.h, 64);
+        pixels.push_back(std::move(image.rgba));
+    }
+    CHECK(pixels[0] == pixels[3]);
+    CHECK(pixels[1] == pixels[2]);
+    bool rgb_changed = false;
+    for (size_t i = 0; i < pixels[0].size(); ++i)
+        if (i % 4 != 3 && pixels[0][i] != pixels[1][i]) rgb_changed = true;
+    CHECK(rgb_changed);
+    CHECK_EQ(server.stop(), 0);
+}
+
 /* Qwen-Image on the host backend with libavx alone, no reference library loaded: every op the
  * generator declares has a libavx row, the picture comes back, a seed repeats it byte for byte, and
  * it agrees with libref's within rounding (the two libraries round the DiT's and the decoder's
@@ -4484,6 +4820,93 @@ TEST(undersized_guidance_is_rejected_without_blocking_the_image_server) {
         }
         CHECK_EQ(server.stop(), 0);
     }
+}
+
+/* rad-sidecar quantises some of a container's plain weights into a sidecar, and --weight-sidecar serves its
+ * entries in place of the container's. The sidecar of llama.rad's bf16 head under
+ * the int8 rule llama_i8head.rad was converted with must give exactly that container's numbers: the same quantiser
+ * over the same values writes the same planes, and the loader reads them from the sidecar into the same stored form.
+ * Refused: a rule over a quantised entry (rad-sidecar), a sidecar written from another container, an entry the
+ * container does not hold, one of another shape. */
+TEST(a_weight_sidecar_serves_its_entries_in_place_of_the_containers) {
+    World& w = world();
+    REQUIRE(w.ok);
+    tiny::TempDir d("e2e_dlw");
+    REQUIRE(d.ok());
+    const std::string rule = "output.weight=rtn:codes=i8,group=128,scale=bf16,clamp=sym";
+    std::string slog;
+    const int st = tiny::run({ RAD_E2E_SIDECAR, w.llama_rad, "-o", d / "head_i8.rad", "--quant", rule }, engine_env(),
+                             &slog);
+    if (st != 0) fprintf(stderr, "    rad-sidecar exited %d:\n%s\n", st, tail(slog).c_str());
+    REQUIRE_EQ(st, 0);
+    CHECK(has(slog, "1 entries of llama.rad"));
+    std::string rlog;
+    const std::string ref = w.reference(w.llama_i8head, w.corpus_short, &rlog);
+    REQUIRE(!ref.empty());
+    std::vector<std::string> a = { "--kld-record", d / "s1", "--kld-corpus", w.corpus_short, "--max-num-batched-tokens",
+                                   "512", "--max-num-seqs", "1" };
+    /* The arguments with --weight-sidecar `file`. */
+    auto with_side = [&](const std::string& file) {
+        std::vector<std::string> v = a;
+        v.push_back("--weight-sidecar");
+        v.push_back(file);
+        return v;
+    };
+    Ran s1 = radiance(w.llama_rad, with_side(d / "head_i8.rad"));
+    REQUIRE_RAN(s1);
+    CHECK(has(s1.log, "weight sidecar: 1 entries"));
+    CHECK(has(s1.log, "read from the weight sidecar"));
+    std::string why;
+    const bool same = same_recording(ref, d / "s1", &why);
+    if (!same) fprintf(stderr, "    sidecar vs llama_i8head.rad: %s\n", why.c_str());
+    CHECK(same);
+    /* without it: llama.rad's own numbers, which differ from the int8 head's */
+    const std::string ref0 = w.reference(w.llama_rad, w.corpus_short, &rlog);
+    REQUIRE(!ref0.empty());
+    CHECK(!same_recording(ref0, d / "s1", &why));
+
+    /* a quantised entry is not quantised again */
+    const int st2 = tiny::run({ RAD_E2E_SIDECAR, w.llama_rad, "-o", d / "bad.rad", "--quant",
+                                "blk.0.attn_qkv.weight=rtn:codes=i8,group=128,scale=bf16" }, engine_env(), &slog);
+    CHECK(st2 != 0);
+    CHECK(has(slog, "not a quantised one again"));
+    /* hand-made sidecars: one written from another container (its recorded size not llama.rad's), an entry the
+     * container does not hold, and its head at another shape. */
+    rad::RadFile f;
+    REQUIRE_EQ(f.open(w.llama_rad.c_str()), 0);
+    const RadFileEntry* head = f.find("output.weight");
+    REQUIRE(head != nullptr);
+    auto handmade = [&](const std::string& path, const std::string& name, int64_t rows, int64_t of_bytes = -1) {
+        rad::RadWriter wr;
+        if (wr.begin(path.c_str()) != 0) return false;
+        wr.set_arch(f.str(f.header().arch_id));
+        wr.meta_i("sidecar.container_bytes", of_bytes >= 0 ? of_bytes : f.size());
+        rad::RadWriter::Weight ww;
+        ww.name = name;
+        ww.enc = rad_enc_plain(RAD_BF16);
+        ww.rank = 2;
+        ww.shape[0] = rows;
+        ww.shape[1] = head->shape[1];
+        std::vector<uint8_t> zeros((size_t)(rows * head->shape[1] * 2), 0);
+        const void* pl[1] = { zeros.data() };
+        if (wr.add_weight(ww, pl) < 0) { wr.abort(); return false; }
+        return wr.finish() == 0;
+    };
+    REQUIRE(handmade(d / "other.rad", "output.weight", head->shape[0], f.size() + 4096));
+    a[1] = d / "s2";
+    Ran s2 = radiance(w.llama_rad, with_side(d / "other.rad"));
+    CHECK(s2.status != 0);
+    CHECK(has(s2.log, "a sidecar serves only the container rad-sidecar read"));
+    REQUIRE(handmade(d / "noname.rad", "no.such.weight", head->shape[0]));
+    a[1] = d / "s3";
+    Ran s3 = radiance(w.llama_rad, with_side(d / "noname.rad"));
+    CHECK(s3.status != 0);
+    CHECK(has(s3.log, "is not an entry of"));
+    REQUIRE(handmade(d / "reshape.rad", "output.weight", head->shape[0] / 2));
+    a[1] = d / "s4";
+    Ran s4 = radiance(w.llama_rad, with_side(d / "reshape.rad"));
+    CHECK(s4.status != 0);
+    CHECK(has(s4.log, "it does not reshape it"));
 }
 
 RAD_TEST_MAIN()

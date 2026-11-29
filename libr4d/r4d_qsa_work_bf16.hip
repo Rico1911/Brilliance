@@ -16,7 +16,7 @@
 // one straddling block per sequence). Work items past the real count get page = -1, which
 // qsa_block_key skips.
 //
-// Returns a RAD status rather than throwing, for the reason given in r4d_gemm_fp8a8.hip.
+// Returns a RAD status rather than throwing, for the reason given in r4d_gemm_i8a8.hip.
 
 #include "r4d.h"
 #include "r4d_args.h"
@@ -34,7 +34,7 @@ constexpr int kThreads = 128;
 constexpr int kMaxSeq  = 256;
 
 /* A gather that moves element bits and computes nothing, so one body serves any element width: E is
- * uint16_t for bf16 and uint32_t for f32 (the plane the staging copy feeds decides; the vibes port). */
+ * uint16_t for bf16 and uint32_t for f32 (the plane the staging copy feeds decides). */
 #define QSA_WORK_PARAMS                                                                         \
     const E* __restrict__ k, const int32_t* __restrict__ pos,                                   \
     const int32_t* __restrict__ cu, const E* __restrict__ state,                                \

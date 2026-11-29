@@ -644,22 +644,17 @@ __device__ __forceinline__ uint32_t u16_load_w(const uint16_t* p) {
  *
  * (128 columns over eight waves where the weight's parts allow: see kPrefillCols.)
  *
- * At prefill a block serves one run (AL), averaging T / n_expert rows (forty at a 2048 chunk on
- * Qwen3.8-Flash-Next). A 128-row tile is then mostly dead rows, masked at load and store but still
- * computed; reshaping it only moves the staging depth. Two changes remove the dead work, both
- * bit-identical:
+ * At prefill a block serves one run (AL), averaging T / n_expert rows (forty at a 2048-row chunk).
+ * A 128-row tile is then mostly dead rows, masked at load and store but still computed; reshaping
+ * it only moves the staging depth. Two changes remove the dead work, both bit-identical:
  *
  *   SK     a wave skips fragment reads, WMMA and scale fold for M tiles starting at or past its
  *          run's end (wave-uniform; it still stages and meets every barrier).
  *   FM 32  the tile matches a typical run; a longer run spans blocks and re-stages from L2.
  *
- * Measured (us per call, gate_up / down, 40 rows per run): 128 x 64 with 8 waves 3346 / 2081;
+ * At 40 rows per run (gate_up / down, us per call), 128 x 64 with 8 waves takes 3346 / 2081 and
  * 32 x 64 with 4 waves and SK 1552 / 987. 16- and 64-row tiles at 128 columns, and 32 x 128 at
  * small runs, are slower, so the tile keeps 64 columns (and the op's "N a multiple of 64").
- *
- * At prefill the link is not the bottleneck: per-layer GEMM time does not correlate with how many
- * experts are pooled. The deployment uses a 2048 chunk; larger chunks do not help (the checkpoint
- * interval clamps them, and a larger activation arena costs expert residency).
  *
  * ES   one run per block instead of all of a tile's runs (below).
  *
@@ -672,11 +667,6 @@ __device__ __forceinline__ uint32_t u16_load_w(const uint16_t* p) {
  * order are unchanged, so output is bit-identical. A tile has at most FM runs (each owns a row), so
  * FM blocks per tile suffice; extra blocks exit at the loop head. The split is unconditional inside
  * the decode band (r4d_moe_decode_band).
- *
- * At decode the link binds, not this kernel: a gate/up dispatch reads ~19.7 MB; the fastest run at
- * the part's 576 GB/s cold-stream peak, and the mean (270 GB/s) gap is entirely experts not
- * resident in the slab, streamed over the link at ~26 GB/s (~63 us per 1.64 MB expert). The lever
- * is the miss rate, not this kernel's arithmetic.
  */
 /* One class of experts: even- or odd-numbered, with separate weight tables because every entry of
  * one table has one geometry. Expert e is entry e / 2 of class e % 2. The classes differ when a rank
@@ -3706,12 +3696,12 @@ extern "C" int r4d_rad_scale_rows(const RadArgs* a, RadStream s) {
 /* ================================================================== router GEMM + router_topk_scatter
  *
  * The router GEMM, its selection and its sort in one launch, plus, where the layer has a shared
- * expert, that expert's one-column gate. rad_block_moe_fp8.h issues it up to kRgMaxM rows wherever
- * it declares router_topk_scatter.
+ * expert, that expert's one-column gate. The architecture's MoE block issues it up to kRgMaxM
+ * rows wherever it declares router_topk_scatter.
  *
  * At decode the router GEMM and router_topk_scatter are two dependent dispatches per routed layer
  * with almost no work in the second. The selection needs a row's every logit, so it runs in the
- * workgroup that finishes last, named by an arrival counter (the pattern of gemm_fp8a8's split-K
+ * workgroup that finishes last, named by an arrival counter (the pattern of gemm_i8a8's split-K
  * finisher and hc_up_mix's quantiser: self-resetting, never shared by concurrent launches). Here
  * the counter is the op instance's, taken at init (see the arrival-counter note).
  *
@@ -3878,7 +3868,7 @@ __global__ __launch_bounds__(NW * kWave) void router_gemm_topk_scatter_kernel(
  *
  * It must persist between launches, zeroed (the last block resets it; a non-zero start would rank
  * before the GEMM finished), so scratch cannot hold it: other ops write the arena between
- * launches. Allocating on first use (as gemm_fp8a8's split_ctr and hc_bf16's mix counters do)
+ * launches. Allocating on first use (as gemm_i8a8's split_ctr and hc_bf16's mix counters do)
  * escapes the VRAM budget. Init runs once per resolved instance
  * during declare, before the engine measures free VRAM, so its allocation is counted.
  *

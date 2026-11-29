@@ -32,7 +32,7 @@ std::string read_all(const std::string& path) {
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
 
-std::string write_file(const std::string& leaf, const std::string& bytes) {
+std::string terms_file(const std::string& leaf, const std::string& bytes) {
     const std::string p = radtest::tmp_path(leaf);
     std::ofstream f(p, std::ios::binary | std::ios::trunc);
     f << bytes;
@@ -89,7 +89,7 @@ TEST(the_template_carries_the_ltx_restrictions_and_the_policies_by_address) {
 /* ------------------------------------------------------------------ operator */
 
 TEST(an_operator_file_replaces_the_template) {
-    const std::string md = write_file("terms.md", "# Our terms\n\nBe kind. \xC3\xA9t\xC3\xA9\n");
+    const std::string md = terms_file("terms.md", "# Our terms\n\nBe kind. \xC3\xA9t\xC3\xA9\n");
     CHECK_EQ(load_terms_page(md), (int)RAD_OK);
     HttpResponse r = get_terms();
     CHECK_EQ(r.status, 200);
@@ -98,7 +98,7 @@ TEST(an_operator_file_replaces_the_template) {
 
     /* .html (any case) is served as HTML, under a policy that runs no script and fetches
      * nothing. A byte-order mark is dropped. */
-    const std::string html = write_file("terms.HTML", "\xEF\xBB\xBF<p>Our terms</p>");
+    const std::string html = terms_file("terms.HTML", "\xEF\xBB\xBF<p>Our terms</p>");
     CHECK_EQ(load_terms_page(html), (int)RAD_OK);
     r = get_terms();
     CHECK_EQ(r.content_type, std::string("text/html; charset=utf-8"));
@@ -113,7 +113,7 @@ TEST(an_operator_file_replaces_the_template) {
 }
 
 TEST(loading_names_the_page_in_the_log) {
-    const std::string md = write_file("logged.md", "terms\n");
+    const std::string md = terms_file("logged.md", "terms\n");
     std::string log = stderr_of([&] { CHECK_EQ(load_terms_page(md), (int)RAD_OK); });
     CHECK(has(log, "terms of use at /terms: " + md));
     log = stderr_of([&] { CHECK_EQ(load_terms_page(""), (int)RAD_OK); });
@@ -123,17 +123,17 @@ TEST(loading_names_the_page_in_the_log) {
 /* ------------------------------------------------------------------ refused */
 
 TEST(a_file_that_cannot_be_served_stops_the_start_by_name) {
-    const std::string kept = write_file("kept.txt", "kept terms\n");
+    const std::string kept = terms_file("kept.txt", "kept terms\n");
     CHECK_EQ(load_terms_page(kept), (int)RAD_OK);
     struct Case { std::string path; int status; const char* says; };
     std::string big(kMaxTermsBytes + 1, 'a');
     const Case cases[] = {
         { radtest::tmp_path("no-such-terms.md"), RAD_E_IO, "no such file" },
         { radtest::tmpdir(), RAD_E_IO, "no such file" },
-        { write_file("empty.md", ""), RAD_E_INVAL, "empty" },
-        { write_file("latin1.md", "caf\xE9\n"), RAD_E_INVAL, "not UTF-8" },
-        { write_file("overlong.md", "\xC0\xAF"), RAD_E_INVAL, "not UTF-8" },
-        { write_file("big.md", big), RAD_E_INVAL, "at most" },
+        { terms_file("empty.md", ""), RAD_E_INVAL, "empty" },
+        { terms_file("latin1.md", "caf\xE9\n"), RAD_E_INVAL, "not UTF-8" },
+        { terms_file("overlong.md", "\xC0\xAF"), RAD_E_INVAL, "not UTF-8" },
+        { terms_file("big.md", big), RAD_E_INVAL, "at most" },
     };
     for (const Case& c : cases) {
         int st = RAD_OK;

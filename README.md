@@ -8,8 +8,8 @@ It serves Radiance's HTTP API: OpenAI-style Chat Completions and Responses, and 
 A client that lets you set its base URL and model name can use it ([Connect a client](#connect-a-client));
 Open WebUI and OpenCode tool round trips were checked on Qwen3.8-27B.
 
-**This is a new fork, based on Radiance 2.2:** upstream's `main` at `1c104de4` (`v2.2.0-119-g1c104de4`,
-2026-11-24, 119 commits past the `v2.2.0` tag), with the Windows port on top. It is not a continuation of Brilliance 0.2.2's code. It keeps upstream's YAML
+**This is a new fork, based on Radiance 2.3:** upstream's `main` at `855c1b07` (`v2.3.0-80-g855c1b07`,
+2026-11-28, 80 commits past the `v2.3.0` tag), with the Windows port on top. It is not a continuation of Brilliance 0.2.2's code. It keeps upstream's YAML
 configuration and model implementations; the port adds a Windows device backend and platform layer, and
 some of upstream's features work differently on Windows or not at all ([Feature parity](#feature-parity)).
 Plugins are built for Windows from a source build's SDK.
@@ -17,12 +17,15 @@ Plugins are built for Windows from a source build's SDK.
 - **The new home** is [github.com/adamczhang/Brilliance](https://github.com/adamczhang/Brilliance).
 - **Brilliance 0.2.2 is archived** at its original address,
   [codeberg.org/Dad_Vibes/Brilliance](https://codeberg.org/Dad_Vibes/Brilliance). Its `.rad` containers do
-  not load in this version ([from 0.2.2](#from-brilliance-022)).
-- **Brilliance 0.3.1 is this fork's current release: initial Hy4-flash and Inkling 2 support.**
-  Hy4-flash IQR-V4 u3 runs on two and four cards as a preview, and Inkling 2 Mini on one card is
-  supported. 0.3.0 was the first stable release, after five alpha previews (0.3.0-alpha.1 was the
-  first public release). The package, `Brilliance-0.3.1-<sha>-win64.zip`, is on the
-  [v0.3.1 release page](https://github.com/adamczhang/Brilliance/releases/tag/v0.3.1).
+  not load in this version ([from 0.2.2](#from-brilliance-022);
+  [deprecated and unsupported models](#deprecated-and-unsupported-models)).
+- **Brilliance 0.3.2 is this fork's current release: Radiance 2.3 underneath, and every model it
+  lists checked again on it.** Every shipped profile was started and checked on the Radiance 2.3
+  build. New in 0.3.2: Inkling 2 Mini in its IQR-V4 form, Flash-Next on one card and Hy4-flash u4 on
+  two and four cards (previews), and profiles for the embedding, transcription, rerank and SDXL
+  models. 0.3.0 was the first stable release, after five alpha previews (0.3.0-alpha.1 was the
+  first public release). The package, `Brilliance-0.3.2-<sha>-win64.zip`, is on the
+  [v0.3.2 release page](https://github.com/adamczhang/Brilliance/releases/tag/v0.3.2).
   Stable means the release gates passed on the tested hardware; it does not make every model or
   feature qualified. What is qualified, what is a preview and what is not supported is listed below
   and in [win/SUPPORT.md](win/SUPPORT.md).
@@ -47,15 +50,18 @@ Upstream's own README is kept unchanged as [RADIANCE-README.md](RADIANCE-README.
 
 ## Status
 
-Release 0.3.1. What is qualified on Windows today, from [win/SUPPORT.md](win/SUPPORT.md):
+Release 0.3.2. What is qualified on Windows today, from [win/SUPPORT.md](win/SUPPORT.md):
 
 - **One card:** Qwen3.8-27B (IQ4R-L-V4 qualified, IQ8R-V4 soak-clean); Gemma 4 31B a4 and Gemma 4
   12B i8g, qualified (chat, tools, pictures and video; audio too on the 12B).
 - **MiniCPM5-2B IQ8R on one card** is qualified for the local first run and tested text and tool
   APIs. Cancelling an active decode is unverified. CPU serving with drafting off is preview.
   [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification)
-- **Inkling 2 Mini on one card** is supported (two containers, one with DSpark drafting): text,
-  tools and pictures. No soak or concurrency qualification yet.
+- **Inkling 2 Mini on one card** runs as a preview in the form radiance 2.3.0 serves (IQR-V4
+  experts, DFlash2 drafting): chat, Responses and Messages, whole and streamed, tool calls and a
+  picture pass the API checks on Windows; not soaked. 0.3.1's two
+  Inkling 2 containers and their profiles no longer load
+  ([deprecated and unsupported models](#deprecated-and-unsupported-models)).
 - **Two cards:** soak-clean when the weights fit the cards (Qwen3.8-27B IQ8R-V4); Qwen3.6-35B-A3B
   IQ8R qualified, every expert on the cards. DeepSeek-V4.1-Flash-1017 runs as a preview with the experts
   that do not fit held in host memory, matching four cards in distribution within a measured numeric
@@ -67,6 +73,11 @@ Release 0.3.1. What is qualified on Windows today, from [win/SUPPORT.md](win/SUP
   expert on the cards.
 - **Hy4-flash IQR-V4 u3** runs as a preview on four cards with every routed expert on the cards, and
   on two cards with the experts that do not fit held in host memory (text and tools; DFly2 drafting).
+  **u4**, the lowest-KL file, runs as a preview with the same layouts: about 157 tokens/s combined
+  decode on four cards, as u3; 28.7 on two cards (one sequence), against 47.3 for u3's `hy4-2card`,
+  the faster profile on two cards.
+- **Qwen3.8-Flash-Next IQR-V4 on one card** runs as a preview, the experts that do not fit held in a
+  pinned host pool: about 63 tokens/s combined decode, not faster with more requests at once.
 - **Model switching on one card** by parking, with HIP virtual memory.
 - **Embeddings** (`/v1/embeddings`) with EmbeddingGemma 2.
 - **Transcription and realtime** (`/v1/audio/transcriptions`, `/v1/realtime`) with Qwen3-ASR 1.7B, and
@@ -93,7 +104,7 @@ The main known issues ([all of them](win/SUPPORT.md#known-issues)):
   path uses `BRILLIANCE_H264_ENCODER=h264_mf`. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification)
 - **The Sandbox fleet is preview.** Switching to LTX on one card produced a VRAM-admission 503.
   LTX served a video when loaded first in a fresh Sandbox. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification)
-- **Speech synthesis (TTS) is not supported** in 0.3.1, and **music generation is not served**:
+- **Speech synthesis (TTS) is not supported** in 0.3.2, and **music generation is not served**:
   `/v1/audio/speech`, which both use, answers 501, "not supported in this build", for every model.
   A request for something the loaded model does not do (chat on an image model, say) answers 501 with the
   reason. A path the server does not have answers 404, and a missing key or a malformed request is refused
@@ -113,13 +124,14 @@ Check your hardware before you download anything:
 | No usable GPU | The same package serves a small model on the CPU with `.\serve.ps1 <profile> -Cpu`. MiniCPM5-2B IQ8R is **preview** with drafting off. Expect a fraction of a card's speed. A CPU-only package can be built from source. [Serving on the CPU](#serving-on-the-cpu) |
 
 - **Windows 11.**
-- **The AMD Adrenalin driver 32.0.32015.12012**, the version it was tested on. Later drivers have not been
-  checked; if one misbehaves, report it with its version ([Getting help](#getting-help)).
+- **The AMD Adrenalin driver 32.0.32029.2010** (Adrenalin 26.11.2), the version it was tested on. Later
+  drivers have not been checked; if one misbehaves, report it with its version ([Getting help](#getting-help)).
 - **Memory.**
   - One card holds Qwen3.8-27B IQ4R-L-V4 (a 17.42 GiB file). IQ8R-V4 on one card (26.67 GiB of weights)
     leaves about 3 GiB of KV cache.
   - Qwen3.8-Flash-Next IQR-V4 (113 GiB) does not fit one card's memory; four cards hold every expert.
-    Upstream also serves it on one card with experts in host memory; that layout is not run on Windows.
+    One card (`flashnext-1card`, a preview) holds what fits and reads the rest (about 42 GiB) from a
+    pinned host pool: it needs about 80 GiB of free host memory.
   - DeepSeek-V4.1-Flash-1017 (a 251 GiB file, the largest) runs on four cards with every routed expert on
     them; its 103 GiB Engram table is read from the file, so keep the file on a fast local drive. On two
     cards the experts that do not fit are held in host memory: about 61 GiB less is available while it
@@ -134,8 +146,8 @@ Check your hardware before you download anything:
 
 ### 2. Get the package
 
-Download `Brilliance-0.3.1-<sha>-win64.zip` from the
-[v0.3.1 release](https://github.com/adamczhang/Brilliance/releases/tag/v0.3.1), check it
+Download `Brilliance-0.3.2-<sha>-win64.zip` from the
+[v0.3.2 release](https://github.com/adamczhang/Brilliance/releases/tag/v0.3.2), check it
 against the `.sha256` beside it (`Get-FileHash <zip>` in PowerShell), and unzip it anywhere; a path with spaces
 works. You can also [build it from source](#building-from-source). With no usable GPU, the same package serves
 on the CPU: `serve.ps1 -Cpu` ([Serving on the CPU](#serving-on-the-cpu)). A CPU-only package
@@ -183,8 +195,7 @@ Every container is on Hugging Face:
 | Container file | Repository | Size | Profiles |
 |---|---|---|---|
 | `minicpm5-2b-iq8r.rad` | [`StillDeadcode/minicpm5-2b-iq8r`](https://huggingface.co/StillDeadcode/minicpm5-2b-iq8r) | 3.04 GiB | `minicpm5-2b-1card` |
-| `inkling-2-mini-iq8r.rad` | [`StillDeadcode/inkling-2-mini-iq8r`](https://huggingface.co/StillDeadcode/inkling-2-mini-iq8r) | 26.14 GiB | `inkling2-mini-1card` |
-| `inkling2-mini-i8-vl-dspark.rad` | [`gostar77/inkling2-mini-i8-dspark-radiance`](https://huggingface.co/gostar77/inkling2-mini-i8-dspark-radiance) | 17.83 GiB | `inkling2-mini-dspark-1card` |
+| `inkling-2-mini-iq4r-v4.rad` | [`StillDeadcode/inkling-2-mini-iq4r-v4`](https://huggingface.co/StillDeadcode/inkling-2-mini-iq4r-v4) | 14.43 GiB | `inkling2-mini-iqr-v4-1card` |
 | `qwen3.8-27b-iq4r-l-v4.rad` | [`StillDeadcode/qwen3.8-27b-iqr-v4`](https://huggingface.co/StillDeadcode/qwen3.8-27b-iqr-v4) | 17.42 GiB | `qwen27-preview`, `qwen27-8k-plain` |
 | `qwen3.8-27b-iq8r-v4.rad` | the same repository | 27.58 GiB | `qwen27-iq8r-1card`, `qwen27-iq8r-2card` |
 | `qwen3.8-next-flash-iqr-v4.rad` | [`StillDeadcode/qwen3.8-next-flash-iqr-v4`](https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4) | 113.32 GiB | `flashnext-4card`, `flashnext-2card`, `flashnext-2card-fast`, `flashnext-2card-512k` |
@@ -389,18 +400,24 @@ Select-String -Path .\radiance-qwen27-preview.log -Pattern 'listening on'   # pr
 | `flashnext-2card` | Qwen3.8-Flash-Next IQR-V4 | 2 (TP2), experts tiered to host memory | **Supported**, recommended safe profile | 256K | 8 | MTP, adaptive depth to 5 | int8 |
 | `flashnext-2card-fast` | Qwen3.8-Flash-Next IQR-V4 | 2 (TP2), experts tiered to host memory | **Runs** (functional smoke), fastest option | 256K | 8 | MTP, adaptive depth to 5 | int8 |
 | `flashnext-2card-512k` | Qwen3.8-Flash-Next IQR-V4, static YaRN | 2 (TP2), experts tiered to host memory | **Runs**: loads and retrieves at 500K and 520K ([SUPPORT.md](win/SUPPORT.md#context-slots-and-the-kv-cache)) | 512K | 2 | MTP, adaptive depth to 5 | int8 |
+| `flashnext-1card` | Qwen3.8-Flash-Next IQR-V4 | 1, experts tiered to host memory | **Preview**; needs about 80 GiB of free host memory, and does not speed up with more requests at once ([SUPPORT.md](win/SUPPORT.md#known-issues)) | 200K | 4 | MTP, depth 3 | int8 |
 | `gemma4-31b-1card` | Gemma 4 31B a4 | 1 | **Qualified** | 32K | 2 | MTP, depth 3 | bf16 |
 | `gemma4-12b-1card` | Gemma 4 12B i8g | 1 | **Qualified** | 32K | 4 | MTP, depth 3 | bf16 |
-| `inkling2-mini-1card` | Inkling 2 Mini IQ8R (text, tools, pictures) | 1 | **Supported**: loads and serves; API checks pass. No soak or concurrency qualification yet | 32K | 4 | off | int8 |
-| `inkling2-mini-dspark-1card` | Inkling 2 Mini, NVFP4 experts, DSpark (text, tools, pictures) | 1 | **Supported**: loads and serves; API checks pass. No soak or concurrency qualification yet | 128K | 4 | DSpark, depth 7, adaptive window | int8 |
+| `inkling2-mini-iqr-v4-1card` | Inkling 2 Mini IQ4R-V4, DFlash2 (text, tools, pictures) | 1 | **Preview**: chat, Responses, Messages, streaming, tools and a picture pass the API checks; not soaked | 128K | 4 | DFlash2, depth 7, adaptive window | int8 |
 | `qwen36-35b-2card` | Qwen3.6-35B-A3B IQ8R | 2 (TP2), every expert on the cards | **Qualified** | 32K | 4 | MTP, depth 3 | int8 |
 | `qwen-image-1card` | Qwen-Image 2.1 IQ8R (pictures) | 1 | **Qualified** for generation; edits: known issue 13 | Pictures to 2048x2048, the default | - | off | - |
 | `ltx-2.5-1card` | LTX-2.5 distilled IQ8R (video with sound) | 1 | **Qualified** for standalone jobs with `h264_mf`. AMD AMF encoding is not yet qualified. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification) | Videos to 6.7 s, 960x544 by default | 1 | off | - |
+| `embeddinggemma2-1card` | EmbeddingGemma 2 bf16 (`/v1/embeddings`) | 1 | **Qualified** | 8,192 tokens an input | 64 | off | - |
+| `qwen3-asr-1card` | Qwen3-ASR 1.7B bf16 (`/v1/audio/transcriptions`, `/v1/realtime`) | 1 | **Qualified** | - | 16 | off | - |
+| `nemotron-rerank-1card` | Nemotron 3.5 Rerank 8B BF16 (`/rerank`, `/v1/rerank`) | 1 | **Qualified** | 32,768 tokens a pair | - | off | - |
+| `sdxl-1card` | SDXL base 1.0 bf16 (pictures) | 1 | **Qualified** for `/v1/images/generations` | - | - | off | - |
 | `deepseek41-4card` | DeepSeek-V4.1-Flash-1017 (bakon3's uncensored container; text) | 4 (TP4), every routed expert on the cards | **Runs, not yet qualified** (preview) | 4K | 1 | off | bf16 |
 | `deepseek41-2card` | DeepSeek-V4.1-Flash-1017 (bakon3's uncensored container; text) | 2 (TP2), experts that do not fit held in host memory | **Runs, not yet qualified** (preview); matches four cards in distribution within a measured numeric tolerance ([known issue 14](win/SUPPORT.md#known-issues)) | 4K | 1 | off | bf16 |
 | `hy4-4card-dfly` | Hy4-flash IQR-V4 u3 (text, tools) | 4 (TP4), every routed expert on the cards | **Preview**: loads and serves; smoke and greedy consistency checks pass | 64K | 8 | DFly2, five positions, adaptive depth | bf16 |
 | `hy4-2card` | Hy4-flash IQR-V4 u3 (text, tools) | 2 (TP2), experts tiered to host memory | **Preview**: loads and serves; smoke and greedy consistency checks pass | 8K | 1 | off | bf16 |
 | `hy4-2card-dfly` | Hy4-flash IQR-V4 u3 (text, tools) | 2 (TP2), experts tiered to host memory | **Preview**: loads and serves; smoke and greedy consistency checks pass; slower on prose than `hy4-2card` | 32K | 2 | DFly2, five positions, adaptive depth | bf16 |
+| `hy4-4card-dfly-u4` | Hy4-flash IQR-V4 u4 (text, tools) | 4 (TP4), every expert on the cards | **Preview**: loads and serves; smoke and API checks pass | 64K | 8 | DFly2, five positions, adaptive depth | bf16 |
+| `hy4-2card-u4` | Hy4-flash IQR-V4 u4 (text, tools) | 2 (TP2), experts tiered to host memory | **Preview**: loads and serves; smoke, API and greedy consistency checks pass; slower than `hy4-2card` (28.7 against 47.3 tokens/s combined decode, one sequence) | 8K | 1 | off | bf16 |
 
 - **Context and requests at once are limits, not a promise that all of them fit at full length.** Context is
   the longest one request may be; requests at once is how many the scheduler runs together. All of them
@@ -600,7 +617,7 @@ $env:MY_KEY = Read-Host 'API key'                                 # set the key 
 
 ### 8. Optional: run as a Windows service
 
-The LocalSystem service is a **preview in 0.3.1**. Host tests and dry runs cover setup, simulated
+The LocalSystem service is a **preview in 0.3.2**. Host tests and dry runs cover setup, simulated
 stop controls, and a console-mode health, API-key and stop check with no model loaded. Elevated
 Service Control Manager (SCM) install, key file permissions (ACL), graceful stop and detachment,
 boot and preshutdown, reinstall, and one-restart recovery remain unverified. The launcher's
@@ -647,7 +664,7 @@ embedding coverage. The CPU-only package (`-win64-cpu`) can be built from source
 - **Bugs and questions about the Windows build:** open an issue at
   [github.com/adamczhang/Brilliance/issues](https://github.com/adamczhang/Brilliance/issues). Check
   [win/SUPPORT.md](win/SUPPORT.md)'s known issues first.
-- **Include:** the release (`0.3.1`, or the `MANIFEST.json` commit), the Adrenalin driver version, the
+- **Include:** the release (`0.3.2`, or the `MANIFEST.json` commit), the Adrenalin driver version, the
   cards and the `-Bus` you gave, the profile and anything you changed in it, the exact command (with any key
   removed), and the server's log from its start to the failure.
 - **A server that stopped making progress:** read it with `bin\brl-stacks.exe` before stopping it
@@ -673,8 +690,8 @@ The engine's own third-party code (cpp-httplib, yyjson, llama.cpp and the rest) 
 
 ### What you need to run it
 
-- **The AMD Adrenalin driver** 32.0.32015.12012, the version it was tested on; later ones have not been
-  checked.
+- **The AMD Adrenalin driver** 32.0.32029.2010 (Adrenalin 26.11.2), the version it was tested on; later
+  ones have not been checked.
 - **Serving needs no Python.** Python 3 is needed for `rad-export` (`bin\rad-export.cmd`, turning a finetune
   into a container), with torch and safetensors to fold in a LoRA adapter, and for `resolve-stacks.py`,
   which names a hung server's frames (`tools\STACKS.md`). The source tree's test and qualification tools
@@ -724,10 +741,9 @@ Status words as [win/SUPPORT.md](win/SUPPORT.md) records them, measured on four 
 |---|---|---|---|
 | Qwen3.8-27B IQ4R-L-V4 ([`StillDeadcode/qwen3.8-27b-iqr-v4`](https://huggingface.co/StillDeadcode/qwen3.8-27b-iqr-v4)) | **Qualified**: 8K and 32K x 4, DFlash2 or plain, bf16 or i8 KV; text, tools, pictures, video | Not run | Not run |
 | Qwen3.8-27B IQ8R-V4 (same repository, `qwen3.8-27b-iq8r-v4.rad`, 27.58 GiB) | **Soak-clean**: 16K x 4, int8 KV, DFlash2 | **Soak-clean**: 32K x 4, DFlash2 | Not run |
-| Qwen3.8-Flash-Next IQR-V4 ([`StillDeadcode/qwen3.8-next-flash-iqr-v4`](https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4), 113 GiB) | Not run (upstream lists a one-card layout with experts in host memory) | **Supported**: with production settings a lost write is re-sent, at about 4% of single-stream decode. Long-run stability is unproven on the current profile. Profile: `flashnext-2card` | **Supported**: every expert on the cards (`placement: all_vram`). Long-run stability is unproven on the current profile; its stops are bounded without CPU load beside them, and a stop beside a large build is untested. Profile: `flashnext-4card` |
+| Qwen3.8-Flash-Next IQR-V4 ([`StillDeadcode/qwen3.8-next-flash-iqr-v4`](https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4), 113 GiB) | **Preview**: upstream's one-card settings, 200K x 4, int8 KV, MTP 3; the experts that do not fit the card (about 42 GiB) in a 43,000 MiB pinned host pool. Chat, Responses, Messages, streaming, tools and a picture pass. About 63 tokens/s combined single-stream decode; it does not speed up with more requests at once (about 56 tokens/s in all at one and at four). It needs about 80 GiB of free host memory. Not soaked. Profile: `flashnext-1card` | **Supported**: with production settings a lost write is re-sent, at about 4% of single-stream decode. Long-run stability is unproven on the current profile. Profile: `flashnext-2card` | **Supported**: every expert on the cards (`placement: all_vram`). Long-run stability is unproven on the current profile; its stops are bounded without CPU load beside them, and a stop beside a large build is untested. Profile: `flashnext-4card` |
 | MiniCPM5-2B IQ8R ([`StillDeadcode/minicpm5-2b-iq8r`](https://huggingface.co/StillDeadcode/minicpm5-2b-iq8r), 3.04 GiB) | **Qualified** for the local first run and tested Chat Completions, Responses and Messages text and tool APIs, including streaming. Active decode cancellation is unverified. CPU kernels are **preview** with drafting off (`-Cpu`). Profile: `minicpm5-2b-1card`. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification) | - | - |
-| Inkling 2 Mini IQ8R ([`StillDeadcode/inkling-2-mini-iq8r`](https://huggingface.co/StillDeadcode/inkling-2-mini-iq8r), 26.14 GiB) | **Supported**: loads on one card in about 12 s (28.13 GiB of it); chat, Responses and Messages, streaming, tool calls and a picture checked on one card. 32K x 4, int8 KV, no drafting (the container's int8 drafter needs a later upstream release, and a start with drafting on is refused). No soak or concurrency qualification yet; long-run stability is unproven. Profile: `inkling2-mini-1card` | Not run | - |
-| Inkling 2 Mini with DSpark ([`gostar77/inkling2-mini-i8-dspark-radiance`](https://huggingface.co/gostar77/inkling2-mini-i8-dspark-radiance), 17.83 GiB) | **Supported**: loads on one card in 10 to 23 s (29.41 GiB of it); chat, Responses and Messages, streaming, tool calls and a picture checked on one card, and the drafter proposes and is verified. 128K x 4, int8 KV, DSpark seven deep on an adaptive window. No soak or concurrency qualification yet; long-run stability is unproven. Profile: `inkling2-mini-dspark-1card` | Not run | - |
+| Inkling 2 Mini IQ4R-V4 + DFlash2 ([`StillDeadcode/inkling-2-mini-iq4r-v4`](https://huggingface.co/StillDeadcode/inkling-2-mini-iq4r-v4), 14.43 GiB) | **Preview**: the one form radiance 2.3.0 serves Inkling 2 in (IQR-V4 experts, incoai's DFlash2 drafter). Chat, Responses and Anthropic Messages, whole and streamed, tools (typed arguments, several calls, round trips) and a picture pass the API checks on Windows, and malformed requests are refused; not soaked. 128K x 4, int8 KV, DFlash2 seven deep on an adaptive window. The earlier containers (`inkling-2-mini-iq8r.rad`, `inkling2-mini-i8-vl-dspark.rad`) are refused by name since 2.3.0 ([deprecated models](#deprecated-and-unsupported-models)). Profile: `inkling2-mini-iqr-v4-1card` | Not run | - |
 | EmbeddingGemma 2 bf16 (`google/embeddinggemma-2`, converted with `rad-convert`, 1.40 GiB) | **Qualified**: `/v1/embeddings` for text, pictures, video and audio; also on the CPU kernels | - | - |
 | Qwen3-ASR 1.7B bf16 (`Qwen/Qwen3-ASR-1.7B-hf` as it ships, 4.09 GB) | **Qualified**: `/v1/audio/transcriptions` (5 formats, 4 response forms) and `/v1/realtime`, 16 sequences | - | - |
 | Nemotron 3.5 Rerank 8B BF16 (`nvidia/Nemotron-3.5-Rerank-8B-BF16` as it ships, 16.78 GB) | **Qualified**: `/rerank` and `/v1/rerank`, text and picture documents, 32,768 tokens a pair | - | - |
@@ -739,6 +755,7 @@ Status words as [win/SUPPORT.md](win/SUPPORT.md) records them, measured on four 
 | Qwen-Image 2.1 IQ8R ([`StillDeadcode/radiance-qwen-image-2.1-iq8r`](https://huggingface.co/StillDeadcode/radiance-qwen-image-2.1-iq8r), 16.13 GiB; non-commercial licence) | **Qualified** for generation: `/v1/images/generations`, PNG, JPEG and WebP; a seed repeats its picture byte for byte; sizes from 512x512 to the default 2048x2048. Edits work for most seeds ([known issue 13](win/SUPPORT.md#known-issues)) | Not run | - |
 | DeepSeek-V4.1-Flash-1017, bakon3's uncensored container ([`bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad`](https://huggingface.co/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad), 251.13 GiB; MIT) | - | **Runs, not yet qualified** (preview): experts that do not fit the cards held in host memory (about 61 GiB less available while it serves); matches four cards in distribution within a measured numeric tolerance, while greedy text can differ token by token ([known issue 14](win/SUPPORT.md#known-issues)). Send `temperature` with each request. Profile: `deepseek41-2card` | **Runs, not yet qualified** (preview): text, chat with thinking on and off; 4K x 1, bf16 KV, no drafting; every routed expert on the cards, the 103 GiB Engram table read from the file. Send `temperature` with each request. Profile: `deepseek41-4card` |
 | Hy4-flash IQR-V4 u3 ([`keptn/hy4-flash-iqr-v4`](https://huggingface.co/keptn/hy4-flash-iqr-v4), 128.61 GiB; Tencent Hy License 1.0) | Not run | **Preview**: 8K x 1, no drafting, experts tiered to a pinned host pool; smoke and greedy consistency checks pass. With DFly2 at 32K x 2, slower on prose. Profiles: `hy4-2card`, `hy4-2card-dfly` | **Preview**: 64K x 8, DFly2 drafting, every expert on the cards; smoke and greedy consistency checks pass. Profile: `hy4-4card-dfly` |
+| Hy4-flash IQR-V4 u4 ([`keptn/hy4-flash-iqr-v4`](https://huggingface.co/keptn/hy4-flash-iqr-v4), `hy4-flash-iqr-v4-u4.rad`, 140.11 GiB; the model card's lowest-KL file; Tencent Hy License 1.0) | Not run | **Preview**: `hy4-2card`'s settings (8K x 1, no drafting) with a 21,504 MiB pinned host pool (u4's experts are about 11.5 GiB larger than u3's); smoke, API and greedy consistency checks pass. 28.7 tokens/s combined decode (one sequence), against 47.3 for u3's `hy4-2card`, the faster profile on two cards. Profile: `hy4-2card-u4` | **Preview**: `hy4-4card-dfly`'s settings (64K x 8, DFly2 drafting, every expert on the cards); smoke and API checks pass. About 157 tokens/s combined decode, the same as u3 on four cards. Profile: `hy4-4card-dfly-u4` |
 | Other upstream models | Not run on Windows. The package carries many of upstream's architecture plugins, but no other model has been checked. Speech-synthesis and music models cannot be served by this build | | |
 
 **The profiles** cover qualified, soak-clean, supported and preview configurations.
@@ -757,13 +774,16 @@ Status words as [win/SUPPORT.md](win/SUPPORT.md) records them, measured on four 
   on the exact wire. A lost write is re-sent. Long-run stability is unproven on the current
   profile. A faster prefill for long prompts is opt-in (`-Env BRILLIANCE_TP2_PIPELINE=1`), exact
   on the exact wire.
+- Qwen3.8-Flash-Next IQR-V4, 1 card, **Preview**: `flashnext-1card` (200K x 4, MTP 3), the experts that do
+  not fit the card in a 43,000 MiB pinned host pool. About 63 tokens/s combined decode, the same in all
+  with one request or four; it needs about 80 GiB of free host memory. Not soaked.
 - Qwen3.8-Flash-Next IQR-V4, 2 cards, 512K context, **Runs**: `flashnext-2card-512k` (512K x 2, static
   YaRN), not yet qualified. [Context, slots and the KV cache](win/SUPPORT.md#context-slots-and-the-kv-cache)
 - Gemma 4 31B a4, 1 card, **Qualified**: `gemma4-31b-1card` (32K x 2).
 - Gemma 4 12B i8g, 1 card, **Qualified**: `gemma4-12b-1card` (32K x 4).
-- Inkling 2 Mini, 1 card, **Supported**: `inkling2-mini-dspark-1card` (gostar77's container, 128K x 4,
-  DSpark drafting) and `inkling2-mini-1card` (StillDeadcode's IQ8R container, 32K x 4, no drafting);
-  text, tools and pictures. No soak or concurrency qualification yet.
+- Inkling 2 Mini, 1 card, **Preview**: `inkling2-mini-iqr-v4-1card` (StillDeadcode's IQ4R-V4
+  container, 128K x 4, DFlash2 drafting); text, tools and pictures. Chat, Responses, Messages,
+  streaming, tools and a picture pass the API checks on Windows; not soaked.
 - Qwen3.6-35B-A3B IQ8R, 2 cards, **Qualified**: `qwen36-35b-2card` (32K x 4). It thinks
   before answering by default, and a client's token limit counts the reasoning too.
 - Qwen-Image 2.1 IQ8R, 1 card, **Qualified** for generation: `qwen-image-1card`. Some of its edits
@@ -784,16 +804,61 @@ Status words as [win/SUPPORT.md](win/SUPPORT.md) records them, measured on four 
   the experts that do not fit held in a pinned host pool; `hy4-2card-dfly` (32K, two requests, DFly2)
   is slower on prose than `hy4-2card`. Its licence asks large Model-as-a-Service
   businesses for a separate licence ([Licence and credits](#licence-and-credits)).
+- Hy4-flash IQR-V4 u4 (the lowest-KL file), 4 cards, **Preview**: `hy4-4card-dfly-u4`, `hy4-4card-dfly`'s
+  settings; about 157 tokens/s combined decode, as u3. 2 cards, **Preview**: `hy4-2card-u4`, `hy4-2card`'s
+  settings with a 21,504 MiB pinned host pool; 28.7 tokens/s combined decode (one sequence), against
+  47.3 for u3's `hy4-2card`, the faster profile on two cards.
 
-**Brilliance 0.2.2's containers do not load.** Radiance 2.2 does not read the 0.2.2-era formats: whole-model
-FP8, EXL3, the old Flash-Next FP8/IQ4R, GLM-5.3-Flash MXFP4, Brilliance 0.2.2's DeepSeek-V4.1 containers and
-Gemma 4 FP8. Use the current containers above.
+Four community conversions (uncensored or abliterated; not shipped profiles) were loaded and checked on
+Windows: [Community containers tested on Windows](win/SUPPORT.md#community-containers-tested-on-windows).
+
+## Deprecated and unsupported models
+
+These model files and profiles do not load in Brilliance 0.3.2. Download the file in the last column
+instead; you do not need to convert anything yourself.
+
+`serve.ps1` recognises each one before it loads anything: by its file name, its Hugging Face
+repository, or (for a renamed `.rad`) its header. It stops with a message that names what it found,
+since when it is not served, and what to use instead. For example:
+
+```text
+the profile's model for 'inkling2-mini', D:/models/.../inkling-2-mini-iq8r.rad, is Inkling 2 Mini IQ8R
+(StillDeadcode/inkling-2-mini-iq8r: int8 routed experts), which Brilliance has not served since 0.3.2
+(Radiance 2.3) (recognised by its name, inkling-2-mini-iq8r.rad).
+  Use instead: StillDeadcode/inkling-2-mini-iq4r-v4 (the file inkling-2-mini-iq4r-v4.rad, 14.43 GiB) with
+  the profile inkling2-mini-iqr-v4-1card: .\serve.ps1 inkling2-mini-iqr-v4-1card -Fetch -Bus <bus> fetches and serves it.
+```
+
+A removed profile name gets the same kind of answer instead of "no profile". A `-Fetch` line that names
+one of these files is refused before any download. `bin\radiance.exe` started directly refuses these
+files too, with its own reason. For the old Inkling 2 containers it also names the replacement:
+"this container carries Inkling 2's DSpark drafter ..., which is not served; ... or download that
+conversion, StillDeadcode/inkling-2-mini-iq4r-v4 (inkling-2-mini-iq4r-v4.rad; Brilliance's profile
+inkling2-mini-iqr-v4-1card)".
+
+| What you have | Not served since | Use instead |
+|---|---|---|
+| Inkling 2 Mini IQ8R: `inkling-2-mini-iq8r.rad` from `StillDeadcode/inkling-2-mini-iq8r` (int8 experts). 0.3.1's profile `inkling2-mini-1card` | 0.3.2 (Radiance 2.3) | `inkling-2-mini-iq4r-v4.rad` (14.43 GiB) from [`StillDeadcode/inkling-2-mini-iq4r-v4`](https://huggingface.co/StillDeadcode/inkling-2-mini-iq4r-v4), profile `inkling2-mini-iqr-v4-1card`: `.\serve.ps1 inkling2-mini-iqr-v4-1card -Fetch -Bus <bus>` fetches, checks and serves it |
+| Inkling 2 Mini with DSpark: `inkling2-mini-i8-vl-dspark.rad` from `gostar77/inkling2-mini-i8-dspark-radiance` (NVFP4 experts and the release's DSpark drafter). 0.3.1's profile `inkling2-mini-dspark-1card` | 0.3.2 (Radiance 2.3) | The same IQ4R-V4 file and profile |
+| Any other Inkling 2 container that carries the release's DSpark drafter (`draft.model_type inkling2_dspark` in what `rad-info` prints) | 0.3.2 (Radiance 2.3) | The same IQ4R-V4 file and profile |
+| Brilliance 0.2.2's Qwen3.8-27B containers: `qwen3.8-27b-exl3-6.00bpw-plain.rad` (EXL3), `qwen3.8-27b-fp8.rad` (FP8). 0.2.2's profiles `qwen3.8-27b-exl3`, `qwen3.8-27b-fp8`, `qwen3.8-27b-iq8r` | 0.3.0 | [`StillDeadcode/qwen3.8-27b-iqr-v4`](https://huggingface.co/StillDeadcode/qwen3.8-27b-iqr-v4): `qwen3.8-27b-iq4r-l-v4.rad` (17.42 GiB) with `qwen27-preview`, or `qwen3.8-27b-iq8r-v4.rad` (27.58 GiB) with `qwen27-iq8r-1card` or `qwen27-iq8r-2card` |
+| Qwen's block-FP8 checkpoint `Qwen/Qwen3.8-27B-FP8`, and any other checkpoint folder whose `config.json` says `quant_method: fp8` with 128 x 128 blocks | 0.3.0 | For Qwen3.8-27B, the containers in the row above. For another model, its published IQ8R or IQR-V4 `.rad`, or a conversion with an IQ8R recipe (`bin\rad-convert.exe`, CPU only on Windows) |
+| Brilliance 0.2.2's Qwen3.8-Flash-Next containers: `qwen3.8-next-flash-fp8-iq4r-moe.rad` and `qwen3.8-next-flash-uncensored-fp8-iq4r-moe.rad`. 0.2.2's profiles `flashnext`, `flashnext-standard`, `flashnext-uncensored`, `flashnext-tp4`, `flashnext-tp2x2` | 0.3.0 | `qwen3.8-next-flash-iqr-v4.rad` (113.32 GiB) from [`StillDeadcode/qwen3.8-next-flash-iqr-v4`](https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4), profile `flashnext-2card` (two cards) or `flashnext-4card` (four) |
+| Brilliance 0.2.2's DeepSeek-V4.1 profiles `deepseek41`, `deepseek41-tp4`, `deepseek41-tp2x2` | 0.3.0 | `deepseek41-2card` or `deepseek41-4card`, with `deepseek-v4.1-flash-1017-uncensored.rad` as [`bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad`](https://huggingface.co/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad) has it now. 0.2.2's DeepSeek-V4.1 containers are not read. `serve.ps1` answers only these profile names here: 0.2.2's DeepSeek file has the same name and repository as the current one, so it cannot be told apart by name, and `radiance.exe` refuses it with its own reason |
+| Brilliance 0.2.2's GLM-5.3-Flash MXFP4 container `glm-5.3-flash-mxfp4.rad`. 0.2.2's profile `glm53-flash-tp4` | 0.3.0 | Nothing on Windows yet: no GLM-5.3-Flash container has a profile or has been run here |
+| Brilliance 0.2.2's Gemma 4 26B-A4B FP8 container `gemma4-26b-a4b-dflash-fp8.rad`. 0.2.2's profile `gemma4-26b-a4b-fp8` | 0.3.0 | No Gemma 4 26B-A4B profile. The profiled Gemma 4 models are `gemma4-31b-a4.rad` (`gemma4-31b-1card`) and `gemma4-12b-i8g.rad` (`gemma4-12b-1card`) |
+| A `.rad` of an older format version (from Radiance before 2.x) | 0.3.0 | The model's current container from its repository |
+| EXL3 containers, for example `deepseek-v4.1-flash-1017-exl3-2.25bpw.rad` from `mikoskinen/DeepSeek-V4.1-Flash-1017-exl3-2.25bpw-rad`, or the EXL3 Gemma 4 files | Not run on Windows cards yet | The profiled containers in [Supported models](#supported-models). `serve.ps1` prints a note for the DeepSeek EXL3 file and leaves the decision to `radiance.exe` |
+
+Radiance also refuses, at startup and naming the first such weight, any container whose weights are block
+FP8, MXFP4, M2XFP4 or ParoQuant ([win/SUPPORT.md](win/SUPPORT.md#find-your-model-file)). GGUF files and other
+engines' formats are not served.
 
 ## Feature parity
 
-Radiance 2.2's features, and where each stands on Windows, from [win/SUPPORT.md](win/SUPPORT.md).
+Radiance 2.3's features, and where each stands on Windows, from [win/SUPPORT.md](win/SUPPORT.md).
 
-| Radiance 2.2 feature | On Windows | Note |
+| Radiance 2.3 feature | On Windows | Note |
 |---|---|---|
 | Chat Completions, Responses, Messages; streaming | **Yes** | Qualified on Qwen3.8-27B and for the tested text APIs on one-card MiniCPM5-2B IQ8R. MiniCPM active decode cancellation is unverified. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification) |
 | Tools, reasoning | **Yes** | Both are qualified on Qwen3.8-27B. The tested tool APIs are also qualified on one-card MiniCPM5-2B IQ8R. Open WebUI and OpenCode tool round trips pass. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification) |
@@ -803,17 +868,17 @@ Radiance 2.2's features, and where each stands on Windows, from [win/SUPPORT.md]
 | Embeddings (`/v1/embeddings`) | **Yes** | EmbeddingGemma 2, on one card and on the CPU kernels; batches, `dimensions`, base64 |
 | Rerank | **Yes** | Nemotron 3.5 Rerank 8B, one card; `/rerank` and `/v1/rerank`, text and picture documents |
 | Transcription (`/v1/audio/transcriptions`), realtime | **Yes** | Qwen3-ASR 1.7B, one card; five upload formats, `/v1/realtime` over a WebSocket |
-| Speech synthesis (TTS) | **Not supported in 0.3.1** | `/v1/audio/speech`, `/audio/speech` and `/v1/audio/speech/stream` are refused (501; the socket closes 1008) |
+| Speech synthesis (TTS) | **Not supported in 0.3.2** | `/v1/audio/speech`, `/audio/speech` and `/v1/audio/speech/stream` are refused (501; the socket closes 1008) |
 | Image generation | **Yes** | SDXL base 1.0 bf16, converted on the CPU from the single-file checkpoint plus CLIP's `tokenizer.json` (9.6 s, 6.39 GiB), on one card; PNG, JPEG and WebP as `b64_json`; `url` refused; seeds repeat; `n` 1-8; about 5.4 s at 1024x1024, 28 steps |
 | Video generation | **Qualified with `h264_mf`** | LTX-2.5 distilled IQ8R standalone text and image-reference jobs on one card, including in-progress cancellation. AMD AMF encoding is not yet qualified. MP4s are marked AI-generated in their metadata. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification) · [H.264](#h264) |
-| Music generation | **Not supported in 0.3.1** | It shares `/v1/audio/speech`, which the Windows build refuses |
+| Music generation | **Not supported in 0.3.2** | It shares `/v1/audio/speech`, which the Windows build refuses |
 | Multi-model fleet, routing, reload | **Yes** | The Sandbox fleet is **preview**. Switching to LTX on one card produced a VRAM-admission 503. Reload by `POST /admin/reload` or `tools\reload-server.ps1` (Windows' SIGHUP). [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification) |
 | Model switching | **Yes** | One card visible: by parking. Several cards visible: by unloading and reloading; since 2026-11-18 a reload keeps its VRAM (PAL's resource cache off). Repeated switching at TP2 checked 2026-11-19 (Qwen3.8-Flash-Next and Qwen3.8-27B IQ8R, 40 alternating requests, no memory drift; queued requests and a pinned model's refusal as documented), not qualified. A fleet of several models on more than one card needs `gpu-memory-mib` on each model ([SUPPORT](win/SUPPORT.md), known issue 2) |
 | Parking (HIP virtual memory) | **Partial** | On with exactly one device visible: an elastic KV cache, and parking with no host copies. Off with more than one (rocm-systems#13232) |
 | Prefix cache, checkpoint snapshots, agent replay | **Yes** | |
 | Speculation: DFlash2, MTP | **Yes** | |
 | Drafting options (`draft-coupling`, `draft-verify`, `draft-depth: adaptive`, `draft-suffix`) | **Yes** | Checked on Qwen3.8-Flash-Next, two cards (2026-11-19), not qualified: `draft-suffix` can change greedy text at near-ties (rechecked 2026-11-22); the others matched the uncoupled base on the probe. Coupling and the traversal verify also on Qwen3.8-27B's DFlash2. A model that cannot take an option is refused at start, naming why |
-| Control vectors | **Yes** | Checked on Qwen3.8-Flash-Next with the shipped vector, two cards (2026-11-19), not qualified: the per-request field, the `MODEL:NAME` variant, `/admin/control-vector`. Only Flash-Next's architecture applies them |
+| Control vectors | **Yes** | Checked on Qwen3.8-Flash-Next with the shipped vector, two cards (2026-11-19), not qualified: the per-request field, the `MODEL:NAME` variant, `/admin/control-vector`. Of the shipped models, Flash-Next's, Inkling 2's and Gemma 4's architectures apply them (Inkling 2 and Gemma 4 since Radiance 2.3, not checked on Windows); Qwen3.8-27B's refuses the setting at start |
 | Tensor parallel, 2 cards | **Partial** | Soak-clean when the weights fit the cards; supported when experts are read from host memory on the exact wire (a lost write is re-sent). Long-run stability is unproven on the current Flash-Next profiles. The fastest profile runs with the same protection on lossy wht6. Flash-Next's faster prefill is opt-in (`BRILLIANCE_TP2_PIPELINE=1`). DeepSeek-V4.1 runs, not yet qualified, with experts in host memory (known issue 14) |
 | Tensor parallel, 4 cards | **Partial** | Flash-Next supported with every expert on the cards. Long-run stability is unproven on the current profile; its stops are bounded without CPU load beside them, and a stop beside a large build is untested. DeepSeek-V4.1 runs, not yet qualified, with every routed expert on the cards |
 | Peer-to-peer between cards | **Not on Windows** | The driver gives no peer access, so collectives go through pinned host memory with `p2p: auto` (the default); `p2p: on` refuses to start ([step 4](#4-start-a-server)) |
@@ -822,9 +887,9 @@ Radiance 2.2's features, and where each stands on Windows, from [win/SUPPORT.md]
 | `rad-convert` | **Partial** | CPU only, by decision; `--gpus` is refused. A real model converted: SDXL, 9.6 s on the CPU |
 | `rad-export` (finetune to container) | **Yes** | With Python 3 (`bin\rad-export.cmd`), which runs the package's converter and recipes ([What you need to run it](#what-you-need-to-run-it)) |
 | Model fetch by repository id | **Yes** | `hfget.ps1`, with curl.exe and PowerShell |
-| Windows service (LocalSystem) | **Preview in 0.3.1** | Host and dry-run setup checks, simulated service controls, and console-mode health, API-key and stop checks. Elevated SCM install, key ACL, graceful stop and detachment, boot and preshutdown, reinstall, and one-restart recovery are unverified. The launcher's no-card guard blocks the no-GPU recovery drill when HIP enumeration succeeds. Start with `-Install -WhatIf`. [Service preview](win/SERVICE.md) |
+| Windows service (LocalSystem) | **Preview in 0.3.2** | Host and dry-run setup checks, simulated service controls, and console-mode health, API-key and stop checks. Elevated SCM install, key ACL, graceful stop and detachment, boot and preshutdown, reinstall, and one-restart recovery are unverified. The launcher's no-card guard blocks the no-GPU recovery drill when HIP enumeration succeeds. Start with `-Install -WhatIf`. [Service preview](win/SERVICE.md) |
 | `--ngram-placement ram=DIR` | **Partial** | Device tests pass; not run end to end |
-| Plugin SDK, out-of-tree plugins | **Partial** | From a source build's install; not in the package |
+| Plugin SDK, out-of-tree plugins | **Partial** | From a source build's install; not in the package. Plugin ABI 45 since 0.3.2 (Radiance 2.3; 0.3.1 was 44): a plugin built out of tree against an earlier release must be rebuilt against this one's SDK |
 | Linux `scripts/` (measurement, traces, Docker) | **Not on Windows** | `win/tools` has the Windows tools |
 | Cards other than `gfx1201` | **Not on Windows** | The toolchain is pinned to `gfx1201` |
 | Tensor parallel, 3 and 8 cards ([docs/TP3.md](docs/TP3.md); eight cards on unequal links, [GUIDE](docs/GUIDE.md) section 4.7) | **Not run on Windows** | The test machine has four cards. Flash-Next on three would need its experts tiered to host memory, a layout not run here |
@@ -839,7 +904,8 @@ does not list has not been run on Windows.
 
 ## From Brilliance 0.2.2
 
-- **Models:** 0.2.2's containers do not load; download the current ones ([Supported models](#supported-models)).
+- **Models:** 0.2.2's containers do not load; download the current ones
+  ([Deprecated and unsupported models](#deprecated-and-unsupported-models) names each one's replacement).
 - **Configuration:** a YAML file (`--config`), as upstream's; `serve.ps1 <profile>` replaces 0.2.2's launcher
   flags. `--check` validates a file without loading.
 - **Windows service (preview):** `serve.ps1 -Install` now uses a YAML profile. The installer is designed
@@ -924,7 +990,7 @@ runtime.
 
 What ships for H.264 ([THIRD-PARTY.md, "H.264"](win/licenses/THIRD-PARTY.md#h264), has the whole of it):
 
-- **No H.264 encoder implementation ships in Brilliance 0.3.1.** OpenH264 and x264 are not included.
+- **No H.264 encoder implementation ships in Brilliance 0.3.2.** OpenH264 and x264 are not included.
 - **The bundled FFmpeg keeps exactly two H.264 encoders**, both thin wrappers over encoders their makers
   license:
   - `h264_amf`: AMD's hardware encoder, through AMF, whose runtime comes with the AMD driver;
@@ -937,7 +1003,7 @@ What ships for H.264 ([THIRD-PARTY.md, "H.264"](win/licenses/THIRD-PARTY.md#h264
   encoders, and so does image to video's first-frame round trip. It works on one card and is not yet
   qualified. `h264_amf` encodes on the first display adapter Windows lists: on a machine with an AMD
   integrated GPU, the integrated GPU, not the card that runs the model.
-- **Speech synthesis (TTS) is not supported** in 0.3.1; its endpoint answers 501. Music
+- **Speech synthesis (TTS) is not supported** in 0.3.2; its endpoint answers 501. Music
   generation, which shares that endpoint, is not served either (no model yet); it writes WAV
   or raw PCM and needs no encoder.
 - **Decoding H.264 input** (video sent in requests) uses FFmpeg's built-in decoder. H.264 decoding is

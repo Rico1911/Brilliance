@@ -604,12 +604,11 @@ TEST(the_audio_front_end_is_the_references) {
     std::shared_ptr<mm::Item> it;
     std::string why;
     CHECK_EQ(p.audio_from(x, &it, &why), RAD_OK);
-    CHECK(it != nullptr);
-    if (!it) return;
+    REQUIRE(it != nullptr);
     CHECK_EQ(it->valid, 100);
     CHECK_EQ(it->seg_rows, 25);
     CHECK_EQ(it->grid_h, 100);
-    CHECK_EQ(it->expand.size(), (size_t)27);
+    REQUIRE_EQ(it->expand.size(), (size_t)27);
     CHECK_EQ(it->expand.front(), 256000);
     CHECK_EQ(it->expand.back(), 258883);
     struct Want { int frame, bin; float v; };
@@ -974,7 +973,7 @@ TEST(gemma4_frames_are_sampled_as_the_reference_does) {
         info.n_frames = g.total;
         info.fps = g.fps;
         const std::vector<int64_t> idx = sample_frames_gemma4(info, 1.0, g.max_frames);
-        CHECK_EQ((int32_t)idx.size(), g.n);
+        REQUIRE_EQ((int32_t)idx.size(), g.n);
         int off = 0;
         for (int32_t i = 0; i < std::min(g.n, (int32_t)idx.size()); ++i)
             off += idx[(size_t)i] != kGoldGemma4SampleIdx[g.first + i];
@@ -2217,13 +2216,12 @@ TEST(the_qwen3_asr_front_end_is_the_references) {
     std::string why;
 
     CHECK_EQ(p.audio_from(tone(23456), &it, &why), RAD_OK);
-    CHECK(it != nullptr);
-    if (!it) return;
+    REQUIRE(it != nullptr);
     CHECK_EQ(it->valid, 146);
     CHECK_EQ(it->seg_rows, 19);
     CHECK_EQ(it->grid_h, 152);
     CHECK_EQ(it->n_seg, 1);
-    CHECK_EQ(it->expand.size(), (size_t)21);
+    REQUIRE_EQ(it->expand.size(), (size_t)21);
     CHECK_EQ(it->expand.front(), 151669);
     CHECK_EQ(it->expand[1], 151676);
     CHECK_EQ(it->expand.back(), 151670);
@@ -2378,7 +2376,7 @@ TEST(a_resampled_stream_is_its_tone_whether_pushed_whole_or_in_pieces) {
     for (size_t i = 0, k = 1; i < in.size(); i += k, k = k % 997 + 13)
         parts.push(in.data() + i, std::min(k, in.size() - i), &b);
     parts.flush(&b);
-    CHECK_EQ(a.size(), (size_t)16000);
+    REQUIRE_EQ(a.size(), (size_t)16000);
     CHECK(a == b);
     const std::vector<float> want = tone(1000.0, 16000, 16000);
     double err = 0.0;
@@ -2402,7 +2400,7 @@ TEST(a_resampled_stream_is_its_tone_whether_pushed_whole_or_in_pieces) {
     std::vector<float> u;
     up.push(dc.data(), dc.size(), &u);
     up.flush(&u);
-    CHECK_EQ(u.size(), (size_t)8000);
+    REQUIRE_EQ(u.size(), (size_t)8000);
     for (size_t i = 100; i < 7900; ++i) CHECK_NEAR(u[i], 0.25f, 1e-4f);
 
     mm::Resampler same(16000, 16000);

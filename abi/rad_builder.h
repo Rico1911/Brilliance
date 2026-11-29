@@ -291,8 +291,28 @@ typedef struct RadBuildCtx {
      * max_tok rows. 0, the zero-initialised default, keeps the interval-tall passes. A plugin
      * without such a pass ignores it. */
     int      span_pass_step;
+    /* ---- appended in ABI 44 (prompt-lookup head-off, expert split, DSpark walk) */
+    /* Nonzero from --spec-ngram: the deployment drafts by prompt lookup only, in the core, and
+     * verifies up to `max_spec` drafts a step. The plugin declares no draft head, so a head the
+     * container carries stays off the card, but sizes every verify buffer, state ring and kernel
+     * band for `max_spec` as at any speculative serve. rad_ctx_draft_head() below is the test.
+     * The engine refuses to start when a head is declared anyway, rather than load one it was
+     * told to leave out.
+     *
+     * Trailing and zero-defaulted, so a plugin built against the older struct is unchanged. */
+    int      draft_head_off;
+    /* --expert-split: the routed experts a layer each rank holds, comma-separated counts in rank
+     * order ("104,88,104,88"), for a plugin that gives each rank whole experts
+     * (arch/common/rad_expert_split.h). Null or empty: the even split. A plugin without expert
+     * parallelism ignores it. */
+    const char* expert_split;
+    /* --dspark-walk: nonzero asks a DSpark drafter to walk its Markov tables over the whole
+     * vocabulary, as the reference implementation does, instead of re-ranking the head's top
+     * candidates. The trunk verifies every draft, so the output does not depend on it. 0, the
+     * zero-initialised default, keeps the re-rank. */
+    int      dspark_walk;
 
-    /* ---- appended in ABI 44 (a chunk planned as layer-sliced sub-steps) */
+    /* ---- Brilliance: appended after ABI 45 (the Hy4-flash port: a chunk planned as layer-sliced sub-steps) */
     /* The number of trunk layers, from the first, whose persistent state a pass can carry across
      * a step boundary and pick up again at layer L: every state the layers [0, L) write is either
      * declared as replicated persistent (the KV cache, an attention sink, a tap, a calibration
@@ -310,6 +330,12 @@ typedef struct RadBuildCtx {
 /* The declaring instance's slot (see RadBuildCtx::slot_base). */
 static inline int rad_build_slot(const RadBuildCtx* c) { return c->slot_base + c->rank; }
 
+/* Whether a declare should include the container's draft head: the deployment speculates and
+ * does not draft by prompt lookup alone. */
+static inline int rad_ctx_draft_head(const RadBuildCtx* ctx) {
+    return ctx && ctx->max_spec > 0 && !ctx->draft_head_off;
+}
+
 /* ================================================================== control vectors */
 /* A direction per layer, in the shape llama.cpp's `--cvec-mode project` applies it:
  *
@@ -326,7 +352,15 @@ static inline int rad_build_slot(const RadBuildCtx* c) { return c->slot_base + c
  * `n_layers` is the model's layer count, which may be longer than the file's (the published
  * Flash-Next vector carries 47 of 48 rows). The steered range is not a separate field: a layer is
  * steered exactly when its `scales` entry is nonzero, so a plugin asks that and cannot disagree
- * with the loader. */
+ * with the loader.
+ *
+ * With control-vector slots (--control-vector-slots N) `dir` is [N, n_layers, n_embd] and the
+ * fields describe one slot's [n_layers, n_embd] block: a row's switch carries +(1 + offset) for
+ * projection (RAD_KERNEL_CAP_CVEC_ROW_OFFSET) or -(1 + offset) for additive steering
+ * (RAD_KERNEL_CAP_CVEC_ADD), every layer above 0 has a positive base scale, and a row's strength
+ * and layer range are folded into the slot's directions (length sqrt(|d_l| * strength / base_l)
+ * for project, signed |d_l| * strength / base_l for add, zero outside the range). A plugin
+ * declares the same ops either way. */
 typedef struct RadControlVector {
     const float* dir;        /* device, [n_layers, n_embd] f32, unit rows */
     const float* scales;     /* host,    [n_layers]     f32, |d_l| * user scale; 0 = not steered */
@@ -482,7 +516,7 @@ enum {
 typedef struct RadKVGroupDecl {
     int      kind;            /* RAD_KV_* */
     uint32_t dtype;
-    int64_t  window;          /* RAD_KV_WINDOW: the window; RAD_KV_RING: the ring's W; 0 otherwise */
+    int64_t  window;          /* RAD_KV_WINDOW: the window; RAD_KV_RING: the ring's W; else 0 */
     int64_t  n_head_kv;
     int64_t  head_dim;
     int64_t  state_dim[2];    /* RAD_KV_LINEAR: the per-head state geometry, e.g. {128,128} */
@@ -552,12 +586,12 @@ int rad_buf_concurrent(RadBuilder* b, rad_buf buf);
 
 /* ---- appended in ABI 27 (the second lane's window) */
 /* The second lane's window: every op the architecture issues on lane 1 is declared between
- * rad_lane1_window_begin and rad_lane1_window_end. With a window a rad_buf_concurrent buffer is live
- * over the window and its own declared uses instead of the whole program, so buffers used only
+ * rad_lane1_window_begin and rad_lane1_window_end. With a window a rad_buf_concurrent buffer is
+ * live over the window and its own declared uses instead of the whole program, so buffers used only
  * outside the window (a drafter's, the heads') can share its bytes. The runtime holds the
  * architecture to it: an op issued on lane 1 outside the window fails the step by name, and an op
- * issued on lane 0 outside the window joins lane 1 first when lane 1 has work pending. Optional, one
- * window a program; call both at declare, in order. */
+ * issued on lane 0 outside the window joins lane 1 first when lane 1 has work pending. Optional,
+ * one window a program; call both at declare, in order. */
 int rad_lane1_window_begin(RadBuilder* b);
 int rad_lane1_window_end(RadBuilder* b);
 
@@ -632,7 +666,7 @@ int rad_build_device_p2p(RadBuilder* b);
  * that knows both sides, and rad-convert reads the map from it (spec §2.4). */
 enum { RAD_MAP_COPY = 0, RAD_MAP_CONCAT = 1, RAD_MAP_WNORM = 2, RAD_MAP_ROWS = 3,
        RAD_MAP_TRANSPOSE = 4, RAD_MAP_EMA = 5, RAD_MAP_TAP = 6, RAD_MAP_COLS = 7,
-       RAD_MAP_MATMUL = 8, RAD_MAP_SOFTMAX = 9 };
+       RAD_MAP_MUL = 8 };
 
 typedef struct RadNameMap {
     const char* declared;        /* the name given to rad_decl_weight */
@@ -693,18 +727,13 @@ typedef struct RadNameMap {
  * run on a single frame reads only its last temporal tap, so [cout, cin, kt, kh, kw] read at tap -1
  * of dimension 2 is the 2-D convolution it then is.
  *
- * RAD_MAP_MATMUL is the product of two sources, src[0] [n, k] times src[1] [k, m] (or [k], giving
- * [n]): a linear folded into the one after it. A DSpark Markov head whose rank-r latent goes
- * through `hidden_out` and then the target's lm_head reads `lm_head @ hidden_out` instead, a
- * [vocab, r] table, so each draft position scores the vocabulary at the rank's width rather than
- * the hidden width (Inkling 2's drafter: 256 against 2304).
+ * RAD_MAP_MUL is the elementwise product of src[0] and src[1], two tensors of one shape: a gain a
+ * checkpoint ships as two factors that the model only ever multiplies (DeepSeek-V4.1's Engram gate,
+ * q_weight * k_weight, which llama.cpp's converter folds into one engram_gate the same way). Two
+ * bf16 factors multiply exactly in f32.
  *
- * RAD_MAP_SOFTMAX is the softmax of src[0] along its last dimension, row by row; src_index[0] >= 0
- * keeps that one row (a vector). A learned mixture a reference normalises once at load (Inkling 2's
- * drafter mixes its four trunk taps with softmax(fuse_weight[layer])) is stored normalised.
- *
- * TRANSPOSE, EMA, TAP, COLS, MATMUL and SOFTMAX are computed at convert in f32 (MATMUL and SOFTMAX
- * summed in f64), like WNORM, and stored as the recipe says. */
+ * TRANSPOSE, EMA, TAP, COLS and MUL are computed at convert in f32, like WNORM, and stored as the
+ * recipe says. */
 
 int rad_decl_name_map(RadBuilder* b, const RadNameMap* m);
 
@@ -807,7 +836,7 @@ typedef struct RadDrafterDecl {
      *                        its own position. The head sees rows 1..depth. DFlash2.
      *   block = depth        every row, the anchor included, predicts the token at the next
      *                        position (the ordinary next-token relation). The head sees rows
-     *                        0..depth-1. DSpark, whose reference takes `hidden[:, -block_size:, :]`.
+     *                        0..depth-1. DSpark.
      *
      * A wrong value is not visible in the output: both run, every draft is verified so the text
      * stays correct, but the proposals shift by one position and acceptance drops to about chance.
@@ -941,6 +970,14 @@ typedef struct RadEncoderDecl {
      * causally. The core then ends no prefill chunk inside such a run and states each trunk pass's
      * runs (RadBatch::n_bidi). 0 for an audio encoder. */
     int32_t     bidirectional;
+
+    /* ---- appended in ABI 44 (typed span rows) */
+    /* A span the language model embeds by position type, not contiguously: `span_rows` is the
+     * learned row each non-image position takes -- [4, n_embd] bf16, index 0 image_start, 1 unused
+     * (the encoder's own rows), 2 image_newline, 3 image_end. DeepSeek-V4.1's span is one
+     * placeholder id repeated, so the engine needs these rows to build the span's embeddings
+     * (Item::types says which row a position takes). Null: the span is embedded contiguously. */
+    rad_buf     span_rows;
 } RadEncoderDecl;
 
 int rad_declare_encoder(RadBuilder* b, const RadEncoderDecl* d);
@@ -1030,8 +1067,8 @@ typedef struct RadGeneratorDecl {
 
     /* The sampler: flow matching, Euler steps from sigma 1 towards 0.
      *   A fixed schedule: `n_sigmas` values, the terminal 0 implied; a request may not change the
-     *   step count. Otherwise `default_steps` sigmas from 1 to 1/steps (or off `sigma_grid`'s
-     *   table), shifted:
+     *   step count. Otherwise `default_steps` sigmas from 1 to 1/steps (or to `sigma_lower`, or
+     *   off `sigma_grid`'s table), shifted:
      *     dyn_shift 0   sigma' = shift * s / (1 + (shift - 1) * s)
      *     dyn_shift 1   mu linear in the image's token count, 256 -> base_shift .. max_seq ->
      *                   max_shift; shift_exp 1: exp(mu) / (exp(mu) + (1/s - 1)), 0: mu / (mu + ...)
@@ -1120,6 +1157,13 @@ typedef struct RadGeneratorDecl {
     /* The RAD_GEN_COND_* options (rad_runtime.h) the plugin's COND pass serves, as a mask; a
      * request asking for another is refused. 0: none. */
     uint32_t    cond_opts;
+
+    /* ---- appended in ABI 45 (MOSS-Image's schedule) */
+    /* A flow-matching schedule whose unshifted linspace ends at `sigma_lower` instead of 1/steps
+     * (0: diffusers' default) -- MOSSImageScheduler's table, which ends at
+     * shift/(train_steps + shift - 1), so the last sigma is the same for every step count.
+     * Read only by the linspace path: ignored with `n_sigmas`, `sigma_grid` and a fixed `sigmas`. */
+    double      sigma_lower;
 } RadGeneratorDecl;
 
 /* RadGeneratorDecl::beta_schedule: betas linear in sqrt(beta) (Stable Diffusion's
@@ -1201,8 +1245,9 @@ int rad_lora_source_targeted(RadBuilder* b, const char* src);
  *                        conditions on, and runs the language model over the frame's embedding
  *                        (one row a branch, appended to that branch's KV). It writes `status` for
  *                        each lane: >= 0 a frame was made, -1 the model ended the piece instead.
- *   RAD_GEN_PASS_WINDOW  one denoising step of one or more windows, each a run of a request's frames
- *                        (two entries a window with guidance, conditional and unconditional).
+ *   RAD_GEN_PASS_WINDOW  one denoising step of one or more windows, each a run of a request's
+ *                        frames (two entries a window with guidance, conditional and
+ *                        unconditional).
  *   RAD_GEN_PASS_VOCODE  one finished window's latents to samples, in `audio_out`, which the core
  *                        reads back; with `voc_chunk`, the frames [voc_frame0, voc_frame0 +
  *                        voc_latents) of one lane, of which the first `voc_left` are context and
@@ -1356,9 +1401,9 @@ int rad_declare_audio_generator(RadBuilder* b, const RadAudioGenDecl* d);
  * (height / latent_scale) x (width / latent_scale) latents of `latent_channels`; the denoiser
  * reads them in `patch` x `patch` patches. A positive `frames_tail` adds frames to the last
  * chunk. A negative `frames_tail` trims the first chunk, which must still emit at least one
- * frame. Every other chunk has `frames_per_chunk` frames. A side is a multiple of `size_multiple` pixels, at least
- * `min_side`, the area at most `max_area`, and the long side over the short at most `max_aspect`.
- * The soundtrack has round(frames / fps * audio_rate) latents a channel, each
+ * frame. Every other chunk has `frames_per_chunk` frames. A side is a multiple of `size_multiple`
+ * pixels, at least `min_side`, the area at most `max_area`, and the long side over the short at
+ * most `max_aspect`. The soundtrack has round(frames / fps * audio_rate) latents a channel, each
  * `sample_rate / audio_rate` samples.
  *
  * The rotary positions of a pass's rows are the plugin's (rad_arch_video_positions), which a video
@@ -1486,12 +1531,13 @@ typedef struct RadVideoGenDecl {
     /* The text rows of every VSTEP pass, whatever the prompt's length (0: the prompt's tokens):
      * a model whose text encoder writes a fixed number of rows. */
     int64_t       step_text_rows;
-    /* Guidance terms (RadVideoGenBatch::guidance_h) when `guidance` is nonzero: the defaults a request
-     * that names none gets, the video's scale, spatio-temporal scale, modality scale and rescale,
-     * then the soundtrack's four. A request whose video or soundtrack scale is not 1 is guided
-     * against a negative prompt: its own, else `default_negative` (null: ""). The VCOND pass then
-     * carries both prompts, the positive first (two cu_seqlens entries).
-     * RAD_VIDEO_GUIDANCE_CFG accepts only the video and soundtrack CFG scales and negative prompt. */
+    /* Guidance terms (RadVideoGenBatch::guidance_h) when `guidance` is nonzero: the defaults a
+     * request that names none gets, the video's scale, spatio-temporal scale, modality scale and
+     * rescale, then the soundtrack's four. A request whose video or soundtrack scale is not 1 is
+     * guided against a negative prompt: its own, else `default_negative` (null: ""). The VCOND pass
+     * then carries both prompts, the positive first (two cu_seqlens entries).
+     * RAD_VIDEO_GUIDANCE_CFG accepts only the video and soundtrack CFG scales and negative
+     * prompt. */
     int32_t       guidance;
     double        guidance_default[8];
     const char*   default_negative;
@@ -1728,7 +1774,8 @@ typedef struct RadArchProbe {
      * keeps no KV. */
     int32_t gen_video;
     /* Nonzero when the plugin serves an E4M3 cache for this model (--kv-cache-dtype fp8,
-     * RadBuildCtx::kv_dtype RAD_F8E4M3): GLM-5.3's latent attention. The engine refuses the flag
+     * RadBuildCtx::kv_dtype RAD_F8E4M3): GLM-5.3's latent attention, DeepSeek-V4.1's compressed
+     * latent and index keys (block-scaled entries, rad_kv_fp8.h). The engine refuses the flag
      * for a plugin that leaves it zero, naming the int8 cache every paged attention serves. */
     int32_t kv_fp8_ok;
 
@@ -1782,7 +1829,7 @@ typedef struct RadArchProbe {
      * KV. */
     int32_t gen_shape;
 
-    /* ---- appended in ABI 43 (a checkpoint inside the step), in the tail padding behind gen_shape */
+    /* ---- appended in ABI 43 (a checkpoint inside the step), in the padding behind gen_shape */
     /* Nonzero when the plugin serves RadBatch::ckpt_cut: a step of one prefill sequence whose
      * checkpoint lies inside it runs its recurrence in two pieces and snapshots between them
      * (rad_ckpt_snap). The scheduler then takes a prompt's tail snapshot inside its last chunk
@@ -1790,7 +1837,7 @@ typedef struct RadArchProbe {
      * Zero keeps that step. */
     int32_t ckpt_snap_ok;
 
-    /* ---- appended in ABI 44 (a chunk planned as layer-sliced sub-steps) */
+    /* ---- Brilliance: appended after ABI 45 (the Hy4-flash port: a chunk planned as layer-sliced sub-steps) */
     /* Nonzero when the plugin honours RadBatch::layer_lo/hi: it runs a step's trunk over that
      * range only, and starts at layer_lo from the state the previous sub-step left (the replicated
      * persistent state declared as RadBuildCtx::layer_slices, plus its transient buffers keyed by
@@ -1918,7 +1965,10 @@ typedef struct RadChatFormat {
 
     /* Non-zero: a reasoning block may open again later in the reply (after its answer, between
      * calls) and is read as reasoning there too, and a reasoning_close with no block open is not
-     * part of the answer. Zero: only a block the reply starts with is reasoning. */
+     * part of the answer. Such a close is the model straying (Gemma 4's lone close): the reply is
+     * read as having left the format, and the server logs it. A format whose answer message ends
+     * with that same literal declares it as content_close, which keeps the answer's own close in
+     * the format. Zero: only a block the reply starts with is reasoning. */
     uint32_t    reasoning_anywhere;
 
     /* Tagged arguments whose tag says the value's type: written in place of arg_value_prefix,
@@ -1950,6 +2000,14 @@ typedef struct RadChatFormat {
      * Needs reasoning_open or content_open; with tool calls, name_prefix must be this literal
      * and call_open and section_open empty. NULL or "": messages have no header of their own. */
     const char* message_open;
+
+    /* What ends the answer message content_open began (Inkling 2's `<|end_message|>`): not part of
+     * the answer, and in the format, once for each answer header the reply wrote. Without it a
+     * reasoning_close in the answer, with no block open, leaves the format. Read only where it is
+     * reasoning_close (the one close the answer is scanned for), with content_open and
+     * reasoning_anywhere set; anything else is refused. NULL or "": the answer has no close of its
+     * own. */
+    const char* content_close;
 } RadChatFormat;
 
 /* Return the format, or NULL for "derive it from the chat template". Called once at startup. */

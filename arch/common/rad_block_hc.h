@@ -33,7 +33,7 @@
 #ifndef RAD_BLOCK_HC_H
 #define RAD_BLOCK_HC_H
 
-#include "rad_fp8.h"
+#include "rad_linear.h"
 
 namespace rad {
 namespace arch {
@@ -78,11 +78,11 @@ struct HyperConn {
          * input buffer, so this saves a launch. */
         int     reduce  = 0;
         /* Whether the read also emits Hadamard-rotated codes of the block input, for a consumer
-         * whose weight carries the rotation (MoeFP8's rotated expert plane). Produced in the
+         * whose weight carries the rotation (MoeQ's rotated expert plane). Produced in the
          * plain codes' finisher, so requires `quant`; the consumer declares no quantiser. */
         int     rotate  = 0;
         /* Whether the plain codes are int8 (q8/s8) rather than E4M3 (q/s), for int8 trunk linears
-         * (LinearFP8::i8). The rotated codes take the same dtype (had_quant_act_i8g's beside int8,
+         * (LinearQ::i8). The rotated codes take the same dtype (had_quant_act_i8g's beside int8,
          * had_quant_act_fp8's beside E4M3), so `Wire::rq` is declared to match. */
         int     codes_i8 = 0;
         /* The most rows one read is declared for, 0 for max_tok; a wider step reads in pieces
@@ -94,7 +94,7 @@ struct HyperConn {
 
     struct Wire {
         rad_buf h   = 0;    /* [max_tok, hc * n_embd]  the wide stream, updated in place */
-        ActFP8  x{};        /* [max_tok, n_embd]       the block input; q/s unused if !quant */
+        ActQ  x{};        /* [max_tok, n_embd]       the block input; q/s unused if !quant */
         rad_buf inj = 0;    /* [max_tok, hc]           the per-branch write gains */
         rad_buf rq  = 0;    /* [max_tok, n_embd]       the rotated codes, when `rotate` */
         rad_buf rs  = 0;    /* [max_tok, n_embd/128]   and their scales */
@@ -116,7 +116,7 @@ struct HyperConn {
      * `mix`), read from their encoding at declare. */
     bool       mix_e4m3 = false;
     rad_op     op_read = 0, op_write = 0;
-    /* The block input's own int8 pair is the rotated one (ActFP8::q8_rot, a trunk stored rotated):
+    /* The block input's own int8 pair is the rotated one (ActQ::q8_rot, a trunk stored rotated):
      * the read writes its rotated codes there and its plain ones into `pq` / `ps`, a pair of this
      * connection's that nothing reads. */
     bool       xrot = false;
@@ -217,14 +217,14 @@ inline int HyperConn::declare(RadBuilder* b, Names& nm, const Geom& geom, const 
     }
     if (c.quant && (c.codes_i8 ? (!w.x.q8 || !w.x.s8) : (!w.x.q || !w.x.s))) return RAD_E_INVAL;
     /* A trunk whose int8 linears are stored rotated reads the rotated codes alone: `x`'s int8 pair
-     * is then that pair (ActFP8::q8_rot), and every reader of the block input -- the trunk's
+     * is then that pair (ActQ::q8_rot), and every reader of the block input -- the trunk's
      * projections and the rotated experts -- takes it. The read derives the rotated codes in its
      * plain codes' finisher, so the plain ones still have somewhere to go: a pair of this
      * connection's own that nothing reads. */
     xrot = c.quant && c.codes_i8 && w.x.q8_rot;
     if (xrot && c.rotate) {
         fprintf(stderr, "radiance: %s: the block input's own codes are the rotated ones "
-                        "(ActFP8::q8_rot), so there is no second rotated pair to ask for\n", name);
+                        "(ActQ::q8_rot), so there is no second rotated pair to ask for\n", name);
         return RAD_E_INVAL;
     }
     if (c.rotate && (!c.quant || !w.rq || !w.rs)) {
@@ -284,8 +284,8 @@ inline int HyperConn::declare(RadBuilder* b, Names& nm, const Geom& geom, const 
     if (c.inject) wr[n_wr++] = w.inj;
     if (xrot) {
         pq = decl_b(b, nm.f("%s.plain.q8", name), RAD_I8, { g.max_tok, g.n_embd });
-        ps = decl_b(b, nm.f("%s.plain.s8", name), RAD_F32, { g.max_tok, fp8_blocks(g.n_embd) });
-        if (!pq || !ps || w.x.g8 != RAD_FP8_BLOCK) return RAD_E_INVAL;
+        ps = decl_b(b, nm.f("%s.plain.s8", name), RAD_F32, { g.max_tok, scale_groups(g.n_embd) });
+        if (!pq || !ps || w.x.g8 != RAD_SCALE_GROUP) return RAD_E_INVAL;
         wr[n_wr++] = pq;     wr[n_wr++] = ps;
         wr[n_wr++] = w.x.q8; wr[n_wr++] = w.x.s8;
     } else {
@@ -300,7 +300,7 @@ inline int HyperConn::declare(RadBuilder* b, Names& nm, const Geom& geom, const 
                              RAD_INT("hc", c.hc), RAD_INT("lowrank", c.lowrank),
                              RAD_F64("eps", g.eps), RAD_STR("dtype", g.dtype),
                              RAD_F64("wadd", g.wadd), RAD_INT("inject", c.inject ? 1 : 0),
-                             RAD_INT("group", c.quant ? RAD_FP8_BLOCK : 0),
+                             RAD_INT("group", c.quant ? RAD_SCALE_GROUP : 0),
                              RAD_INT("rotate", (c.rotate || xrot) ? 1 : 0),
                              RAD_STR("mix", mix_e4m3 ? "e4m3" : "bf16")),
                   wts, n_wts);
@@ -406,11 +406,11 @@ inline void HyperConn::read(RadCtx* c_, int64_t T, int64_t r0, int64_t rows) con
                 c.quant  ? brow_slice(xrot ? pq : c.codes_i8 ? w.x.q8 : w.x.q, r0, rows,
                                       g.n_embd) : RAD_NONE,
                 c.quant  ? brow_slice(xrot ? ps : c.codes_i8 ? w.x.s8 : w.x.s, r0, rows,
-                                      fp8_blocks(g.n_embd)) : RAD_NONE,
+                                      scale_groups(g.n_embd)) : RAD_NONE,
                 (c.rotate || xrot) ? brow_slice(xrot ? w.x.q8 : w.rq, r0, rows, g.n_embd)
                                    : RAD_NONE,
                 (c.rotate || xrot) ? brow_slice(xrot ? w.x.s8 : w.rs, r0, rows,
-                                                fp8_blocks(g.n_embd)) : RAD_NONE);
+                                                scale_groups(g.n_embd)) : RAD_NONE);
 }
 
 /* ================================================================== the control-vector projection
@@ -435,14 +435,17 @@ inline void HyperConn::read(RadCtx* c_, int64_t T, int64_t r0, int64_t rows) con
 struct HcProject {
     rad_op       op = 0;          /* 0: this layer is not steered (or there is no vector) */
     const float* dir = nullptr;    /* this layer's row of the device direction table */
-    rad_buf      on = 0;           /* [rows] int32: 1 = project this row */
+    rad_buf      on = 0;           /* [2, max_tok] int32: pass 1 + optional pass 2 per-row switches */
     rad_buf      h = 0;            /* the model's wide stream */
-    int64_t      n = 0, hc = 0;
+    int64_t      n = 0, hc = 0, max_tok = 0;
 
     bool steered() const { return op != 0; }
 
     /* The per-token switch, declared once per model as a derived buffer. 0 when the deployment has
-     * no vector (or one of another width), which leaves every layer unsteered. */
+     * no vector (or one of another width), which leaves every layer unsteered.
+     * Two rows [2, max_tok] allow stacking a second control-vector slot per request (e.g. project
+     * refusal followed by additive style) without changing kernels or ABI; when no request in the
+     * step stacks a second vector, only row 0 is filled and only pass 1 is issued. */
     static rad_buf declare_mask(RadBuilder* b, const char* name, const Geom& g,
                                 const RadControlVector* cv) {
         if (!b || g.n_embd <= 0 || g.max_tok <= 0) return 0;
@@ -455,8 +458,9 @@ struct HcProject {
         }
         RadBufDecl d{};
         d.dtype    = RAD_I32;
-        d.rank     = 1;
-        d.shape[0] = g.max_tok;
+        d.rank     = 2;
+        d.shape[0] = 2;
+        d.shape[1] = g.max_tok;
         d.kind     = RAD_BUF_DERIVED;
         d.domain   = RAD_DOMAIN_DEVICE;
         d.derive   = "projection_on_rows";
@@ -464,19 +468,22 @@ struct HcProject {
     }
 
     /* `layer`'s projection, when the vector steers it. Called for every layer; the unsteered ones
-     * (outside the file, outside the range, or no vector at all) declare nothing. */
+     * (outside the file, outside the range, or no vector at all) declare nothing. `hc_streams` 1
+     * is legal: the stream may be a plain bf16 residual (inkling2's) rather than a gated one,
+     * and the kernel's per-stream loop is the identity at one stream. */
     int declare(RadBuilder* b, const char* name, const Geom& g, int64_t layer,
                 const RadControlVector* cv, rad_buf mask, rad_buf stream, int64_t hc_streams) {
-        if (!b || !mask || !stream || !cv || !cv->dir || hc_streams <= 1) return RAD_OK;
+        if (!b || !mask || !stream || !cv || !cv->dir || hc_streams < 1) return RAD_OK;
         if (layer <= 0 || layer >= cv->n_layers || layer >= g.n_layer) return RAD_OK;
         const float scale = cv->scales ? cv->scales[(size_t) layer] : 0.0f;
         if (scale == 0.0f) return RAD_OK;
 
-        n   = g.n_embd;
-        hc  = hc_streams;
-        on  = mask;
-        h   = stream;
-        dir = cv->dir + (size_t) layer * (size_t) n;
+        n       = g.n_embd;
+        hc      = hc_streams;
+        max_tok = g.max_tok;
+        on      = mask;
+        h       = stream;
+        dir     = cv->dir + (size_t) layer * (size_t) n;
 
         op = rw(b, RAD_OP(b, "hc_project",
                    RAD_PARAMS(RAD_RANGE("M", 1, g.max_tok), RAD_INT("n", n), RAD_INT("hc", hc),
@@ -493,14 +500,23 @@ struct HcProject {
     }
 
     /* Rows [r0, r0 + rows) of the stream. The whole step is r0 = 0; the pipelined step issues one
-     * call per piece, in the same place in the graph. Nothing is issued on a pass where no row
-     * takes the vector (RadBatch::control_vector): every row would be skipped. */
+     * call per piece, in the same place in the graph. `RadBatch::control_vector` is a 2-bit mask:
+     * bit 0 issues pass 1 (row 0 of `on`), bit 1 issues pass 2 (row 1 of `on`, at `max_tok`). */
     void step(RadCtx* c_, const RadBatch* batch, int64_t r0, int64_t rows) const {
         if (!op || !batch || !batch->control_vector) return;
-        RAD_ISSUE_N(c_, op, rows,
-                    brow_slice(h, r0, rows, hc * n),
-                    praw(dir, RAD_F32, n),
-                    praw((const int32_t*) rad_buf_ptr(c_, on) + r0, RAD_I32, rows));
+        const int32_t* mask = (const int32_t*) rad_buf_ptr(c_, on);
+        if (batch->control_vector & 1) {
+            RAD_ISSUE_N(c_, op, rows,
+                        brow_slice(h, r0, rows, hc * n),
+                        praw(dir, RAD_F32, n),
+                        praw(mask + r0, RAD_I32, rows));
+        }
+        if (batch->control_vector & 2) {
+            RAD_ISSUE_N(c_, op, rows,
+                        brow_slice(h, r0, rows, hc * n),
+                        praw(dir, RAD_F32, n),
+                        praw(mask + max_tok + r0, RAD_I32, rows));
+        }
     }
 };
 

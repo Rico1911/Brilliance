@@ -26,6 +26,7 @@ extern "C" int r4d_shape_stream_gate_add(const RadParam* p, int n_p, int operand
         opd(D, M, n),                      /* v */
         opd((uint32_t)RAD_F32, hc * n),    /* w */
         opd(D, M, hc * n),                 /* out */
+        opd((uint32_t)RAD_I32, M),         /* mask: 1 shuts the gate on that row */
     };
     R4D_PICK(l);
 }
@@ -199,5 +200,67 @@ extern "C" int r4d_shape_mhc_post_collapse_rmsnorm(const RadParam* p, int n_p, i
         opd((uint32_t)RAD_F32, n),         /* w */
         opd(D, M, n),                      /* y */
     };
+    R4D_PICK(l);
+}
+
+extern "C" int r4d_shape_ar_mhc_post_collapse_rmsnorm(const RadParam* p, int n_p, int operand,
+                                                      RadOpdDesc* out) {
+    const int64_t M = pi(p, n_p, "M", 1), n = pi(p, n_p, "n"), ws = pi(p, n_p, "world_size", 4);
+    if (ws != 4 || M <= 0 || M > 32 || n <= 0 || n > 16384 || (n % 16) != 0)
+        return RAD_E_UNSUPPORTED;
+    return r4d_shape_mhc_post_collapse_rmsnorm(p, n_p, operand, out);
+}
+
+/* ---- ds41_vit_rope2d / ds41_pack3x3 / router_scored_topk_vl (the tower's own geometry) ---- */
+
+extern "C" int r4d_shape_ds41_vit_rope2d(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
+    const int64_t M = pi(p, n_p, "M"), hd = pi(p, n_p, "head_dim"), nh = pi(p, n_p, "n_head");
+    if (M <= 0 || hd <= 0 || (hd % 4) || nh < 1) return RAD_E_UNSUPPORTED;
+    const uint32_t D = dt_act(p, n_p, "dtype");
+    const RadOpdDesc l[] = {
+        opd(D, M, 3 * nh * hd),        /* qkv, rotated in place */
+        opd_idx(2, M, 80),             /* coord: row and column of each patch */
+    };
+    R4D_PICK(l);
+}
+
+extern "C" int r4d_shape_ds41_pack3x3(const RadParam* p, int n_p, int operand, RadOpdDesc* out) {
+    const int64_t M = pi(p, n_p, "M"), n = pi(p, n_p, "n"), m = pi(p, n_p, "merge", 3);
+    if (M <= 0 || n <= 0 || m < 2 || m > 8) return RAD_E_UNSUPPORTED;
+    /* No M % merge^2 test. The band is resolved at its upper bound, and issue re-runs this
+     * function at the real M: a grid of h*w patches is not a multiple of merge^2, and the
+     * kernel pads. The output row count comes from the coordinates, which a shape probe does
+     * not have, so the description only has to admit the input. */
+    const uint32_t D = dt_act(p, n_p, "dtype");
+    /* The output row count is the sum of padded grids, not M/merge^2: a grid of h*w patches
+     * pads to ceil(h/merge)*ceil(w/merge) rows, and the coordinates carry h and w. The engine
+     * computes that sum from the segment grids and passes it as the issue's y.shape[0]; a body
+     * must use that view row count, not recompute it from crd (its async upload may not have
+     * landed when the host wrapper runs). A shape probe has no coordinates, so it cannot name
+     * the row count; it only has to admit the input. */
+    const RadOpdDesc l[] = {
+        opd(D, M, n),                    /* h: M patches of n */
+        opd_idx(4, M, 80),               /* coord: origin, grid height, grid width */
+        opd(D, M, m * m * n),            /* packed: at most one row a patch */
+    };
+    R4D_PICK(l);
+}
+
+extern "C" int r4d_shape_ds41_span_rows(const RadParam* p, int n_p, int operand,
+                                        RadOpdDesc* out) {
+    const int64_t n = pi(p, n_p, "n");
+    if (n < 1 || n > 16384) return RAD_E_UNSUPPORTED;
+    const uint32_t D = dt_act(p, n_p, "dtype");
+    const RadOpdDesc l[] = { opd(D, n), opd(D, n), opd(D, n), opd(D, 4, n) };
+    R4D_PICK(l);
+}
+
+extern "C" int r4d_shape_router_scored_topk_vl(const RadParam* p, int n_p, int operand,
+                                               RadOpdDesc* out) {
+    const int64_t M = pi(p, n_p, "M"), ne = pi(p, n_p, "n_expert"), k = pi(p, n_p, "top_k");
+    if (M < 1 || ne < 1 || ne > 512 || k < 1 || k > ne) return RAD_E_UNSUPPORTED;
+    const uint32_t D = dt_act(p, n_p, "dtype");
+    const RadOpdDesc l[] = { opd(D, M, ne), opd((uint32_t)RAD_F32, ne), opd((uint32_t)RAD_F32, ne),
+                             opd((uint32_t)RAD_I32, M), opd_idx(M, k, ne), opd(D, M, k) };
     R4D_PICK(l);
 }

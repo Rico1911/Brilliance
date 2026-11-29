@@ -91,15 +91,16 @@ public:
     Front& operator=(const Front&) = delete;
 
     /* A model the process serves, Cold. A request for it waits at most `wait_ms` for it to open.
-     * `required` models must be open for /health to answer 200 (pinned and preloaded ones). */
+     * `required` models must be open for /health to answer 200 (pinned and preloaded ones).
+     * `cvec_names`: it has control-vector slots, so a request waking it may name one. */
     void add(const std::string& name, const std::vector<std::string>& aliases, int64_t wait_ms,
-             bool required);
+             bool required, bool cvec_names = false);
     /* Forgets a model (hot reload removed it): requests for it are 404 from now on. Waits for its
      * leases like detach(). */
     void remove(const std::string& name);
-    /* The model's aliases, wait and health requirement change (hot reload). */
+    /* The model's aliases, wait, health requirement and slots change (hot reload). */
     void update(const std::string& name, const std::vector<std::string>& aliases, int64_t wait_ms,
-                bool required);
+                bool required, bool cvec_names = false);
     /* Called when a request needs a Cold or Parked model, or a Failed one past its retry time, and
      * again on every wake-up while the request waits for it. It runs under the Front's lock, so it
      * must not block or call back into the Front; the fleet queues a load. */
@@ -118,6 +119,9 @@ public:
     /* A load nobody asked for gave up (the fleet's warm-up): a loading model is cold again, and
      * any request that came meanwhile asks for it anew. */
     void abandon(const std::string& name);
+    /* An operator's load request ends a failed model's retry wait: it is Cold again, so the
+     * request that follows reads the new load's outcome, not the last one's. */
+    void retry(const std::string& name);
     /* A Cold model is parked (its memory waits in host RAM), or no longer is. */
     void set_parked(const std::string& name, bool parked);
     /* The load failed: requests waiting get `why` as a 503, and so do new ones until `retry_ms`
@@ -167,6 +171,9 @@ public:
     void stop();
     bool stopping() const { return stopping_.load(std::memory_order_acquire); }
 
+    /* Forward a per-model HTTP request through the same dispatch path as the listener. */
+    HttpResponse forward(HttpRequest q);
+
     /* The model a request names, as read before any parsing (see the file header), or "". */
     static std::string requested_model(const HttpRequest& q);
     /* A read the dashboard polls. It reports on a model and is no reason to bring one back, so it
@@ -206,6 +213,7 @@ private:
         int64_t                  wait_ms = 0;
         bool                     required = false;
         bool                     removed = false;
+        bool                     cvec_names = false;
         int64_t                  leases = 0;
         int64_t                  waiting = 0;
         /* Leases taken under the name `name:adapter`, keyed by what the request put after the
@@ -244,7 +252,6 @@ private:
      * the model itself: the lease then marks no adapter. */
     std::shared_ptr<void> lease_entry(Entry* e, const std::string& adapter = "");
     std::shared_ptr<void> lease_quiet(Entry* e);
-    HttpResponse forward(HttpRequest q);
     HttpResponse forward_waiting(HttpRequest q, const std::string& model);
     void         forward_socket(const HttpRequest& q, WsConn& c);
     HttpResponse models(const HttpRequest& q);
@@ -253,7 +260,9 @@ private:
     HttpResponse model_health(const HttpRequest& q, const std::string& name);
     HttpResponse metrics(const HttpRequest& q);
     void         install_routes(const Router& model_router);
-    /* Leases on every Open entry, for the fleet-wide routes. */
+    /* Quiet leases (not a use of the model, so a scrape or a probe does not hold off an idle TTL)
+     * on every Open entry, and with `include_draining_jobs` on Closing ones too, for the
+     * fleet-wide routes. */
     std::vector<std::pair<Entry*, std::shared_ptr<void>>> hold_open(bool include_draining_jobs = false);
 
     TransportOptions      topts_;

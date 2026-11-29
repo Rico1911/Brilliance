@@ -1,4 +1,4 @@
-/* r4d_ds41_ggml.h -- launches and shape hooks of DeepSeek-V4.1's ggml ops; included by r4d_plugin.h
+/* r4d_ds41_ggml.h -- launches and shape hooks of the GEMMs over llama.cpp's native blocks (the ggml ops); included by r4d_plugin.h
  * inside its extern "C".
  *
  * gemm_nt_ggml, moe_gemm_ggml, logits_gemm_ggml and embed_lookup_ggml over llama.cpp's own GGUF

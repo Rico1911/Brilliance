@@ -58,7 +58,7 @@ TEST(a_readback_behind_a_gated_stream_in_a_process_of_its_own) {
 #endif
 
 TEST(a_read_error_cannot_hide_an_unproven_readback_fence) {
-    if (!rad::device_is_host()) { radtest::skip("host backend only"); return; }
+    if (!rad::device_is_host()) SKIP("host backend only");
 #if defined(_WIN32)
     /* Brilliance: no fork. This binary again, running only the case above (format_test's pattern);
      * the failed fence's fatal() exits 70. */

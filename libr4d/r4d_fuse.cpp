@@ -19,7 +19,7 @@
  * RAD_FUSE_HAS(). Two alternatives are wrong:
  *
  *   - Deriving it from a parameter: there is none. `wadd` is GemmaRMSNorm's `1 +`, a property of
- *     the gain, and arch/common/rad_fp8.h passes it in both forms.
+ *     the gain, and the architecture blocks pass it in both forms.
  *   - Marking the operands RAD_FUSE_NONE: that marks an optional operand a step does not pass.
  *     Here the operands that vary are required ones (`add`'s `b`, `rmsnorm`'s `x`) and the chain
  *     length itself changes.
@@ -181,9 +181,9 @@ struct Step {
 };
 
 /* Whether a gated fold's `act` (vocabulary spelling) is `want`. `act` is optional and the shims
- * default it differently: r4d_fused_quant_fp8.hip uses `mode` 0 (silu) for `gated_quant_fp8`, which feeds
- * down_proj, and `mode` 1 (sigmoid) for `gate_quant_fp8`, which feeds a gated attention's o_proj.
- * Each hook passes its row's default. */
+ * default it differently: r4d_fused_quant.hip uses `mode` 0 (silu) for `gated_quant_fp8`, which
+ * feeds down_proj, and `mode` 1 (sigmoid) for `gate_quant_fp8`, which feeds a gated attention's
+ * o_proj. Each hook passes its row's default. */
 bool act_is(const RadParam* p, int n_p, const char* dflt, const char* want) {
     const char* a = r4d_pgets(p, n_p, "act");
     return std::strcmp(a ? a : dflt, want) == 0;
@@ -193,14 +193,14 @@ bool act_is(const RadParam* p, int n_p, const char* dflt, const char* want) {
  * descriptions test `group` against r4d_quant_act_fp8_group(). Any other group has no fused kernel
  * and so no chain. */
 bool fp8_geometry_ok(const RadParam* p, int n_p, int64_t M, int64_t n) {
-    return M > 0 && n > 0 && pi(p, n_p, "group", R4D_FP8_BLOCK) == R4D_FP8_BLOCK;
+    return M > 0 && n > 0 && pi(p, n_p, "group", R4D_I8_GROUP) == R4D_I8_GROUP;
 }
 
 }  /* namespace */
 
 /* ==========================================================================================
  * rmsnorm_quant_fp8 -- the RMS norm and the fp8 activation quantiser in one pass.
- * (kernel: libr4d/r4d_fused_quant_fp8.hip, rmsnorm_quant_fp8_kernel and its shim)
+ * (kernel: libr4d/r4d_fused_quant.hip, rmsnorm_quant_fp8_kernel and its shim)
  *
  * Operands: [0] x  [1] residual?  [2] w  [3] q  [4] scale  [5] out_bf16?
  *
@@ -272,7 +272,7 @@ extern "C" int r4d_fuse_rmsnorm_quant_fp8(const RadParam* p, int n_p, uint64_t p
 
 /* ==========================================================================================
  * gated_quant_fp8 -- an elementwise gated product and the fp8 quantiser in one pass.
- * (kernel: libr4d/r4d_fused_quant_fp8.hip, gated_quant_fp8_kernel)
+ * (kernel: libr4d/r4d_fused_quant.hip, gated_quant_fp8_kernel)
  *
  * Operands: [0] gate_up  [1] q  [2] scale  [3] out_bf16?
  *
@@ -296,7 +296,7 @@ extern "C" int r4d_fuse_gated_quant_fp8(const RadParam* p, int n_p, uint64_t pre
     if (!out) return RAD_E_INVAL;
     const int64_t M = pi(p, n_p, "M"), n = pi(p, n_p, "n");
     if (!fp8_geometry_ok(p, n_p, M, n)) return RAD_E_UNSUPPORTED;
-    /* The shim (r4d_fused_quant_fp8.hip) defaults this row's `mode` to 0 (silu). */
+    /* The shim (r4d_fused_quant.hip) defaults this row's `mode` to 0 (silu). */
     if (!act_is(p, n_p, "silu", "silu")) return RAD_E_UNSUPPORTED;
 
     switch (step) {
@@ -392,7 +392,7 @@ extern "C" int r4d_fuse_router_sigmoid_topk_scatter(const RadParam* p, int n_p, 
 
 /* ==========================================================================================
  * gate_quant_fp8 -- the same epilogue with the gate in its own operand.
- * (kernel: libr4d/r4d_fused_quant_fp8.hip, gate_quant_fp8_kernel)
+ * (kernel: libr4d/r4d_fused_quant.hip, gate_quant_fp8_kernel)
  *
  * Operands: [0] gate  [1] x  [2] q  [3] scale  [4] out_bf16?
  *
@@ -423,7 +423,7 @@ extern "C" int r4d_fuse_gate_quant_fp8(const RadParam* p, int n_p, uint64_t pres
     if (!out) return RAD_E_INVAL;
     const int64_t M = pi(p, n_p, "M"), n = pi(p, n_p, "n");
     if (!fp8_geometry_ok(p, n_p, M, n)) return RAD_E_UNSUPPORTED;
-    /* The shim (r4d_fused_quant_fp8.hip) defaults this row's `mode` to 1 (sigmoid). */
+    /* The shim (r4d_fused_quant.hip) defaults this row's `mode` to 1 (sigmoid). */
     const bool none = act_is(p, n_p, "sigmoid", "none");
     if (!none && !act_is(p, n_p, "sigmoid", "sigmoid")) return RAD_E_UNSUPPORTED;
     const int16_t mid = RAD_FUSE_HAS(present, 4) ? (int16_t)4 : RAD_FUSE_TMP(0);
@@ -486,7 +486,7 @@ extern "C" int r4d_fuse_gemm_nt_q_gated_iqr(const RadParam* p, int n_p, uint64_t
     const int64_t M = pi(p, n_p, "M"), N = pi(p, n_p, "N"), K = pi(p, n_p, "K");
     const char* dt = r4d_pgets(p, n_p, "dtype");
     if (M <= 0 || N <= 0 || K <= 0 || N % 2) return RAD_E_UNSUPPORTED;
-    if (pi(p, n_p, "group", R4D_FP8_BLOCK) != R4D_FP8_BLOCK) return RAD_E_UNSUPPORTED;
+    if (pi(p, n_p, "group", R4D_I8_GROUP) != R4D_I8_GROUP) return RAD_E_UNSUPPORTED;
     if (!dt || std::strcmp(dt, "i8a8h")) return RAD_E_UNSUPPORTED;
     if (!act_is(p, n_p, "silu", "silu")) return RAD_E_UNSUPPORTED;
 
@@ -528,7 +528,7 @@ extern "C" int r4d_fuse_gemm_nt_q_dual_iqr(const RadParam* p, int n_p, uint64_t 
                   K = pi(p, n_p, "K");
     const char* dt = r4d_pgets(p, n_p, "dtype");
     if (M <= 0 || N <= 0 || N2 <= 0 || K <= 0) return RAD_E_UNSUPPORTED;
-    if (pi(p, n_p, "group", R4D_FP8_BLOCK) != R4D_FP8_BLOCK) return RAD_E_UNSUPPORTED;
+    if (pi(p, n_p, "group", R4D_I8_GROUP) != R4D_I8_GROUP) return RAD_E_UNSUPPORTED;
     if (!dt || (std::strcmp(dt, "i8a8") && std::strcmp(dt, "i8a8h"))) return RAD_E_UNSUPPORTED;
 
     switch (step) {
@@ -746,7 +746,7 @@ extern "C" int r4d_fuse_mla_expand_gate_had_quant_i8g(const RadParam* p, int n_p
                                                       int step, RadFuseStep* out) {
     if (!out) return RAD_E_INVAL;
     const int64_t heads = pi(p, n_p, "heads"), vd = pi(p, n_p, "v_dim");
-    if (heads <= 0 || vd <= 0 || pi(p, n_p, "group", R4D_FP8_BLOCK) != R4D_FP8_BLOCK)
+    if (heads <= 0 || vd <= 0 || pi(p, n_p, "group", R4D_I8_GROUP) != R4D_I8_GROUP)
         return RAD_E_UNSUPPORTED;
     const int16_t mid = RAD_FUSE_HAS(present, 5) ? (int16_t)5 : RAD_FUSE_TMP(1);
     switch (step) {
@@ -889,7 +889,7 @@ extern "C" int r4d_fuse_ar_gather_hc_write(const RadParam* p, int n_p, uint64_t 
 
 /* ==========================================================================================
  * ar_rmsnorm_quant_fp8 -- the two-rank all-reduce with the norm and the quantiser folded on.
- * (kernel: libr4d/r4d_fused_quant_fp8.hip, ar_rmsnorm_quant_fp8_kernel; shim: r4d_ar_entry.hip)
+ * (kernel: libr4d/r4d_fused_quant.hip, ar_rmsnorm_quant_fp8_kernel; shim: r4d_ar_entry.hip)
  *
  * Operands: [0] x (inout)  [1] residual?  [2] w  [3] q  [4] scale  [5] out_bf16?
  *
@@ -943,6 +943,50 @@ extern "C" int r4d_fuse_ar_rmsnorm_quant_fp8(const RadParam* p, int n_p, uint64_
         s.mirror(p, n_p, "M").mirror(p, n_p, "n").mirror(p, n_p, "eps")
          .mirror(p, n_p, "group").mirror(p, n_p, "dtype").mirror_opt(p, n_p, "wadd");
         return s.wire({ 0, 1, 2, 3, 4, 5 });        /* x, residual, w, q, scale, out_bf16 */
+    }
+    default:
+        return RAD_E_NOTFOUND;
+    }
+}
+
+/* ==========================================================================================
+ * ar_rmsnorm -- ar_rmsnorm_quant_fp8 without the quantiser, for the bf16 blocks.
+ * (kernel: the same, at QZ false; shim: r4d_ar_entry.hip)
+ *
+ * Operands: [0] x (inout)  [1] residual?  [2] w  [3] y
+ *
+ * The exact wire's reduce as above, then rmsnorm_quant_fp8's chain without its last step: `add`
+ * (the sum rounded to bf16 and stored in the residual) and `rmsnorm` of the stored sum, at the
+ * same `r4d_act_threads` width, into `y`. The bf16 blocks issue exactly these three today.
+ */
+extern "C" int r4d_fuse_ar_rmsnorm(const RadParam* p, int n_p, uint64_t present, int step,
+                                   RadFuseStep* out) {
+
+    if (!out) return RAD_E_INVAL;
+    const int64_t M = pi(p, n_p, "M"), n = pi(p, n_p, "n");
+    const int64_t world = pi(p, n_p, "world_size");
+    if (M <= 0 || n <= 0 || world <= 0) return RAD_E_UNSUPPORTED;
+    const bool has_res = RAD_FUSE_HAS(present, 1) != 0;
+    /* Without a residual there is no `add`. */
+    const int s = (step >= 1 && !has_res) ? step + 1 : step;
+
+    switch (s) {
+    case 0: {
+        Step st(out, "all_reduce");
+        st.mirror(p, n_p, "world_size").pint("numel", (long long)(M * n))
+          .mirror(p, n_p, "dtype").pint("exact", 1);
+        return st.wire({ 0, RAD_FUSE_NONE });       /* x (inout), y */
+    }
+    case 1: {
+        Step st(out, "add");
+        st.mirror(p, n_p, "M").mirror(p, n_p, "n").mirror(p, n_p, "dtype");
+        return st.wire({ 0, 1, 1 });                /* a, b, y */
+    }
+    case 2: {
+        Step st(out, "rmsnorm");
+        st.mirror(p, n_p, "M").mirror(p, n_p, "n").mirror(p, n_p, "eps")
+          .mirror(p, n_p, "dtype").mirror_opt(p, n_p, "wadd");
+        return st.wire({ has_res ? (int16_t)1 : (int16_t)0, 2, 3 });   /* x, w, y */
     }
     default:
         return RAD_E_NOTFOUND;
@@ -1042,47 +1086,29 @@ extern "C" int r4d_fuse_mhc_post_collapse_rmsnorm(const RadParam* p, int n_p, ui
     }
 }
 
-/* ==========================================================================================
- * ar_rmsnorm -- ar_rmsnorm_quant_fp8 without the quantiser, for the bf16 blocks.
- * (kernel: the same, at QZ false; shim: r4d_ar_entry.hip)
- *
- * Operands: [0] x (inout)  [1] residual?  [2] w  [3] y
- *
- * The exact wire's reduce as above, then rmsnorm_quant_fp8's chain without its last step: `add`
- * (the sum rounded to bf16 and stored in the residual) and `rmsnorm` of the stored sum, at the
- * same `r4d_act_threads` width, into `y`. The bf16 blocks issue exactly these three today.
- */
-extern "C" int r4d_fuse_ar_rmsnorm(const RadParam* p, int n_p, uint64_t present, int step,
-                                   RadFuseStep* out) {
-
+extern "C" int r4d_fuse_ar_mhc_post_collapse_rmsnorm(const RadParam* p, int n_p, uint64_t present,
+                                                     int step, RadFuseStep* out) {
+    (void)present;
     if (!out) return RAD_E_INVAL;
-    const int64_t M = pi(p, n_p, "M"), n = pi(p, n_p, "n");
+    const int64_t M = pi(p, n_p, "M"), n = pi(p, n_p, "n"), hc = pi(p, n_p, "hc");
     const int64_t world = pi(p, n_p, "world_size");
-    if (M <= 0 || n <= 0 || world <= 0) return RAD_E_UNSUPPORTED;
-    const bool has_res = RAD_FUSE_HAS(present, 1) != 0;
-    /* Without a residual there is no `add`. */
-    const int s = (step >= 1 && !has_res) ? step + 1 : step;
-
-    switch (s) {
+    if (M <= 0 || M > 32 || n <= 0 || n > 16384 || (n % 16) || hc < 2 || hc > 8 || world != 4)
+        return RAD_E_UNSUPPORTED;
+    switch (step) {
     case 0: {
-        Step st(out, "all_reduce");
-        st.mirror(p, n_p, "world_size").pint("numel", (long long)(M * n))
-          .mirror(p, n_p, "dtype").pint("exact", 1);
-        return st.wire({ 0, RAD_FUSE_NONE });       /* x (inout), y */
+        Step s(out, "all_reduce");
+        s.mirror(p, n_p, "world_size").pint("numel", (long long)(M * n))
+         .mirror(p, n_p, "dtype").pint("exact", 1);
+        return s.wire({ 0, RAD_FUSE_NONE });        /* x (inout), y */
     }
     case 1: {
-        Step st(out, "add");
-        st.mirror(p, n_p, "M").mirror(p, n_p, "n").mirror(p, n_p, "dtype");
-        return st.wire({ 0, 1, 1 });                /* a, b, y */
+        Step s(out, "mhc_post_collapse_rmsnorm");
+        s.mirror(p, n_p, "M").mirror(p, n_p, "n").mirror(p, n_p, "hc")
+         .mirror(p, n_p, "eps").mirror(p, n_p, "dtype")
+         .mirror_opt(p, n_p, "wadd").mirror_opt(p, n_p, "mult");
+        return s.wire({ 0, 1, 2, 3, 4, 5, 6, 7, 8 });
     }
-    case 2: {
-        Step st(out, "rmsnorm");
-        st.mirror(p, n_p, "M").mirror(p, n_p, "n").mirror(p, n_p, "eps")
-          .mirror(p, n_p, "dtype").mirror_opt(p, n_p, "wadd");
-        return st.wire({ has_res ? (int16_t)1 : (int16_t)0, 2, 3 });   /* x, w, y */
-    }
-    default:
-        return RAD_E_NOTFOUND;
+    default: return RAD_E_NOTFOUND;
     }
 }
 
@@ -1162,7 +1188,7 @@ int fuse_ihc_junction(const RadParam* p, int n_p, uint64_t present, int step, Ra
         /* G-3b: the codes of the next block's input norm, had_quant_act_i8g over xn */
         if (!tail || !RAD_FUSE_HAS(present, 12) || !RAD_FUSE_HAS(present, 13)) return RAD_E_NOTFOUND;
         Step s(out, "had_quant_act_i8g");
-        s.mirror(p, n_p, "M").mirror(p, n_p, "n").pint("group", R4D_FP8_BLOCK).mirror(p, n_p, "dtype");
+        s.mirror(p, n_p, "M").mirror(p, n_p, "n").pint("group", R4D_I8_GROUP).mirror(p, n_p, "dtype");
         return s.wire({ 9, 12, 13 });                       /* xn, xq, xs */
     }
     default:

@@ -73,7 +73,7 @@ MetaKV mini_meta() {
     return k;
 }
 
-/* A bf16 container: the experts plain (MoeFP8 reads the format off the first expert). */
+/* A bf16 container: the experts plain (MoeQ reads the format off the first expert). */
 void bf16_encs(RadBuilder* b) {
     b->encs.clear();
     b->encs.push_back({ "ffn_gate_up_exps", rad_enc_plain(RAD_BF16) });

@@ -28,7 +28,7 @@
  * Served: one, two or four ranks (PLAN §1.5: whole heads a rank, the dense and shared widths
  * split, whole experts a rank, the lm_head by vocabulary, two exact all-reduces a layer, the rest
  * replicated; split_ranks, Ffn::place), the text trunk, bf16 or quantised (PLAN §4.3): the routed
- * experts as MoeFP8 reads them (the w4nl64 / w5nl64 / w6nl64 codebooks on the rotated E4M3 arm,
+ * experts as MoeQ reads them (the w4nl64 / w5nl64 / w6nl64 codebooks on the rotated E4M3 arm,
  * rotated int8 and the IQR trellis on the rotated int8 arm, clamped in every layer; a slice of every
  * expert a rank at two and four ranks), the trunk linears bf16 or int8 (Lin: rotated or not, IQ8R,
  * the IQR trellis such as u5), the lm_head bf16 or int8, the Engram table bf16 or E4M3 rows. Refused
@@ -441,7 +441,7 @@ struct Decl {
      * scale or two, a codebook, a zero point), and only a kernel's layout can join planes into one
      * operand; with no op to name that kernel, each plane is declared as its own view, at its own
      * dtype and extents, the codes under the weight's name and the others as `<stem>.<role>`
-     * (`blk.3.ffn_down_exps.7.scale` beside `.weight`, the spelling rad_block_moe_fp8.h uses).
+     * (`blk.3.ffn_down_exps.7.scale` beside `.weight`, the spelling rad_block_moe_q.h uses).
      * Every view takes the weight's movement group. The block that will serve the weight declares
      * the views its ops take; these only keep the manifest whole.
      *
@@ -732,7 +732,7 @@ static int buffers(RadBuilder* b, Model& m) {
     return RAD_OK;
 }
 
-static int trunk_layer(RadBuilder* b, Model& m, int l, MoeFP8::Src* msrc) {
+static int trunk_layer(RadBuilder* b, Model& m, int l, MoeQ::Src* msrc) {
     Names& nm = m.nm;
     const Shape& s = m.s;
     const Geom& g = m.g;
@@ -773,7 +773,7 @@ static int trunk_layer(RadBuilder* b, Model& m, int l, MoeFP8::Src* msrc) {
         if (fuse_on("RADIANCE_HY4_FUSE_JUNCTION_Q") && E % 128 == 0) {
             const CodeForm f = lay.attn.premap_in(b, nm, s, l, ap);
             Codes* cs = codes_of(b);
-            if (cs && f.i8 && f.rot && f.g8 == RAD_FP8_BLOCK) jp = cs->get(E, f.g8, "junc_attn_in");
+            if (cs && f.i8 && f.rot && f.g8 == RAD_SCALE_GROUP) jp = cs->get(E, f.g8, "junc_attn_in");
         }
         RAD_ARCH_TRY(pv.j_end.declare(b, s, g, T, m.tr, pv.ffn.junction_a(), pv.ffn.junction_b(),
                                       pv.ffn.post_gain, &lay.hc_attn, lay.attn_gain, m.tr.xn,
@@ -856,7 +856,7 @@ static int trunk_layer(RadBuilder* b, Model& m, int l, MoeFP8::Src* msrc) {
     if (fuse_on("RADIANCE_HY4_FUSE_JUNCTION_Q") && E % 128 == 0) {
         const CodeForm f = lay.ffn.premap_in(b, nm, s, l);
         Codes* cs = codes_of(b);
-        if (cs && f.i8 && f.rot && f.g8 == RAD_FP8_BLOCK) jq = cs->get(E, f.g8, "junc_ffn_in");
+        if (cs && f.i8 && f.rot && f.g8 == RAD_SCALE_GROUP) jq = cs->get(E, f.g8, "junc_ffn_in");
     }
     RAD_ARCH_TRY(lay.j_mid.declare(b, s, g, T, m.tr, lay.attn.w.o, 0, lay.attn.post_gain,
                                    &lay.hc_ffn, lay.ffn_gain, m.tr.xn, 0, lay.attn.op_ar, jq));
@@ -1014,8 +1014,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     if (!m.token || !m.head || !m.final_gain) return RAD_E_INVAL;
     m.n_weights += 3;
 
-    /* The routed arms' format, before any buffer (MoeFP8::probe maps each probed expert). */
-    std::vector<MoeFP8::Src> msrc((size_t)s.n_layer);
+    /* The routed arms' format, before any buffer (MoeQ::probe maps each probed expert). */
+    std::vector<MoeQ::Src> msrc((size_t)s.n_layer);
     bool any_quant = false, calib = false;
     for (int l = 0; l < (int)s.n_layer; ++l)
         if (s.is_moe[(size_t)l]) {

@@ -201,13 +201,12 @@ endforeach()
 
 # The host sources are declaration only: the row table and the operand descriptions. They are pure
 # host C++ that includes neither r3d.h nor hip_runtime.h, so the tables compile and can be inspected
-# without ROCm. libr3d has no layout source: nothing it serves is repacked, because a dot2 GEMM
-# reads a weight in the order it is stored (see r3d_rows.cpp). There is no fusion source because
-# no fused row exists.
+# without ROCm. On gfx1100 the dense and routed IQR rows add their reversible host weight layouts.
 set(R3D_DECLARATION r3d_rows.cpp r3d_shapes.cpp)
 if(R3D_GPU_TARGETS STREQUAL "gfx1100")
   list(APPEND R3D_SRC ${CMAKE_CURRENT_SOURCE_DIR}/r3d_gemm_iqr.hip)
-  list(APPEND R3D_DECLARATION r3d_iqr_layout.cpp)
+  list(APPEND R3D_SRC "${CMAKE_CURRENT_SOURCE_DIR}/r3dh_moe_iqr.hip")
+  list(APPEND R3D_DECLARATION r3d_iqr_layout.cpp r3dh_moe_iqr_layout.cpp)
 endif()
 
 rad_add_plugin(libr3d kernels
@@ -222,7 +221,7 @@ rad_add_plugin(libr3d kernels
 string(REPLACE ";" " " R3D_BUILD_TARGET "${R3D_GPU_TARGETS}")
 target_compile_definitions(libr3d PRIVATE R3D_BUILD_TARGET="${R3D_BUILD_TARGET}")
 if(R3D_GPU_TARGETS STREQUAL "gfx1100")
-  target_compile_definitions(libr3d PRIVATE R3D_DENSE_IQR)
+  target_compile_definitions(libr3d PRIVATE R3D_DENSE_IQR R3D_EXPERT_IQR)
 endif()
 
 # Catalogue dump: prints every row and, on a card, calls each launch with a minimal valid input, to

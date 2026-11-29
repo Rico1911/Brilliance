@@ -1,45 +1,38 @@
 /* rad_expert_split.h -- how many routed experts each rank holds, for a model that gives each rank
- * whole experts (expert parallelism: MoeFP8::Config::n_expert and expert_base).
+ * whole experts (expert parallelism: MoeQ::Config::n_expert and expert_base).
  *
- * By default every rank holds n_expert / world. RADIANCE_EXPERT_SPLIT gives every rank's count
- * instead, comma-separated in rank order ("108,84,108,84"): whole experts, in steps of `step`
- * (2 where the block's quantised GEMM takes two tables by parity, which is what MoeFP8 does),
- * summing to the model's. The router is replicated and each rank sorts only the slots in its own
- * range, so the ranks need not hold equal runs.
+ * By default every rank holds n_expert / world. `list` (RadBuildCtx::expert_split, the
+ * `expert-split` setting) gives every rank's count instead, comma-separated in rank order
+ * ("108,84,108,84"): whole experts, in steps of `step` (2 where the block's quantised GEMM takes two
+ * tables by parity, which is what MoeQ does), summing to the model's. The router is replicated
+ * and each rank sorts only the slots in its own range, so the ranks need not hold equal runs.
  *
  * It is for a machine whose cards are not on equal links: a rank given few enough experts holds
  * all of them in VRAM, so none is streamed to it over its link, and the ranks on the faster links
- * take the rest. What the counts should be is a policy kept outside the engine (link-safety works
- * them out from the links and what a card holds).
+ * take the rest. What the counts should be depends on the links and on what a card holds, so the
+ * deployment states them.
  *
- * `plugin_env` is a plugin's own older name for the same list, still read when the shared one is
- * unset. A list that does not fit the model or the world is refused, not ignored: the function
- * returns false with *given true, and the caller stops the start, naming *which. A rank at or past
+ * A list that does not fit the model or the world is refused, not ignored: the function returns
+ * false with *given true, and the caller stops the start, naming the list. A rank at or past
  * `world` (a shape probe) takes rank 0's run. */
 #pragma once
 #include <cstdint>
 #include <cstdlib>
 #include <vector>
 
-inline bool rad_expert_split(int64_t n_expert, int world, int rank, int step, const char* plugin_env,
-                             int64_t* n, int64_t* base, bool* given, const char** which) {
+inline bool rad_expert_split(int64_t n_expert, int world, int rank, int step, const char* list,
+                             int64_t* n, int64_t* base, bool* given) {
     *given = false;
-    *which = "RADIANCE_EXPERT_SPLIT";
-    const char* env = std::getenv(*which);
-    if ((!env || !*env) && plugin_env) {
-        env = std::getenv(plugin_env);
-        if (env && *env) *which = plugin_env;
-    }
     if (step < 1) step = 1;
     if (rank < 0 || rank >= world) rank = 0;
-    if (!env || !*env || world <= 1) {
+    if (!list || !*list || world <= 1) {
         *n = world > 0 ? n_expert / world : n_expert;
         *base = rank * *n;
         return world <= 1 || (n_expert % world == 0 && *n % step == 0);
     }
     *given = true;
     std::vector<int64_t> v;
-    for (const char* p = env; *p;) {
+    for (const char* p = list; *p;) {
         char* end = nullptr;
         const long long x = std::strtoll(p, &end, 10);
         if (end == p) return false;

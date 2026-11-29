@@ -61,9 +61,8 @@ Err compare(const float* got, const float* ref, int64_t n) {
 }
 
 bool same_values(uint32_t dt, const void* ref, const void* got, int64_t n, double tol,
-                 double* rel, std::string* why, double* max_abs) {
+                 double* rel, std::string* why) {
     char buf[256];
-    if (max_abs) *max_abs = 0;
     if (dt == RAD_I32 || dt == RAD_U32 || dt == RAD_I64) {
         int64_t bad = 0, first = -1;
         for (int64_t i = 0; i < n; ++i)
@@ -85,7 +84,6 @@ bool same_values(uint32_t dt, const void* ref, const void* got, int64_t n, doubl
     h_widen(got, dt, n, fa.data());
     const Err e = compare(fa.data(), fr.data(), n);
     *rel = e.rel_l2;
-    if (max_abs) *max_abs = e.max_abs;
     if (e.nonfinite_gap == 0 && e.rel_l2 <= tol) return true;
     std::snprintf(buf, sizeof buf, "rel_l2=%.3e max_abs=%.3e nonfinite_gap=%lld tol=%.1e",
                   e.rel_l2, e.max_abs, (long long)e.nonfinite_gap, tol);
@@ -187,7 +185,8 @@ static bool intact(const Prepared& pr, bool side_a, const char* who, const Case&
         const GBuf& g = side_a ? o.a : o.b;
         if (const int hit = g.guard_hit()) {
             std::printf("  FAIL %-20s %s\n       %s wrote %s operand %d (%s)\n", c.op,
-                        case_str(c).c_str(), who, hit < 0 ? "before the start of" : "past the end of",
+                        case_str(c).c_str(), who, hit < 0 ? "before the start of"
+                            : "past the end of",
                         (int)i, name(i));
             ok = false;
         }
@@ -263,18 +262,15 @@ static void run_case(const Check& ck, const Case& c, Stats* st) {
 
     bool ok = intact(pr, true, "libref", c);
     ok = intact(pr, false, who, c) && ok;
-    double worst = 0, worst_abs = 0;
+    double worst = 0;
     const double tol = ck.tol_override >= 0 ? ck.tol_override : tolerance_for(c.op, case_dtype(c));
     for (size_t i = 0; i < pr.opd.size(); ++i) {
         const Opd& o = pr.opd[i];
         if (o.absent || o.n <= 0) continue;
         if (o.role != RAD_OPD_OUT && o.role != RAD_OPD_INOUT) continue;
-        double rel = 0, abs_err = 0;
+        double rel = 0;
         std::string why;
-        const bool same = same_values(o.d.dtype, o.a.data(), o.b.data(), o.n, tol, &rel, &why,
-                                      &abs_err);
-        worst_abs = std::max(worst_abs, abs_err);
-        if (!same) {
+        if (!same_values(o.d.dtype, o.a.data(), o.b.data(), o.n, tol, &rel, &why)) {
             ok = false;
             std::printf("  FAIL %-20s %s\n       operand %d (%s): %s\n", c.op, case_str(c).c_str(),
                         (int)i, pr.schema->operands[i].name ? pr.schema->operands[i].name : "?",
@@ -331,8 +327,8 @@ static void run_case(const Check& ck, const Case& c, Stats* st) {
         st->worst_where = std::string(c.op) + " " + case_str(c);
     }
     if (ck.verbose)
-        std::printf("  %-22s %-46s rel_l2=%.3e max_abs=%.3e tol=%.1e %s\n", c.op,
-                    case_str(c).c_str(), worst, worst_abs, tol, ok ? "ok" : "FAIL");
+        std::printf("  %-22s %-46s rel_l2=%.3e tol=%.1e %s\n", c.op, case_str(c).c_str(), worst,
+                    tol, ok ? "ok" : "FAIL");
 }
 
 /* ================================================================== zero rows
@@ -708,41 +704,22 @@ int main(int argc, char** argv) {
 
     /* ---- 2. coverage
      *
-     * Any op libref implements and libavx lacks is a failure, DeepSeek V4.1's text ops included
-     * (they had no CPU row until avx_ds41.cpp / avx_ggml.cpp, and were a listed exception). For
-     * another library every gap is listed. */
-    /* Brilliance (upstream defect): upstream main at 1c104de4 added these to libref with no libavx
-     * row (Wan TI2V-5B 4fc8dda6, its UMT5 encoder and UniPC sampler; Inkling 2's DSpark walk
-     * ff19013a), so its own avx_check fails on them. Listed here, not failed; drop each once
-     * libavx has its row. */
-    static const char* const kUpstreamGaps[] = {
-        "flow_unipc_step", "timestep_embed_f64", "wan_vae_frame_cu", "wan_vae_history",
-        "wan_vae_expand", "wan_unpatch", "wan_mod_norm", "wan_gated_add", "wan_rope_table",
-        "wan_rope", "attn_dense_ref", "dspark_rnn_markov_greedy", "attn_umt5", "gelu_umt5" };
-    auto upstream_gap = [](const char* op) {
-        for (const char* g : kUpstreamGaps) if (std::strcmp(g, op) == 0) return true;
-        return false;
-    };
-    int missing = 0, device_only = 0, listed = 0;
+     * Any op libref implements and libavx lacks is a failure. For another library every gap is
+     * listed. */
+    int missing = 0, device_only = 0;
     std::vector<std::string> gaps;
     for (int i = 0, n = ref.kernel_count(); i < n; ++i) {
         const RadKernelInfo* kr = ref.kernel_at(i);
         if (!kr || !kr->op) continue;
         if (lib.host_row(kr->op)) continue;
         if (lib.row(kr->op)) ++device_only;
-        if (ck.own && upstream_gap(kr->op)) {
-            std::printf("COVER   %-24s libref implements it, %s does not (upstream's gap; listed, "
-                        "not failed)\n", kr->op, who);
-            ++listed;
-            continue;
-        }
         if (ck.own) std::printf("COVER   %-24s libref implements it, %s does not\n", kr->op, who);
         ++missing;
         gaps.push_back(kr->op);
     }
     if (ck.own) {
-        std::printf("coverage: libref %d rows, %s %d rows, %d op(s) missing, %d upstream gap(s) "
-                    "listed\n", ref.kernel_count(), who, lib.kernel_count(), missing, listed);
+        std::printf("coverage: libref %d rows, %s %d rows, %d op(s) missing\n",
+                    ref.kernel_count(), who, lib.kernel_count(), missing);
     } else {
         std::printf("coverage: libref %d rows, %s %d rows; %d of libref's ops have no host row "
                     "here (%d a device row only)", ref.kernel_count(), who, lib.kernel_count(),
@@ -820,7 +797,8 @@ int main(int argc, char** argv) {
         if (st.unselected) std::printf("  %d admitted by no row's constraints.", st.unselected);
         std::printf("  worst rel_l2 = %.3e", st.worst);
         if (!st.worst_where.empty()) std::printf("\n  worst case: %s", st.worst_where.c_str());
-        if (st.rerun) std::printf("\n  %d rerun on %d threads, byte for byte", st.rerun, ck.threads);
+        if (st.rerun)
+            std::printf("\n  %d rerun on %d threads, byte for byte", st.rerun, ck.threads);
         std::printf("\n");
         if (st.failed || st.declined || st.skipped || (ck.own && st.missing)) rc = 1;
         if (!hand_cases(ck)) rc = 1;

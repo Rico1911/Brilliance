@@ -1395,7 +1395,7 @@ __global__ __launch_bounds__(NT) void ds41_attn_dec_kernel(DsAttnArgs a) {
  *                   straight from the score layout, P = hi + lo in bf16 (two WMMAs; hi truncated,
  *                   lo = p - hi rounded, so |p - hi - lo| <= 2^-17 p).
  * Not libref's bits: q.k products are exact but sum in WMMA order, the exponential is v_exp_f32
- * and the softmax online; the old kernel stays for the decode band. A key
+ * and the softmax online; the decode band keeps the exact kernels above. A key
  * with no entry reads a zero row and scores -inf (0 * NaN from a recycled slot would be NaN). */
 typedef __bf16 ds_v8bf __attribute__((ext_vector_type(8)));
 typedef float ds_v8f __attribute__((ext_vector_type(8)));
@@ -1980,12 +1980,12 @@ int attn_dec_go(RadStream stream, const DsAttnArgs& s) {
 }
 
 /* The decode band's kernel. The form by how many (row, head) pairs the pass has, any choice giving
- * the same bits (measured on R9700, 32 heads x 640 keys: one row 17 us, 2 rows 27, 3-4 rows 44,
- * 5-8 rows 73, 48 rows 367; the scalar kernel 129-582). On an LDS refusal (long rows), the next
- * smaller form; the one-head form takes every row this op accepts. */
+ * the same bits: a smaller head group for fewer pairs, a larger one as the pairs grow, each faster
+ * at its band than the scalar kernel (by several times at one row). On an LDS refusal (long rows),
+ * the next smaller form; the one-head form takes every row this op accepts. */
 template <bool LF8>
 int attn_dec_emit(RadStream stream, const DsAttnArgs& s) {
-    if (s.M > 65535 || (long long)s.H > 65535LL * 8) return RAD_E_UNSUPPORTED;
+    if (s.M > 65535 || (s.H + 0LL) > 65535LL * 8) return RAD_E_UNSUPPORTED;
     const long long hr = (long long)s.M * s.H;
     int c = hr <= 32 ? 0 : (hr <= 64 ? 1 : (hr <= 128 ? 2 : (hr <= 256 ? 3 : 4)));
     static const int next[8] = { -1, 0, 1, 2, 5, 6, 1, -1 };

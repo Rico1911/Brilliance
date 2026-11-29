@@ -561,11 +561,24 @@ void r4d_ar_twoshot_4rank_exact(long long peer_scratch0, long long peer_scratch1
                                 long long slot_stride16, long long inp, long long out, long long n_elem, long long dtype,
                                 long long rank, long long stream, long long nblocks, long long nthreads, long long drain,
                                 long long acq, long long pub, long long gate, long long gate_ctr, long long chain) {
+  r4d_ar_twoshot_4rank_exact_w(peer_scratch0, peer_scratch1, peer_scratch2, peer_flags0,
+                               peer_flags1, peer_flags2, my_scratch, my_flags, seq_ctrs,
+                               slot_stride16, inp, out, n_elem, dtype, rank, stream, nblocks,
+                               nthreads, drain, acq, pub, gate, gate_ctr, chain, nullptr);
+}
+
+void r4d_ar_twoshot_4rank_exact_w(long long peer_scratch0, long long peer_scratch1, long long peer_scratch2,
+                                  long long peer_flags0, long long peer_flags1, long long peer_flags2,
+                                  long long my_scratch, long long my_flags, long long seq_ctrs,
+                                  long long slot_stride16, long long inp, long long out, long long n_elem, long long dtype,
+                                  long long rank, long long stream, long long nblocks, long long nthreads, long long drain,
+                                  long long acq, long long pub, long long gate, long long gate_ctr, long long chain,
+                                  const int* shard_weights) {
   const long long ps[3] = {peer_scratch0, peer_scratch1, peer_scratch2};
   const long long pf[3] = {peer_flags0, peer_flags1, peer_flags2};
   ar_twoshot_launch<4>(ps, pf, my_scratch, my_flags, seq_ctrs, slot_stride16, inp, out, n_elem,
                        dtype, rank, stream, nblocks, nthreads, drain, acq, pub, gate, gate_ctr,
-                       nullptr, 1LL, 0LL, 0LL, chain != 0);
+                       shard_weights, 1LL, 0LL, 0LL, chain != 0);
 }
 
 /* The coded form's conditions: bf16, a message that shards evenly into whole waves' 32 chunks

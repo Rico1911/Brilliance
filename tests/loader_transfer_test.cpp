@@ -48,7 +48,7 @@ int copy_async(void* dst, const void* src, int64_t bytes, RadStream stream) {
 #undef rad_memcpy_async
 
 TEST(failed_completion_events_drain_before_resolving_ring_ownership) {
-    if (!rad::device_is_host()) { radtest::skip("host backend only"); return; }
+    if (!rad::device_is_host()) SKIP("host backend only");
     for (Fault mode : { Create, Record, Wait, Copy }) {
         fault = None;
         fences = 0;
@@ -113,7 +113,7 @@ TEST(a_ring_whose_upload_cannot_be_proven_complete_in_a_process_of_its_own) {
 #endif
 
 TEST(ambiguous_upload_or_failed_fallback_fence_cannot_recycle_the_ring) {
-    if (!rad::device_is_host()) { radtest::skip("host backend only"); return; }
+    if (!rad::device_is_host()) SKIP("host backend only");
     for (Fault mode : { CopyFence, Fence }) {
 #if defined(_WIN32)
         /* Brilliance: no fork. The case above, alone in a child; the fence's fatal() exits 70. */

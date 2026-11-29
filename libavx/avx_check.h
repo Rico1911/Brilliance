@@ -16,8 +16,8 @@ struct Check {
     const Lib* lib = nullptr;
     /* The library under test is libavx and is held to libavx's contract: every op libref
      * implements (avx_check.cpp lists those not yet implemented), and the file-backed gather of
-     * embed_lookup_q with its init. Any other host library is checked op for op against libref, and what it does not
-     * implement is reported rather than failed. */
+     * embed_lookup_q with its init. Any other host library is checked op for op against libref,
+     * and what it does not implement is reported rather than failed. */
     bool own = false;
     /* Team size of the parallel rerun (avx_par_force), or 0 for none. */
     int threads = 0;
@@ -37,11 +37,9 @@ Err compare(const float* got, const float* ref, int64_t n);
 /* One output buffer of `n` elements of `dt`, the library's against the oracle's. Token and row ids
  * (i32, u32, i64) must match exactly: widened to f32, two ids above 2^24 can compare equal and an
  * off-by-one under the relative tolerance passes. Everything else is held to `tol` in rel_l2 with
- * the finiteness pattern first. Returns false with the reason in `why`; `rel` gets the error and
- * `max_abs`, when given, the largest absolute difference over the finite elements (0 for ids that
- * match). */
+ * the finiteness pattern first. Returns false with the reason in `why`; `rel` gets the error. */
 bool same_values(uint32_t dt, const void* ref, const void* got, int64_t n, double tol,
-                 double* rel, std::string* why, double* max_abs = nullptr);
+                 double* rel, std::string* why);
 
 /* The serial run's outputs against a rerun with every parallel region forced to `threads` team
  * threads (avx_par_force). libavx partitions only outer loops and never reduces across threads

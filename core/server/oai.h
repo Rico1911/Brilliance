@@ -48,6 +48,9 @@ ApiError err_forbidden(const std::string& why);
 ApiError err_not_implemented(const std::string& what);
 ApiError err_overloaded(const std::string& why);
 ApiError err_internal(const std::string& why);
+/* The refusal for a failed gen_lora_acquire: a bad request, 404 for an unknown adapter, 503 for
+ * any other failure. */
+ApiError err_lora_acquire(int status, const std::string& why);
 
 /* DRY's sequence breakers when a request names none: the deployment's when it set any (`set`, even
  * to an empty list), otherwise llama.cpp's four (newline, colon, quote, asterisk). */
@@ -70,6 +73,9 @@ struct PromptInput {
     std::string          text;    /* the rendered prompt; needed for `echo` and for the logs */
     /* The media parts, processed and placed; null for a text prompt (Request::media). */
     std::shared_ptr<mm::PromptMedia> media;
+    /* Where the rendered chat history ends in `tokens`, before the template's generation prompt
+     * (Request::history_end); 0 when unknown or not a chat prompt. */
+    int64_t              history_end = 0;
 };
 
 struct OaiRequest {
@@ -96,6 +102,10 @@ struct OaiRequest {
     /* `control_vector`, tri-state: -1 not sent (the deployment's runtime default applies), 0 the
      * stock model, 1 the loaded control vector. A deployment with no vector refuses 1. */
     int             control_vector = -1;
+    /* With control-vector slots, the slot(s) a string or 1..2-element array `control_vector`
+     * named (then the field above is 1); "" for the booleans. */
+    std::string     control_vector_name;
+    std::string     control_vector_name2;
     int32_t         max_tokens = 0;
     std::vector<std::string> stop;
     /* How many of `stop` the client sent; the rest are the chat format's end-of-turn markers.
@@ -115,7 +125,10 @@ struct OaiRequest {
      * name ("<namespace>__<name>") to its namespace and name, which a function_call item reports
      * apart. Empty for the other shapes. */
     std::map<std::string, std::pair<std::string, std::string>> tool_namespace;
-    /* llama-server's native /completion: the generated token ids beside the text. */
+    /* The generated token ids beside the text: llama-server's `return_tokens` on its native
+     * /completion, and `return_tokens` or vLLM's `return_token_ids` on the OpenAI endpoints,
+     * where each choice carries them as `token_ids` (a stream chunk, the ids since the last
+     * chunk). */
     bool            return_tokens = false;
     /* The reasoning block's closer when the reply starts inside the block, else "": the stop
      * strings then apply only after it (IDetokenizer::defer_stops_until). */
@@ -172,6 +185,11 @@ struct OaiRequest {
     int  n_choices() const { return (int)prompts.size() * n; }
 };
 
+/* The most questions one System One or Mica request may carry. Each question is a prompt of its
+ * own (the whole shared state again), so the count bounds what one request can allocate before
+ * it is admitted. Clef's own limit is the same number (RAD_CLEF_MAX_QUESTIONS). */
+constexpr size_t kMaxDecisionQuestions = 64;
+
 /* What the server needs to know about itself to validate a request. */
 struct OaiLimits {
     std::string model_id = "radiance";
@@ -192,6 +210,8 @@ struct OaiLimits {
     bool        allow_video = false;
     bool        allow_audio = false;
     bool        supports_logprobs = false;
+    /* --control-vector-slots: `control_vector` may also be a slot's name. */
+    bool        control_vector_names = false;
 
     /* The deployment's default reasoning effort; empty uses the template's own default. Needed
      * because a template's default is not always servable: Qwen3.8's is `xhigh`, which on a
@@ -205,6 +225,15 @@ struct OaiLimits {
      * or nothing was probed. A refused effort is answered with this set instead of the
      * template's traceback (template_refusal). */
     std::vector<std::string> reasoning_efforts;
+
+    /* Which of "none" and "minimal" the template takes as `reasoning_effort` levels of its own
+     * (probe_off_efforts). The server reads the two words as enable_thinking = false, which is how
+     * most templates turn thinking off; a template that never reads enable_thinking and has the
+     * words on its own ladder (Inkling 2's maps none to 0 and minimal to 0.1) would otherwise
+     * render its default level for a caller who asked for none. A word listed here goes to the
+     * template as the effort and leaves enable_thinking alone. Empty for every template that
+     * reads enable_thinking, which renders as it always has. */
+    std::vector<std::string> template_off_efforts;
 
     /* --reasoning-effort-map: a request's effort word replaced by the deployment's before the
      * template sees it, e.g. OpenAI's "high" to a template's "xhigh". */
@@ -258,10 +287,31 @@ RequestThinking request_thinking(const json& b);
 void apply_template_defaults(const json& b, const OaiLimits& lim, ChatRenderOptions* opt);
 
 /* --reasoning-effort-map, applied to the effort chat_template_kwargs put in `opt`: a mapped word
- * replaces it, and one mapped to "none" or "minimal" turns thinking off instead. The chat endpoint
- * maps the top-level `reasoning_effort` itself; this handles the kwargs spelling for it and for
+ * replaces it, and one mapped to "none" or "minimal" turns thinking off instead, unless the
+ * template takes that word itself (OaiLimits::template_off_efforts). The chat endpoint maps the
+ * top-level `reasoning_effort` itself; this handles the kwargs spelling for it and for
  * /tokenize. */
 void map_reasoning_effort(const OaiLimits& lim, ChatRenderOptions* opt);
+
+/* Which of "none" and "minimal" this template wants as `reasoning_effort` rather than as
+ * enable_thinking = false, found by rendering a one-message chat: a template whose render
+ * enable_thinking = false leaves untouched does not read it, and a word it then accepts with a
+ * different render is a level on its own ladder. Anything else (the switch changes the render,
+ * the word is refused, or it changes nothing) leaves the word to enable_thinking, so a template
+ * that reads the switch is never probed into another behaviour. No model is named: the template
+ * answers. */
+std::vector<std::string> probe_off_efforts(const IChatTemplate& chat);
+
+/* An off word ("none" or "minimal") onto a render: the template's own level when it takes the
+ * word, enable_thinking = false otherwise. A `reasoning_effort` already in the kwargs is kept
+ * unless `replace`. Shared with `radiance diagnose`, which renders the deployment's default
+ * without a server. */
+void apply_off_effort(const std::vector<std::string>& template_off, const std::string& word,
+                      bool replace, ChatRenderOptions* opt);
+
+/* What "none" and "minimal" do on this deployment, as a clause for the startup log and for the
+ * 400 that lists the levels: they turn thinking off, or are the template's own levels. */
+std::string off_efforts_note(const std::vector<std::string>& template_off);
 
 /* The 400 for a template that refused a render. An effort outside OaiLimits::reasoning_efforts is
  * reported against `reasoning_effort` with the set in `supported`, as OpenAI reports an
@@ -294,10 +344,28 @@ KeyPolicy request_key_policy();
 /* Parse. `body` is the raw request body; a malformed body is a 400 that says where. */
 int parse_chat_request(const std::string& body, const OaiDeps& d, const OaiLimits& lim,
                        OaiRequest* out, ApiError* err);
+/* Where a chat prompt's history ends in its tokens: the length of the rendered prompt less its
+ * generation prompt (ChatRender::generation_prompt), tokenised alone, when those tokens are exactly
+ * the prompt's first ones. `tokens` is `rendered` tokenised as the server sends it; `lead` the
+ * tokens put in front of that (a BOS). 0 when the generation prompt is empty or not the prompt's
+ * suffix, when the history tokenises differently alone (a merge across the boundary), or when
+ * nothing would be left on either side. */
+int64_t chat_history_end(const ITokenizer& tok, const std::string& rendered,
+                         const std::string& generation_prompt, const std::vector<int32_t>& tokens,
+                         int64_t lead);
 /* `native` is llama-server's /completion: `return_tokens`, and a prompt array of strings and
  * token ids mixed as one prompt, as llama-server reads it. */
 int parse_completion_request(const std::string& body, const OaiDeps& d, const OaiLimits& lim,
                              OaiRequest* out, ApiError* err, bool native = false);
+/* The checks of a chat or completion request that need no model: the body is a JSON object, its
+ * fields are served (vet_keys), and the sampling and stream fields parse. A fleet runs it before it
+ * waits for a parked or cold model to load, so a request the model would refuse is answered with
+ * the same 4xx whether or not the model is resident, and does not wake it. The model's own limits
+ * (n, stops, the context) are not applied here; its server applies them when it parses.
+ * `control_vector_names`: the model is configured with control-vector slots, so a string
+ * `control_vector` is for its server to judge. */
+int precheck_request(const std::string& body, Endpoint ep, bool native, ApiError* err,
+                     bool control_vector_names = false);
 /* A media part's bytes out of a data: URL; any other URL is refused, never fetched. */
 int decode_media_url(const std::string& url, const std::string& field,
                      std::vector<uint8_t>* out, ApiError* err);
@@ -348,6 +416,7 @@ struct ChoiceOut {
     ParsedMessage msg;           /* chat: content / reasoning / tool_calls after parsing */
     Finish        finish = Finish::None;
     std::vector<LogprobEntry> logprobs;
+    std::vector<int32_t> tokens; /* the generated ids, with OaiRequest::return_tokens */
 };
 
 struct UsageOut {
@@ -368,6 +437,9 @@ struct UsageOut {
  *                 without the admission wait
  *   predicted_n   tokens generated: usage.completion_tokens
  *   predicted_ms  from the first token to the last
+ *   preempted_ms  of predicted_ms, the time the request spent preempted, out of the batch
+ *                 until re-admitted; 0 if it never was. predicted_ms - preempted_ms is the
+ *                 time it was in the running batch (a radiance field, not llama.cpp's)
  *   draft_n, draft_n_accepted
  *                 speculative tokens proposed for this request and accepted; present when any
  *                 were proposed, as in llama.cpp
@@ -381,7 +453,8 @@ struct UsageOut {
  * Rates are prompt_n / prompt_ms and (predicted_n - 1) / predicted_ms, since the first token
  * belongs to the prompt phase; the latter matches /metrics' time per output token. A rate with a
  * zero count or time is null. Over several choices the counts are summed and each time spans the
- * earliest choice's start to the latest choice's end. */
+ * earliest choice's start to the latest choice's end; preempted_ms is the longest any choice was
+ * preempted. */
 struct TimingsOut {
     bool    valid = false;       /* some choice produced a token; nothing is reported otherwise */
     int64_t prompt_n = 0, cache_n = 0;
@@ -389,6 +462,7 @@ struct TimingsOut {
     int64_t predicted_n = 0;
     int64_t decode_n = 0;        /* of predicted_n, the tokens after each choice's first */
     double  predicted_ms = 0.0;
+    double  preempted_ms = 0.0;
     int64_t draft_n = 0, draft_n_accepted = 0, draft_steps = 0;
     double  ttft_ms = -1.0, total_ms = -1.0;   /* < 0: the body's arrival is not known */
 };
@@ -491,6 +565,9 @@ public:
     /* Logprobs entries (logprobs_content's elements) for the next chunk written, for the shapes
      * that carry them; the others drop them. */
     virtual void add_logprobs(const std::string&) {}
+    /* Generated token ids for the next chunk written (`token_ids`, OaiRequest::return_tokens),
+     * for the shapes that carry them; the others drop them. */
+    virtual void add_token_ids(const int32_t*, size_t) {}
 
 protected:
     /* The bytes for the increments one push completed. Each emitter folds every increment into
@@ -552,11 +629,14 @@ public:
     /* OpenAI's `logprobs.content` on the next chunk out. Entries wait for a chunk because a
      * push may complete no delta (a tool call's opening, a held-back byte). */
     void add_logprobs(const std::string& elems) override;
+    /* `token_ids` on the next chunk out; they wait for a chunk as the logprobs do. */
+    void add_token_ids(const int32_t* ids, size_t n) override;
 
 private:
     std::string emit(const std::vector<ReplyDelta>& ev) override;
     std::string chunk(json delta, const char* finish_reason, const TimingsOut* t = nullptr);
     std::string lp_;       /* pending logprobs entries, comma-joined */
+    std::string ids_;      /* pending token ids, comma-joined */
 
     /* Delta chunks are written, not built: the frame around the delta object is serialised once
      * and the delta written with json_quote_append. The bytes match what chunk() writes. */
@@ -668,8 +748,19 @@ int         parse_request_object(const std::string& body, const OaiLimits& lim, 
 int64_t     json_value_budget(int64_t max_ctx);
 constexpr int kJsonMaxDepth = 1024;
 
+/* A string member of `o`, or `def` when it is absent, null or of another type (where later
+ * validation checks the type; json::value() would throw). */
+std::string str_or(const json& o, const char* k, const std::string& def = std::string());
+
+/* Whether a body's `model`, when it has one, is the one model this endpoint serves; a 400 naming
+ * `model_id` otherwise. */
+bool names_loaded_model(const json& b, const std::string& model_id, ApiError* err);
+
 std::string random_id(const char* prefix);
 int64_t     unix_now();
+/* `s` with every occurrence of `from` replaced by `to`; text a replacement brings in is not
+ * scanned again. */
+std::string replace_all(std::string s, const std::string& from, const std::string& to);
 
 }  /* namespace server */
 }  /* namespace rad */

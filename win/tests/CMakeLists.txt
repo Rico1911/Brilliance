@@ -43,6 +43,15 @@ add_test(NAME serve_launcher_test
 set_tests_properties(serve_launcher_test PROPERTIES LABELS unit TIMEOUT 300
   ENVIRONMENT "BRILLIANCE_SERVE_TEST_DEVICES=0:33:1,1:6:0,2:3:0,3:9:0,4:32:0;HIP_VISIBLE_DEVICES=-1")
 
+# serve.ps1's answers for removed profiles and deprecated containers (by file name, repository, a
+# synthetic .rad header, a block-FP8 config.json, a -Fetch line), and every shipped profile left
+# alone. -WhatIf -Cpu throughout: radiance runs only as --check, no card is asked.
+add_test(NAME deprecated_models_test
+         COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
+                 -File "${CMAKE_CURRENT_SOURCE_DIR}/deprecated_models_test.ps1" -Exe "$<TARGET_FILE:radiance>")
+set_tests_properties(deprecated_models_test PROPERTIES LABELS unit TIMEOUT 300
+  ENVIRONMENT "HIP_VISIBLE_DEVICES=-1")
+
 # Replay recorded engine rank rows without running radiance or the HIP runtime.
 add_test(NAME rank_report_test
          COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
@@ -136,6 +145,14 @@ if(RAD_PYTHON3)
            COMMAND ${RAD_PYTHON3} -I ${CMAKE_SOURCE_DIR}/win/tests/gate_runner_test.py
                    --tmp ${CMAKE_BINARY_DIR}/tmp)
   set_tests_properties(gate_runner_test PROPERTIES LABELS unit TIMEOUT 120
+    ENVIRONMENT "RAD_TEST_TMPDIR=${CMAKE_BINARY_DIR}/tmp")
+  # win\tools\api_check.py's embeddings_compare against a fake embeddings server whose vectors move
+  # with the prompt name: each --dump records --query-prompt and --doc-prompt, a --compare with the
+  # same names passes, one with other names is refused before any request, an older dump without
+  # them warns. Loopback only, no radiance.
+  add_test(NAME api_check_test
+           COMMAND ${RAD_PYTHON3} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/api_check_test.py)
+  set_tests_properties(api_check_test PROPERTIES LABELS unit TIMEOUT 120
     ENVIRONMENT "RAD_TEST_TMPDIR=${CMAKE_BINARY_DIR}/tmp")
   add_test(NAME licence_checks_test
            COMMAND ${RAD_PYTHON3} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/licence_checks_test.py)

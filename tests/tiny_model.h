@@ -80,16 +80,7 @@ inline bool write_text(const std::string& path, const std::string& body) {
     return std::fclose(f) == 0 && ok;
 }
 
-inline std::string read_text(const std::string& path) {
-    std::string out;
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return out;
-    char buf[65536];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
-    std::fclose(f);
-    return out;
-}
+inline std::string read_text(const std::string& path) { return read_file(path); }
 
 /* ------------------------------------------------------------------ tensors */
 

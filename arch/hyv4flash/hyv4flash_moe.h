@@ -7,14 +7,14 @@
  *           SwiGLU (gate <= limit, |up| <= limit); the shared expert reads x and is unclamped;
  *           y = rmsnorm(routed + shared)                                    (combine_output_norm)
  *
- * The routed arm is MoeFP8 at the latent's width (nemotronh's LatentMoe arrangement): its input is
+ * The routed arm is MoeQ at the latent's width (nemotronh's LatentMoe arrangement): its input is
  * latent_in's output, its router reads x over Config::router_k, and its gather writes the routed
  * sum back into the latent plane, which latent_out widens. Its router is GlmRouter's, so it
  * declares the router as `blk.<l>.glm_router.weight` / `.correction` (PLAN D10). */
 #ifndef HYV4FLASH_MOE_H
 #define HYV4FLASH_MOE_H
 
-#include <arch/rad_block_moe_fp8.h>
+#include <arch/rad_block_moe_q.h>
 
 #include "hyv4flash_common.h"
 
@@ -25,9 +25,9 @@ namespace hyv4flash {
  * columns (RAD_SHARD_COL); its output is the rank's partial sum. */
 struct GatedMlp {
     Lin gate_up{}, down{};
-    GateQuantFP8 act{};
+    GateQuant act{};
     rad_buf gu = 0;
-    ActFP8 ff{};
+    ActQ ff{};
     /* The product's rotated int8 codes written by the gate itself (gated_had_quant_i8g,
      * fused_quant_on), where down is rotated int8 and libr4d serves it: `ff` carries the codes and
      * down declares no quantiser. Byte-identical to silu_mul followed by had_quant_act_i8g. */
@@ -36,11 +36,11 @@ struct GatedMlp {
     int declare(RadBuilder* b, Names& nm, const Geom& g, const Shape& s, int l, const char* gu_name,
                 const char* dn_name, const char* mp, int64_t ff_w, rad_buf x, rad_buf y,
                 rad_buf gu_buf, rad_buf ff_buf, const Lin* feed = nullptr,
-                const ActFP8* in_codes = nullptr) {
+                const ActQ* in_codes = nullptr) {
         gu = gu_buf;
-        ff = ActFP8{};
+        ff = ActQ{};
         ff.x = ff_buf;
-        ActFP8 in{};
+        ActQ in{};
         in.x = x;
         const auto grp = grp_layer(l);
         gate_up.feed = feed;
@@ -66,13 +66,13 @@ struct GatedMlp {
             ff.q8_fed = ff.q8_rot = true;
             Geom gq = g;
             gq.w_bf16 = false;
-            act = GateQuantFP8{};
+            act = GateQuant{};
             /* Only the codes: nothing reads the bf16 product. */
             if (act.declare(b, gq, gu, ff, ff_w, "silu", 0, false) != RAD_OK || !act.op) {
                 gfuse = false;
-                ff = ActFP8{};
+                ff = ActQ{};
                 ff.x = ff_buf;
-                act = GateQuantFP8{};
+                act = GateQuant{};
             }
         }
         if (!gfuse) RAD_ARCH_TRY(act.declare(b, g, gu, ff, ff_w, "silu"));
@@ -83,7 +83,7 @@ struct GatedMlp {
         return RAD_OK;
     }
     void step(RadCtx* c, rad_buf x, rad_buf y, int64_t T) const {
-        ActFP8 in{};
+        ActQ in{};
         in.x = x;
         gate_up.step(c, in, gu, T);
         act.step(c, gu, T);
@@ -91,7 +91,7 @@ struct GatedMlp {
     }
     /* Rows [r0, r0 + n): the pipelined prefill runs the arm a piece at a time. */
     void step(RadCtx* c, rad_buf x, rad_buf y, int64_t T, int64_t r0, int64_t n) const {
-        ActFP8 in{};
+        ActQ in{};
         in.x = x;
         gate_up.step(c, in, gu, T, r0, n);
         act.step(c, gu, T, r0, n);
@@ -104,21 +104,21 @@ enum { kArmBf16 = 0, kArmE4M3 = 1, kArmI8 = 2 };
 
 /* The routed arm's planes and the shared arm's, shared by every MoE layer. */
 struct MoeWire {
-    ActFP8 lat{};          /* [T, latent] latent_in's output, then the routed sum */
+    ActQ lat{};          /* [T, latent] latent_in's output, then the routed sum */
     /* The routed sum's rotated int8 codes and scales, where ffn_latent_out takes them and the
      * gather writes them (K-19): see Ffn::declare. Empty (g8 0) otherwise. */
-    ActFP8 sum{};
+    ActQ sum{};
     rad_buf routed = 0;    /* [T, n] latent_out's output, then routed + shared */
     rad_buf sgu = 0;       /* [T, 2 * ff_shared] */
     rad_buf sff = 0;       /* [T, ff_shared] */
     rad_buf sout = 0;      /* [T, n] */
-    MoeFP8::Wire moe{};
+    MoeQ::Wire moe{};
     /* The routed arm's activation codes, by the experts' format (Ffn::arm): none for bf16
      * experts; for the codebook forms (w4nl64a8h, w5nl64a8h, w6nl64a8h) the rotated E4M3 pairs of
      * the latent (`hr`, had_quant_act_fp8) and of the clamped product (`eff`); for int8 and IQR
      * experts their rotated int8 pairs (had_quant_act_i8g), with the product's E4M3 pair beside
      * it for a codebook down projection behind a trellis gate_up. The latent's own E4M3 pair is
-     * declared for MoeFP8's prepared-input check and read by nothing: the routed GEMMs read `hr`. */
+     * declared for MoeQ's prepared-input check and read by nothing: the routed GEMMs read `hr`. */
     int declare(RadBuilder* b, Names& nm, const Shape& s, const Geom& g, int arm) {
         /* The rank's experts and width (whole experts: n_expert_r of the full width; sliced: all
          * of them, n_ff_exp_r wide); the router scores all of them. */
@@ -174,7 +174,7 @@ struct Ffn {
     /* MoE */
     MoeWire w{};
     Lin lat_in{}, lat_out{};
-    MoeFP8 moe{};
+    MoeQ moe{};
     GatedMlp shared{};
     rad_op op_join = 0, op_ar = 0;
     rad_weight post_gain = 0;
@@ -184,9 +184,9 @@ struct Ffn {
 
     /* The routed arm's format, read from layer l's first expert this rank maps before any buffer
      * is declared (Ffn::arm then picks the codes the arm reads). */
-    static int probe(RadBuilder* b, Names& nm, const Shape& s, int l, MoeFP8::Src* src) {
+    static int probe(RadBuilder* b, Names& nm, const Shape& s, int l, MoeQ::Src* src) {
         const char* mp = nm.ckpt("model.layers.%d.mlp", l);
-        MoeFP8::Config& c = src->cfg;
+        MoeQ::Config& c = src->cfg;
         c.n_expert = c.n_expert_all = s.n_expert;
         c.top_k = s.top_k;
         c.n_ff_exp = s.n_ff_exp;
@@ -194,7 +194,7 @@ struct Ffn {
         c.sigmoid_router = 1;
         /* The selection and the expert sort in one launch (router_sigmoid_topk_scatter) wherever a
          * pass fits the sort's one workgroup (decode and verify heights); the separate pair
-         * otherwise and on the host. Byte-identical (rad_block_moe_fp8.h), a launch fewer a layer.
+         * otherwise and on the host. Byte-identical (rad_block_moe_q.h), a launch fewer a layer.
          * RADIANCE_HY4_ROUTER_FUSE=0 keeps the pair. */
         c.router_fuse = router_fuse_on() ? 1 : 0;
         /* The clamped SwiGLU and the rotated int8 quantiser its down projection reads in one launch
@@ -221,12 +221,12 @@ struct Ffn {
         /* The stacked experts: gate_up [E, 2 * ff, latent] gate rows first, down [E, latent, ff]. */
         src->experts_gate_up = nm.ckpt("%s.experts.gate_up_proj", mp);
         src->experts_down = nm.ckpt("%s.experts.down_proj", mp);
-        RAD_ARCH_TRY(MoeFP8::probe(b, nm, l, *src, &c));
+        RAD_ARCH_TRY(MoeQ::probe(b, nm, l, *src, &c));
         return RAD_OK;
     }
 
     /* The routed experts' placement over the ranks (PLAN §1.5), after the probe: whole experts a
-     * rank for bf16 experts (MoeFP8 serves a plain expert whole) and for a calibration run (a
+     * rank for bf16 experts (MoeQ serves a plain expert whole) and for a calibration run (a
      * Hessian spans an expert's whole K: the friend's TP4 run, 128 of 512 a rank), else a slice
      * of every expert's width in whole 128-column groups (the quantised serving form, 768 / 384 at
      * TP2 / TP4). Every MoE layer has the same experts, so the placement is the model's.
@@ -247,10 +247,10 @@ struct Ffn {
             s.expert_base = (int64_t)s.rank * s.n_expert_r;
             return RAD_OK;
         }
-        if (s.n_ff_exp % ((int64_t)RAD_FP8_BLOCK * s.world)) {
+        if (s.n_ff_exp % ((int64_t)RAD_SCALE_GROUP * s.world)) {
             fprintf(stderr, "radiance: hyv4flash: the routed experts' %lld columns do not split "
                             "over %d ranks in whole %d-column groups\n",
-                    (long long)s.n_ff_exp, s.world, RAD_FP8_BLOCK);
+                    (long long)s.n_ff_exp, s.world, RAD_SCALE_GROUP);
             return RAD_E_UNSUPPORTED;
         }
         s.n_ff_exp_r = s.n_ff_exp / s.world;
@@ -258,17 +258,17 @@ struct Ffn {
         return RAD_OK;
     }
     /* A layer's routed-arm configuration for the placement. */
-    static void apply(const Shape& s, MoeFP8::Config& c) {
+    static void apply(const Shape& s, MoeQ::Config& c) {
         c.n_expert = s.n_expert_r;
         c.n_expert_all = s.n_expert;
         c.expert_base = s.expert_base;
         c.n_ff_exp = s.n_ff_exp_r;
     }
 
-    /* The codes a layer's routed arm reads (MoeFP8::probe's format): int8 and IQR experts read
+    /* The codes a layer's routed arm reads (MoeQ::probe's format): int8 and IQR experts read
      * rotated int8, the codebook forms rotated E4M3. */
-    static int arm(const MoeFP8::Src& src) {
-        const MoeFP8::Config& c = src.cfg;
+    static int arm(const MoeQ::Src& src) {
+        const MoeQ::Config& c = src.cfg;
         if (c.expert_bf16) return kArmBf16;
         return c.expert_i8 || c.expert_iqr ? kArmI8 : kArmE4M3;
     }
@@ -288,7 +288,7 @@ struct Ffn {
     /* `in_codes` (G-3b): the rotated int8 codes of `x` the junction in front writes. */
     int declare(RadBuilder* b, Names& nm, const Shape& s, const Geom& geom, int l, rad_buf x,
                 rad_buf y, const MoeWire& wire, rad_buf dense_gu, rad_buf dense_ff,
-                rad_buf dense_out, MoeFP8::Src* src, const ActFP8* in_codes = nullptr) {
+                rad_buf dense_out, MoeQ::Src* src, const ActQ* in_codes = nullptr) {
         g = geom;
         layer = l;
         n_embd = s.n_embd;
@@ -299,7 +299,7 @@ struct Ffn {
         const auto grp = grp_layer(l);
         const char* mp = nm.ckpt("model.layers.%d.mlp", l);
         auto act = [](rad_buf v) {
-            ActFP8 a{};
+            ActQ a{};
             a.x = v;
             return a;
         };
@@ -329,7 +329,7 @@ struct Ffn {
             ge.n_embd = s.latent;
             ge.n_ff_all = s.n_ff_exp;
             ge.n_ff = s.n_ff_exp_r;
-            MoeFP8::Wire mw = w.moe;
+            MoeQ::Wire mw = w.moe;
             mw.h = w.lat;
             mw.route = xf;
             /* K-19: the gather writes the sum's rotated int8 codes in the launch that sums it, and
@@ -396,7 +396,7 @@ struct Ffn {
         }
         /* One reduction a block, before the sandwich norm: the dense MLP's partial, or the routed
          * arm's (the rank's experts, widened by the replicated latent_out) plus the shared
-         * expert's slice (MoeFP8 runs with no_reduce). */
+         * expert's slice (MoeQ runs with no_reduce). */
         {
             int rc = RAD_OK;
             op_ar = decl_all_reduce(b, g, s.n_embd, sum, &rc);
@@ -425,7 +425,7 @@ struct Ffn {
      * and the sandwich norm stay the layer's Junction, exactly as in `step(c, batch, true)`. */
     void body(RadCtx* c, int64_t T, int64_t r0, int64_t n) const {
         auto act = [](rad_buf v) {
-            ActFP8 a{};
+            ActQ a{};
             a.x = v;
             return a;
         };
@@ -447,7 +447,7 @@ struct Ffn {
     bool step(RadCtx* c, const RadBatch* batch, bool fused_tail = false) const {
         const int64_t T = batch->n_tok;
         auto act = [](rad_buf v) {
-            ActFP8 a{};
+            ActQ a{};
             a.x = v;
             return a;
         };

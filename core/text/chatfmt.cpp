@@ -27,8 +27,6 @@ using ojson = Json;
 
 namespace {
 
-bool is_ws(unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
-
 std::string trim_ws(const std::string& s) {
     size_t a = 0, b = s.size();
     while (a < b && is_ws((unsigned char)s[a])) ++a;
@@ -144,6 +142,23 @@ int message_open_check(const ChatFormat& f, std::string* why) {
     return RAD_OK;
 }
 
+/* The answer's close is matched where the parser already looks for a reasoning close in content,
+ * so it is read only as that close, in a format whose answer has a header and is scanned for it. */
+int content_close_check(const ChatFormat& f, std::string* why) {
+    const std::string& cc = f.content_close;
+    if (cc.empty()) return RAD_OK;
+    if (trim_ws(cc) != cc) return refuse(why, "content_close may not begin or end with whitespace");
+    if (f.content_open.empty())
+        return refuse(why, "content_close " + show(cc) + " needs content_open to open the answer");
+    if (!f.reasoning_anywhere)
+        return refuse(why, "content_close " + show(cc) + " needs reasoning_anywhere: only then is "
+                           "the answer scanned for a close");
+    if (cc != trim_ws(f.reasoning_close))
+        return refuse(why, "content_close " + show(cc) + " other than reasoning_close " +
+                           show(f.reasoning_close) + " is not read yet");
+    return RAD_OK;
+}
+
 /* Does the template write an argument's value on lines of its own? Then one newline at each end
  * is the tags' (ChatFormat::value_newlines). A template that writes it flush against its tags
  * (`<arg_value>VALUE</arg_value>`) leaves those newlines to the value; reading them as the tags'
@@ -187,6 +202,10 @@ int chat_format_check(const ChatFormat& f, std::string* why) {
         return no("reasoning_anywhere needs a reasoning block with an opener");
     {
         const int st = message_open_check(f, why);
+        if (st < 0) return st;
+    }
+    {
+        const int st = content_close_check(f, why);
         if (st < 0) return st;
     }
 
@@ -404,6 +423,7 @@ int chat_format_from_abi(const RadChatFormat* in, ChatFormat* out, std::string* 
     f.content_open        = s(c.content_open);
     f.object_args_key     = s(c.object_args_key);
     f.message_open        = s(c.message_open);
+    f.content_close       = s(c.content_close);
     *out = std::move(f);
     return RAD_OK;
 }
@@ -519,7 +539,9 @@ std::string chat_format_describe(const ChatFormat& f) {
              (f.reasoning_anywhere ? " anywhere" : "");
     else
         s += " no reasoning";
-    if (!f.content_open.empty()) s += "; content " + show(f.content_open);
+    if (!f.content_open.empty())
+        s += "; content " + show(f.content_open) +
+             (f.content_close.empty() ? std::string() : ".." + show(f.content_close));
     if (!f.message_open.empty()) s += "; messages open with " + show(f.message_open);
     if (f.has_tools() && !f.section_open.empty())
         s += "; section " + show(f.section_open) + ".." + show(f.section_close);
@@ -560,7 +582,8 @@ std::vector<std::string> chat_format_markers(const ChatFormat& f) {
                                   &f.name_suffix, &f.call_end, &f.arg_prefix, &f.arg_name_suffix,
                                   &f.arg_value_prefix, &f.arg_json_value_prefix,
                                   &f.arg_value_suffix, &f.object_string_open,
-                                  &f.object_string_close, &f.message_open }) {
+                                  &f.object_string_close, &f.message_open,
+                                  &f.content_close }) {
         const std::string t = trim_ws(*s);
         if (!t.empty() && std::find(out.begin(), out.end(), t) == out.end()) out.push_back(t);
     }
@@ -686,20 +709,6 @@ std::vector<uint32_t> codepoints(const std::string& s) {
         for (size_t k = 1; k < n; ++k) cp = (cp << 6) | ((unsigned char)s[i + k] & 0x3F);
         out.push_back(cp);
         i += n;
-    }
-    return out;
-}
-
-/* A rule name as the vendored builder spells it: every run of characters outside
- * [a-zA-Z0-9-] becomes one '-'. */
-std::string rule_name(const std::string& s) {
-    std::string out;
-    bool run = false;
-    for (char ch : s) {
-        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                        (ch >= '0' && ch <= '9') || ch == '-';
-        if (ok) { out += ch; run = false; }
-        else if (!run) { out += '-'; run = true; }
     }
     return out;
 }
@@ -953,8 +962,7 @@ int chat_format_grammar(const ChatFormat& f, const ChatGrammarRequest& req, Chat
                     G func = f.call_end.empty()
                                  ? seq({ open, args })
                                  : seq({ open, args, space(), wrap(lit(f.call_end)) });
-                    b.add_rule(rule_name("tool-" + name), render(func));
-                    choices.push_back(rule_ref(rule_name("tool-" + name)));
+                    choices.push_back(rule_ref(b.add_rule("tool-" + name, render(func))));
                     continue;
                 }
                 auto params = fn.contains("parameters") ? fn.at("parameters") : ojson::object();
@@ -990,8 +998,11 @@ int chat_format_grammar(const ChatFormat& f, const ChatGrammarRequest& req, Chat
                                                   lit(f.arg_name_suffix) })),
                                        lit(*vprefix), value,
                                        wrap(lit(f.arg_value_suffix)) }));
-                    const std::string rule = rule_name("tool-" + name + "-arg-" + pname);
-                    b.add_rule(rule, render(arm));
+                    /* The builder numbers a name taken by a different rule (tools or arguments
+                     * whose names differ only in punctuation), so every reference uses the name
+                     * it returns. */
+                    const std::string rule =
+                        b.add_rule("tool-" + name + "-arg-" + pname, render(arm));
                     (required.count(pname) ? req_arms : opt_arms).push_back(rule_ref(rule));
                 }
                 std::vector<G> any = req_arms;
@@ -1007,8 +1018,8 @@ int chat_format_grammar(const ChatFormat& f, const ChatGrammarRequest& req, Chat
                                                   lit(f.arg_name_suffix) })),
                                        tag, wrap(rule_ref("until-suffix")),
                                        wrap(lit(f.arg_value_suffix)) }));
-                    const std::string rule = rule_name("tool-" + name + "-arg-undeclared");
-                    b.add_rule(rule, render(arm));
+                    const std::string rule =
+                        b.add_rule("tool-" + name + "-arg-undeclared", render(arm));
                     any.push_back(rule_ref(rule));
                 }
                 G any_arg = alt(any);
@@ -1020,8 +1031,7 @@ int chat_format_grammar(const ChatFormat& f, const ChatGrammarRequest& req, Chat
                 G open = wrap(seq({ lit(f.name_prefix), wrap(lit(name)),
                                     f.name_suffix.empty() ? eps() : lit(f.name_suffix) }));
                 G func = seq({ open, eps(), space(), args, space(), wrap(lit(f.call_end)) });
-                b.add_rule(rule_name("tool-" + name), render(func));
-                choices.push_back(rule_ref(rule_name("tool-" + name)));
+                choices.push_back(rule_ref(b.add_rule("tool-" + name, render(func))));
             }
             if (choices.empty() && !req.only_tool.empty())
                 throw std::invalid_argument("no tool named \"" + req.only_tool + "\" to call");

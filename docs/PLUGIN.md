@@ -8,11 +8,13 @@ links nothing of radiance's:
 - a **quantiser** turns a checkpoint's weights into the planes of an encoding, for `rad-convert`.
 
 A plugin is compiled against the installed `abi/` headers alone, so a third party can ship one
-without building the engine. The in-tree plugins (libr4d, libref, libavx, libquant and every
-architecture) use the same interface: each is built with `rad_add_plugin`, builds on its own
-against an installed radiance, and is found and ranked by what it declares, never by its name.
-`ctest -L oot` (`tests/oot_plugins.sh`) rebuilds them out of tree against an installed prefix
-(libr4d only when given a HIP compiler) and requires the same result.
+without building the engine. The in-tree plugins (libr4d, libref, libavx, libquant, every
+architecture, and the plugins under `plugin/`: spechub, glm and the EXL3-V3 set exl3i, exl3quant,
+qwen35_exl3 and gemma4_exl3) use the same interface: each is built with `rad_add_plugin`, builds on
+its own against an installed radiance, and is found and ranked by what it declares, never by its
+name. `ctest -L oot` (`tests/oot_plugins.sh`) rebuilds them out of tree against an installed prefix
+(the device libraries, libr4d and exl3i, only when given a HIP compiler) and requires the
+same result.
 
 §1-§9 cover kernel libraries, §10 a library for a new card, §11 and §12 architectures and
 quantisers, and §13 building, installing and the search path.
@@ -59,7 +61,7 @@ exports both.
 `"gfx11-generic"`, several separated by spaces or commas), `"host"` for CPU kernels, or `""` for a
 portable plugin. The engine checks the code objects the library carries instead (§10).
 
-Five more exports are optional, each looked up by exactly this name:
+Seven more exports are optional, each looked up by exactly this name:
 
 | symbol | meaning |
 |---|---|
@@ -67,6 +69,7 @@ Five more exports are optional, each looked up by exactly this name:
 | `void rad_plugin_close(void)` | called once at shutdown |
 | `int rad_kernel_concurrent(int i)` | nonzero: kernel `i` touches nothing but its operands and scratch, so independent launches may overlap |
 | `int rad_kernel_collective(int i)` | nonzero: kernel `i` exchanges data with the other ranks' cards, so the engine keeps its own bulk link traffic away while it runs. 2: each launch ends that hold itself once the other ranks' bytes have landed, through the `link_gate` parameter (`rad_abi.h`). Without this export only the `all_reduce` op is a collective |
+| `int rad_kernel_fetches_rows(int i)` | nonzero: kernel `i`, gathering rows of a table read in place from the container (the mapped tier, e.g. `--ngram-placement disk`), reads them itself (direct reads, a row cache of its own). Without it the engine asks the page cache for every page a host gather's rows cover before the launch, so the faults wait on reads issued together (`core/runtime/rowprefetch.h`); for such a kernel that would read each row twice. libavx's `embed_lookup_q` says so |
 | `int rad_plugin_reference(void)` | nonzero: a **reference implementation**, ranked below every unnamed library, refused for serving unless `server.debug-accept-reference-kernels`, and what `rad-kbench` checks the others against. libref declares itself this way |
 | `int rad_kernel_reference(int i)` | per row: nonzero marks kernel `i` as a reference implementation and 0 as a production one, overriding `rad_plugin_reference` for that library. For a plugin that ships a device row and its host oracle side by side (`plugin/spechub`) |
 
@@ -111,6 +114,19 @@ machine, measured at launch`). Every libr4d collective carries it and has a `_ho
 `device.p2p == 0` that exchanges through pinned host memory, so exactly one of the pair matches any
 machine. A machine fact changes no tuning key. A tool selecting without an engine has measured
 nothing, so such a kernel is not selected there.
+
+**Capabilities.** `capabilities` is a bit set of things the engine may rely on beyond the op's
+contract; 0, the default of a zeroed row, claims none.
+`RAD_KERNEL_CAP_DYNAMIC_PREFILL_SPLIT`: the row's launch grid can depend on live seqused during
+prefill. `RAD_KERNEL_CAP_CVEC_ROW_OFFSET`, for an `hc_project` row: a positive row switch names that
+row's direction, the `n` floats at `v + (on - 1)` ([OPS.md](OPS.md)). Every `hc_project` row a
+model resolves to must set it for `control-vector-slots` ([GUIDE.md](GUIDE.md) §4.10); a row
+without it reads `on` as a flag and would project every slot along slot 0, so startup is refused
+naming the row. `RAD_KERNEL_CAP_CVEC_ADD`, for an `hc_project` row: a negative row switch applies
+additive steering `h[s] += scale * d` with `d` at `v + (-on - 1)`. Checked only when an additive
+vector is loaded or uploaded, so project-only setups remain compatible with older kernel plugins. Slot mode also assumes that an architecture consumes `RadBuildCtx::cvec` only
+through `hc_project`: the row's switch is the one thing that names a slot, so another op reading
+the table would read slot 0's block for every request, and nothing checks for that.
 
 **Priority.** `priority` breaks ties within one plugin, highest first, then declaration order.
 Between plugins the hierarchy is absolute: the first plugin in `server.kernels` order with any matching

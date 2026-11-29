@@ -649,7 +649,7 @@ is a source like a container: the name map (§2.4) resolves each declared weight
 tensors, concatenations and expert slices included, the reader states their encodings, and the
 same path runs. Trivial means read as stored (the plugin then accepts or refuses the encoding as it
 would a container's: block FP8 and MXFP4 trunk weights are refused, `linear_retired` in
-`arch/common/rad_fp8.h`):
+`arch/common/rad_linear.h`):
 
 - `bf16`, `f16` and `f32`, and the exact widenings between them (a bf16 norm the plugin reads as
   f32);
@@ -1455,6 +1455,13 @@ template does. A reply that reverses the envelope's keys, names another function
 envelope is still read, as not strict. Both are read ahead of the parser's automaton by a small
 frame reader that holds at most a header and the opener after it, or the envelope's head and
 tail, so arguments still stream as they arrive. Zero in either is the format as before.
+
+`content_close` names what ends the answer message `content_open` began (Inkling 2's
+`<|end_message|>`): it is dropped and in the format, once for each answer header the reply wrote.
+The parser does not infer it from a close that happens to equal `reasoning_close`: without it, a
+reasoning close in the answer with no block open is still read as leaving the format. It is read
+only as `reasoning_close`, with `content_open` and `reasoning_anywhere` set, the one close the
+answer is scanned for; the checker refuses anything else as not read yet.
 
 The format comes from the architecture plugin's optional `rad_arch_chat_format` export
 (`abi/rad_builder.h`) when it has one, which covers a template the analysis cannot read. Otherwise

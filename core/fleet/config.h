@@ -116,6 +116,10 @@ struct FleetConfig {
     /* scheduler: */
     int64_t load_timeout_ms  = 120000;
     int64_t drain_timeout_ms = 30000;
+    /* While another model waits for room, a busy resident model keeps its cards and host memory
+     * until it has no open or queued requests, bounded by this duration into the waiting model's
+     * wait (after which eviction drains it via drain-timeout). 0: the quantum alone (default). */
+    int64_t swap_hold_ms     = 0;
     int64_t keepalive_ms     = 10000;
     /* A device that has advanced nothing for this long ends the process, so a restart policy can
      * bring the server back (dev_stuck_exit_ms); 0 never. */
@@ -143,6 +147,10 @@ int parse(const std::string& text, const std::string& origin, FleetConfig* out);
  * flags as one model named after the container, server and memory keys at their levels. A word
  * that is not an option is kept as a model key, so loading the result refuses it by name. */
 std::string yaml_from_args(int argc, char** argv);
+
+/* A name a request may give as `model` (a model id or alias): not empty, and no ':' (reserved for
+ * base:adapter), whitespace or control character. */
+bool valid_name(const std::string& n);
 
 /* The option keys a level holds ("server" or "memory"), without the fleet's own keys. */
 std::vector<std::string> level_keys(const std::string& level);

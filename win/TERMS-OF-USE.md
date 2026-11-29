@@ -9,7 +9,7 @@ server, the person or organisation that runs it, sets them and is responsible fo
 > models you do not serve, add your own terms, and set `terms-file:` under `server:` to your copy.
 > Then remove this note. Some model licences require whoever serves the model to other people to
 > pass the licence's use restrictions on to them as enforceable terms. The sections below carry
-> those restrictions for the models Brilliance 0.3.1 lists. Other licences set conditions on you,
+> those restrictions for the models Brilliance 0.3.2 lists. Other licences set conditions on you,
 > the operator, before you serve the model commercially: Qwen3.8-Flash-Next's licence is one
 > (its section below). Read those conditions before you serve the model to anyone.
 
@@ -222,7 +222,8 @@ To generate or disseminate information for the purpose to be used for administra
 
 ## EmbeddingGemma 2 (embeddings)
 
-EmbeddingGemma 2 is licensed under Apache 2.0. Its model card says:
+EmbeddingGemma 2 is licensed under Apache 2.0; the whole licence is at
+`/terms/licenses/apache-2.0` on this server. Its model card says:
 
 ```text
 Deployments must adhere to the [Gemma Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy).

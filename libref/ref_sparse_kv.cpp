@@ -149,16 +149,17 @@ int64_t seq_of_row(const RadTensor& cu, int64_t n_seq, int64_t row) {
  * (a window group drops the blocks behind the window): with `used` the tokens sequence s holds
  * from index 0 of its table, first = pos(s's last row) + 1 - used, and position j is relative
  * slot j - first, block wbt[s][(j - first) / bs] (its cache is [blocks, 1, bs, dim]); a position
- * before first or past the table is no key. Compressed entry c: tokens [c ratio, (c+1) ratio), slots of block
- * cbt[s][c ratio / cbs] (cache [blocks, 1, cbs, dim / ratio], cbs a multiple of ratio). A negative
- * block or selection is no key. Per head: f32 scores q.k * scale, max floored at -1e30,
- * p = exp(s - max), out = sum p k / (sum p + exp(sink - max)), rounded once to out's dtype. A row
- * with no key gives zeros. */
+ * before first or past the table is no key. Compressed entry c: tokens [c ratio, (c+1) ratio),
+ * slots of block cbt[s][c ratio / cbs] (cache [blocks, 1, cbs, dim / ratio], cbs a multiple of
+ * ratio). A negative block or selection is no key. Per head: f32 scores q.k * scale, max floored
+ * at -1e30, p = exp(s - max), out = sum p k / (sum p + exp(sink - max)), rounded once to out's
+ * dtype. A row with no key gives zeros. */
 int ref_attn_sparse_sink(const RadArgs* a, RadStream) {
     /* Operands 4-6 are optional (null without a compressed source), so count rather than have(). */
     if (!a || a->n_t < 11 || !a->t) return RAD_E_INVAL;
     const RadTensor &q = a->t[0], &wc = a->t[1], &wbt = a->t[2], &wused = a->t[3];
-    const RadTensor *cc = a->t[4].data ? &a->t[4] : nullptr, *cbt = a->t[5].data ? &a->t[5] : nullptr;
+    const RadTensor *cc = a->t[4].data ? &a->t[4] : nullptr, *cbt = a->t[5].data ? &a->t[5]
+        : nullptr;
     const RadTensor *sel = a->t[6].data ? &a->t[6] : nullptr;
     const RadTensor &pos = a->t[7], &cu = a->t[8], &sink = a->t[9], &out = a->t[10];
     const int64_t H = p_int(a, "heads", 0), D = p_int(a, "dim", 0), win = p_int(a, "window", 0);
@@ -174,7 +175,8 @@ int ref_attn_sparse_sink(const RadArgs* a, RadStream) {
         scale <= 0 || (comp && (!cc || !cbt || !sel || topk < 1 || D % ratio || cslots < 1 ||
                                 cslots % ratio)))
         return RAD_E_SHAPE;
-    if (!q.data || !wc.data || !wbt.data || !wused.data || !pos.data || !cu.data || !sink.data || !out.data ||
+    if (!q.data || !wc.data || !wbt.data || !wused.data || !pos.data || !cu.data || !sink.data ||
+        !out.data ||
         q.rank != 2 || q.shape[0] < 1 || q.shape[1] != H * D || out.rank != 2 ||
         out.shape[0] != q.shape[0] || out.shape[1] != H * D || wc.rank != 4 || wc.shape[1] != 1 ||
         wc.shape[3] != D || wbt.rank != 2 || numel(&pos) != q.shape[0] || numel(&sink) != H ||
@@ -185,7 +187,8 @@ int ref_attn_sparse_sink(const RadArgs* a, RadStream) {
                  cbt->rank != 2 || sel->rank != 2 || sel->shape[0] != q.shape[0] ||
                  sel->shape[1] != topk || cbt->shape[0] != wbt.shape[0]))
         return RAD_E_SHAPE;
-    if (comp && lf && (cc->dtype != RAD_F8E4M3 || !rad_tensor_is_contiguous(cc))) return RAD_E_SHAPE;
+    if (comp && lf && (cc->dtype != RAD_F8E4M3 || !rad_tensor_is_contiguous(cc)))
+        return RAD_E_SHAPE;
     const int64_t M = q.shape[0], S = numel(&cu) - 1, bs = wc.shape[2];
     const int64_t nkeys = win + (comp ? topk : 0);
 #pragma omp parallel for schedule(dynamic)
@@ -207,7 +210,8 @@ int ref_attn_sparse_sink(const RadArgs* a, RadStream) {
             ko[(size_t)i] = ((blk * bs) + r % bs) * D;
         }
         for (int64_t t = 0; comp && t < topk; ++t) {
-            const int64_t c = ld_int(sel->dtype, sel->data, rowoff(sel, m, topk) + t * laststride(sel));
+            const int64_t c = ld_int(sel->dtype, sel->data,
+                                     rowoff(sel, m, topk) + t * laststride(sel));
             if (c < 0 || (c * ratio) / cbs >= cbt->shape[1]) continue;
             const int64_t blk = ld_int(cbt->dtype, cbt->data, rowoff(cbt, s, cbt->shape[1]) +
                                                                   ((c * ratio) / cbs) * laststride(cbt));
@@ -217,7 +221,8 @@ int ref_attn_sparse_sink(const RadArgs* a, RadStream) {
         }
         /* Key k's value d: its cache element, or (an E4M3 entry) code x scale, the same f32 */
         auto kval = [&](int64_t k, int64_t d) {
-            return lf && k >= win ? rad_kvf_value(lf, (const uint8_t*)cc->data + ko[(size_t)k], D, d)
+            return lf && k >= win ? rad_kvf_value(lf, (const uint8_t*)cc->data + ko[(size_t)k], D,
+                                                  d)
                                   : ldt(kt[(size_t)k], ko[(size_t)k] + d);
         };
         std::vector<float> sc((size_t)nkeys), acc((size_t)D);
@@ -242,7 +247,8 @@ int ref_attn_sparse_sink(const RadArgs* a, RadStream) {
             }
             den += std::exp(ldt(&sink, h * laststride(&sink)) - mx);
             const int64_t ob = rowoff(&out, m, H * D) + h * D * laststride(&out);
-            for (int64_t d = 0; d < D; ++d) stt(&out, ob + d * laststride(&out), acc[(size_t)d] / den);
+            for (int64_t d = 0; d < D; ++d)
+                stt(&out, ob + d * laststride(&out), acc[(size_t)d] / den);
         }
     }
     return RAD_OK;
@@ -281,14 +287,16 @@ int ref_index_score(const RadArgs* a, RadStream) {
         sc.shape[1] < 1 || sc.dtype != RAD_F32)
         return RAD_E_SHAPE;
     if (kf && (kc.dtype != RAD_F8E4M3 || !rad_tensor_is_contiguous(&kc))) return RAD_E_SHAPE;
-    const int64_t Mq = q.shape[0], M = sc.shape[0], C = sc.shape[1], S = numel(&cu) - 1, cbs = kc.shape[2];
+    const int64_t Mq = q.shape[0], M = sc.shape[0], C = sc.shape[1], S = numel(&cu) - 1,
+        cbs = kc.shape[2];
     const int64_t row0 = part > 0 ? part * M : 0;
     const uint32_t dt = q.dtype;
 #pragma omp parallel for schedule(dynamic)
     for (int64_t i = 0; i < M; ++i) {
         const int64_t m = row0 + i;
         if (m >= Mq) {
-            for (int64_t j = 0; j < C; ++j) stt(&sc, rowoff(&sc, i, C) + j * laststride(&sc), -INFINITY);
+            for (int64_t j = 0; j < C; ++j)
+                stt(&sc, rowoff(&sc, i, C) + j * laststride(&sc), -INFINITY);
             continue;
         }
         const int64_t s = seq_of_row(cu, S, m);
@@ -298,12 +306,14 @@ int ref_index_score(const RadArgs* a, RadStream) {
             float v = -INFINITY;
             const int64_t col = (j * ratio) / cbs;
             if (j < reach && col < bt.shape[1]) {
-                const int64_t blk = ld_int(bt.dtype, bt.data, rowoff(&bt, s, bt.shape[1]) + col * laststride(&bt));
+                const int64_t blk = ld_int(bt.dtype, bt.data,
+                                           rowoff(&bt, s, bt.shape[1]) + col * laststride(&bt));
                 if (blk >= 0 && blk < kc.shape[0]) {
                     const int64_t ko = (blk * cbs + (j * ratio) % cbs) * (kslots / ratio);
                     /* value d: the cache element, or (an E4M3 entry) code x scale, the same f32 */
                     const auto kval = [&](int64_t d) {
-                        return kf ? rad_kvf_value(kf, (const uint8_t*)kc.data + ko, Dm, d) : ldt(&kc, ko + d);
+                        return kf ? rad_kvf_value(kf, (const uint8_t*)kc.data + ko, Dm, d)
+                            : ldt(&kc, ko + d);
                     };
                     float acc = 0;
                     for (int64_t h = 0; h < H; ++h) {

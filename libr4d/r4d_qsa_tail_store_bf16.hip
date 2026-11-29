@@ -17,7 +17,7 @@
 // writing all of a prefill chunk would race. The last `ring` positions hit distinct rows, giving
 // what a token-by-token loop would leave; older tokens' blocks are built from the chunk itself.
 //
-// Returns a RAD status rather than throwing, for the reason given in r4d_gemm_fp8a8.hip.
+// Returns a RAD status rather than throwing, for the reason given in r4d_gemm_i8a8.hip.
 
 #include "r4d.h"
 #include "r4d_args.h"
@@ -31,7 +31,8 @@ namespace {
 
 constexpr int kThreads = 256;
 
-/* A store that moves element bits: E is uint16_t for bf16, uint32_t for f32 (the vibes port). */
+/* A store that moves element bits: E is uint16_t for bf16, uint32_t for f32 (a compressor that keeps
+ * its window state at full precision). */
 #define QSA_TAIL_STORE_PARAMS                                                                   \
     const E* __restrict__ k, const int32_t* __restrict__ pos,                                   \
     const int32_t* __restrict__ cu, const int32_t* __restrict__ sidx,                           \

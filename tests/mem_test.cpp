@@ -1897,7 +1897,7 @@ TEST(kv_preemption_by_recompute_and_the_undeadlockable_request) {
     std::vector<uint64_t> victims = { hog, 1 };
     std::vector<uint64_t> preempted;
     CHECK_OK(f.kv.make_room(newcomer, per, victims, &preempted));
-    CHECK(!preempted.empty());
+    REQUIRE(!preempted.empty());
     /* seq_tokens() == 0 means "needs re-prefill" (see KVManager::preempt). */
     CHECK_EQ(f.kv.seq_tokens(preempted[0]), 0ll);
     CHECK(f.kv.block_table(preempted[0], G_FULL).empty());
@@ -1957,9 +1957,10 @@ TEST(kv_window_snapshot_rows_and_seed) {
     kv.free_sequence(2);
 }
 
-/* A window is snapshotted only where a hit resumes from it: the trunk's window, with or without
- * linear state beside it. A drafter's window is recomputed by draft refill, so a window section
- * there would be copied and never read. */
+/* A window is snapshotted where a hit resumes from it: the trunk's window, with or without linear
+ * state beside it. A drafter's window rides along only where the engine says so
+ * (set_drafter_window_snapshot); otherwise draft refill recomputes it and a window section there
+ * would be copied and never read. */
 TEST(kv_window_snapshot_only_where_a_hit_resumes_from_it) {
     KVGroupInfo w = paged_group("swa", RAD_KV_WINDOW, 2, 16, { 6 }, 64);
     const Config cfg = small_config();
@@ -2004,7 +2005,32 @@ TEST(kv_window_snapshot_only_where_a_hit_resumes_from_it) {
         REQUIRE(d && d->win_snap && d->drafter);
         CHECK_EQ(kv.checkpoint_bytes(), d->window_blocks * d->bytes_per_block);
     }
-    {   /* beside linear state the flag changes nothing: a hit there re-prefills the window */
+    /* Linear state + a trunk window + a drafter window (Inkling 2 with its DFlash2 drafter). The
+     * drafter's window rides in the slot exactly where the engine asks for it
+     * (--checkpoint-draft-window): KVManager applies no linear-state rule of its own. */
+    for (const bool on : { false, true }) {
+        std::vector<KVGroupInfo> g = hybrid_groups();
+        g.push_back(paged_group("swa", RAD_KV_WINDOW, 2, 16, { 6 }, 64));   /* the trunk's window */
+        KVGroupInfo dw = paged_group("dswa", RAD_KV_WINDOW, 2, 16, { 7 }, 64);
+        dw.drafter = true;
+        g.push_back(dw);
+        Pools p;
+        CHECK_OK(configure_pools(p, cfg));
+        KVManager kv;
+        kv.set_drafter_window_snapshot(on);
+        CHECK_OK(kv.configure(g, cfg, p.kv()));
+        CHECK(kv.has_window_snapshot());
+        CHECK_EQ(kv.drafter_window_snapshot(), on);
+        const KVGroupPlan* tp = kv.plan(3);
+        const KVGroupPlan* dp = kv.plan(4);
+        REQUIRE(tp && tp->win_snap && !tp->drafter);
+        REQUIRE(dp && dp->drafter);
+        CHECK_EQ(dp->win_snap, on);
+        CHECK_EQ(kv.checkpoint_bytes(),
+                 16384ll + tp->window_blocks * tp->bytes_per_block +
+                     (on ? dp->window_blocks * dp->bytes_per_block : 0ll));
+    }
+    {   /* beside linear state and no trunk window, the flag alone gives a drafter-only snapshot */
         std::vector<KVGroupInfo> g = hybrid_groups();
         w.drafter = true;
         g.push_back(w);
@@ -2013,8 +2039,8 @@ TEST(kv_window_snapshot_only_where_a_hit_resumes_from_it) {
         KVManager kv;
         kv.set_drafter_window_snapshot(true);
         CHECK_OK(kv.configure(g, cfg, p.kv()));
-        CHECK(!kv.has_window_snapshot());
-        CHECK(!kv.drafter_window_snapshot());
+        CHECK(kv.has_window_snapshot());
+        CHECK(kv.drafter_window_snapshot());
     }
 }
 
@@ -2588,13 +2614,13 @@ TEST(tip_only_keeps_a_snapshot_below_the_drafter_floor) {
     std::vector<int64_t> keep;
     KeepTipOnly bare;
     bare.select({64, 128, 192, 256}, &keep);
-    CHECK_EQ(keep.size(), (size_t)1);
+    REQUIRE_EQ(keep.size(), (size_t)1);
     CHECK_EQ(keep[0], 256ll);
 
     KeepTipOnly floored;
     floored.set_floor(100);
     floored.select({64, 128, 192, 256}, &keep);
-    CHECK_EQ(keep.size(), (size_t)2);
+    REQUIRE_EQ(keep.size(), (size_t)2);
     CHECK_EQ(keep[0], 128ll);                 /* the deepest at or below 256 - 100 */
     CHECK_EQ(keep[1], 256ll);
     floored.select({200, 256}, &keep);        /* nothing below the floor: the tip alone */
@@ -2622,7 +2648,7 @@ TEST(a_refill_capped_hit_after_tip_only_retention_still_gives_the_drafter_its_wi
     int32_t s = -1;
     CHECK_OK(f.pc.reserve_checkpoint(2, 64, ho[3], &s));
     const std::vector<int64_t> left = f.pc.checkpoints(1);
-    CHECK_EQ(left.size(), (size_t)2);
+    REQUIRE_EQ(left.size(), (size_t)2);
     CHECK_EQ(left[0], 128ll);
     CHECK_EQ(left[1], 256ll);
 
@@ -4488,7 +4514,7 @@ TEST(the_session_view_says_what_a_return_reuses_and_what_is_off_the_card) {
 
     IdleTiers::Occupancy occ;
     std::vector<IdleTiers::SessionInfo> s = t.sessions(&occ);
-    CHECK_EQ(s.size(), 2u);
+    REQUIRE_EQ(s.size(), 2u);
     CHECK_EQ(s[0].resume_tokens, 0);             /* no snapshot: nothing reused */
     CHECK_EQ(occ.host_bytes, 0);
     CHECK_EQ(occ.host_cap_bytes, 2048);
@@ -5759,11 +5785,8 @@ static void run_transfer(const TransferCase& tc) {
     else unsetenv("RADIANCE_DEBUG_TIER_VERIFY");
     /* Host backend only: the stand-in kernels copy rows on the CPU, where host-backend "device"
      * memory lives; on a card the staging buffer is VRAM and production kernels apply. */
-    if (!device_is_host()) {
-        std::printf("  SKIP  the tier transfer needs the host backend (%s here)\n",
-                    device_backend_name());
-        return;
-    }
+    if (!device_is_host())
+        SKIP("the tier transfer needs the host backend (%s here)", device_backend_name());
     Registry reg;
     REQUIRE_EQ(reg.load_plugin(rows_plugin(), 0), RAD_OK);
     CHECK_OK(reg.check_complete());
@@ -5979,8 +6002,7 @@ TEST(tier_verify_catches_a_follower_whose_replicated_group_differs) {
  * zero or did not declare replicated has no one window every rank can read, so bringup stops. */
 TEST(a_group_replicated_on_one_rank_only_is_refused_by_the_slot_layout) {
     if (!device_is_host()) {
-        std::printf("  SKIP  the tier layout fixture needs the host backend\n");
-        return;
+        SKIP("the tier layout fixture needs the host backend");
     }
     for (int bad : { 0, 1 }) {
         std::vector<std::unique_ptr<Fixture>> fx;
@@ -6459,9 +6481,8 @@ TEST(a_handed_out_state_slot_is_named_for_clearing_once_per_copy) {
     /* Zeroing the named slots, as the engine does (layer_bytes_per_state at state_ptr for every
      * layer), touches no other slot of either group. */
     if (!device_is_host()) {
-        std::printf("  SKIP  the state bytes are read on the host backend only (%s here)\n",
-                    device_backend_name());
-        return;
+        SKIP("the state bytes are read on the host backend only (%s here)",
+             device_backend_name());
     }
     f.kv.clear_state_clears();
     CHECK_OK(f.kv.preempt(1));
@@ -6953,8 +6974,8 @@ static std::vector<int32_t> slots_of(const KVManager& kv, uint64_t seq) {
 
 static bool host_backend_or_skip(const char* what) {
     if (device_is_host()) return true;
-    std::printf("  SKIP  %s reads pool bytes on the host backend only (%s here)\n", what,
-                device_backend_name());
+    radtest::skip("%s reads pool bytes on the host backend only (%s here)", what,
+                  device_backend_name());
     return false;
 }
 
@@ -8280,6 +8301,100 @@ static int64_t engine_restore(TierFixture& x, PCBinding<PrefixCache>& b, const R
     return back;
 }
 
+/* sweep_dead: a hybrid conversation is usable only up to its deepest snapshot at or below the
+ * first block the cache lost. Losing its last block (no host copy) leaves the rest cached and
+ * unusable under tip-only retention: the sweep gives all of it and the unreachable tip up. With
+ * a snapshot lower down it keeps what that one resumes from; a prefix another conversation
+ * shares stays; a live sequence's blocks stay. */
+static void publish_hybrid(TierFixture& x, uint64_t id, const std::vector<int32_t>& p,
+                           std::initializer_list<int64_t> snaps) {
+    publish(x.f, id, p, (int64_t)p.size() / 16 * 16);
+    const std::vector<BlockHash> hs = chain_of(p);
+    for (int64_t pos : snaps) { x.f.pc.begin_step(); ckpt_at(x.f, id, hs, pos); }
+    x.f.pc.begin_step();
+}
+
+TEST(sweep_dead_gives_up_a_conversation_its_lost_end_left_unusable) {
+    TierFixture x;
+    CHECK_OK(x.build(/*with_linear=*/true, /*ckpt_slots=*/8));
+    x.f.pc.set_policy(std::make_unique<KeepAll>());
+    const auto a = tok_run(30000, 320);
+    publish_hybrid(x, 1, a, { 320 });                  /* 20 blocks, the tip snapshot only */
+    x.f.kv.free_sequence(1);
+    CHECK_EQ(x.f.pc.evict_lru(1), 1);                  /* the end goes, with no host copy */
+    CHECK_EQ(x.f.pc.size(), 19ll);
+    CHECK_EQ(x.f.pc.sweep_dead(), 19);
+    CHECK_EQ(x.f.pc.size(), 0ll);
+    CHECK_EQ(x.f.pc.stats().dead, 19ll);
+    CHECK_EQ(x.f.pc.stats().ckpt_dead, 1ll);           /* the tip, past the lost block */
+    CHECK_EQ(x.f.kv.pool_bytes_used(G_FULL), 0ll);
+}
+
+TEST(sweep_dead_keeps_what_a_lower_snapshot_resumes_from) {
+    TierFixture x;
+    CHECK_OK(x.build(/*with_linear=*/true, /*ckpt_slots=*/8));
+    x.f.pc.set_policy(std::make_unique<KeepAll>());
+    const auto a = tok_run(31000, 320);
+    publish_hybrid(x, 1, a, { 160, 320 });
+    x.f.kv.free_sequence(1);
+    CHECK_EQ(x.f.pc.evict_lru(1), 1);
+    CHECK_EQ(x.f.pc.sweep_dead(), 9);                  /* blocks 10..18: past the 160 snapshot */
+    CHECK_EQ(x.f.pc.size(), 10ll);
+    CHECK_EQ(x.f.pc.lookup(a, {}).n_linear_tokens, 160);
+    /* The row is cut to what it resumes from, so the next sweep finds it sound and frees nothing. */
+    const auto rows = x.t.sessions();
+    REQUIRE_EQ(rows.size(), 1u);
+    CHECK_EQ(rows[0].n_tokens, 160);
+    CHECK_EQ(x.f.pc.sweep_dead(), 0);
+    CHECK_EQ(x.f.pc.size(), 10ll);
+}
+
+/* A sound row (its end held, a snapshot right there) is left as it is: nothing past its snapshot. */
+TEST(sweep_dead_leaves_a_sound_conversation_alone) {
+    TierFixture x;
+    CHECK_OK(x.build(/*with_linear=*/true, /*ckpt_slots=*/8));
+    x.f.pc.set_policy(std::make_unique<KeepAll>());
+    const auto a = tok_run(34000, 320);
+    publish_hybrid(x, 1, a, { 320 });
+    x.f.kv.free_sequence(1);
+    const auto b = tok_run(35000, 320);
+    publish_hybrid(x, 2, b, { 320 });
+    x.f.kv.free_sequence(2);
+    CHECK_EQ(x.f.pc.sweep_dead(), 0);
+    CHECK_EQ(x.f.pc.size(), 40ll);
+    REQUIRE_EQ(x.t.sessions().size(), 2u);
+    for (const auto& r : x.t.sessions()) CHECK_EQ(r.n_tokens, 320);
+}
+
+TEST(sweep_dead_leaves_a_shared_prefix_and_a_live_sequence_alone) {
+    TierFixture x;
+    CHECK_OK(x.build(/*with_linear=*/true, /*ckpt_slots=*/8));
+    x.f.pc.set_policy(std::make_unique<KeepAll>());
+    auto a = tok_run(32000, 320);
+    auto b = a;
+    for (size_t i = 80; i < b.size(); ++i) b[i] += 7;  /* shares its first 5 blocks with a */
+    publish_hybrid(x, 1, a, { 320 });
+    x.f.kv.free_sequence(1);
+    publish_hybrid(x, 2, b, { 320 });
+    x.f.kv.free_sequence(2);
+    x.f.pc.lookup(b, {});                              /* b is the more recent: a's end goes */
+    CHECK_EQ(x.f.pc.evict_lru(1), 1);
+    CHECK_EQ(x.f.pc.sweep_dead(), 14);                 /* a's own blocks 5..18 */
+    auto next = b;                                     /* b's next turn: one block more */
+    next.insert(next.end(), 16, 5);
+    CHECK_EQ(x.f.pc.lookup(next, {}).n_linear_tokens, 320);   /* b and the shared head intact */
+
+    /* A live sequence's blocks are not given up, whatever the snapshots say. */
+    TierFixture y;
+    CHECK_OK(y.build(/*with_linear=*/true, /*ckpt_slots=*/8));
+    y.f.pc.set_policy(std::make_unique<KeepAll>());
+    const auto c = tok_run(33000, 320);
+    publish_hybrid(y, 3, c, { 320 });                  /* sequence 3 still holds its blocks */
+    y.f.pc.drop_offdevice(chain_of(c)[19]);            /* as if the host tier lost the end */
+    CHECK_EQ(y.f.pc.sweep_dead(), 0);
+    CHECK_EQ(y.f.pc.size(), 19ll);
+}
+
 /* Two conversations of 0.6 of the pool each, as the scheduler leaves them: A published and copied
  * to the host, B admitted by giving up A's VRAM under pressure, published, and the reserve's trim
  * run while B's sequence still holds its blocks (Scheduler::close_request publishes before it
@@ -8587,6 +8702,109 @@ TEST(an_entry_with_a_streamed_group_is_never_demoted) {
     CHECK_EQ(f.kv.block_refcount(cg[0], 0), 0);
     CHECK_EQ(f.kv.block_refcount(cg[1], 0), 0);
     f.pc.set_tiers(nullptr);
+}
+
+/* ================================================================== control vectors */
+/* The block hashes of a request with no vector, and of one with the single --control-vector's salt,
+ * as computed before control-vector slots existed: a deployment without slots keys its cache as it
+ * did. The constants were produced by the same test on the tree without slots. */
+/* The last block's hash of the chain below, as printed by this case's code on the tree before
+ * control-vector slots (upstream d8af833a): stock, and under a single vector's binding salt. */
+static constexpr uint64_t GOLDEN_STOCK_HI = 0xa62181334905bf72ull;
+static constexpr uint64_t GOLDEN_STOCK_LO = 0xa12e3f2796452da2ull;
+static constexpr uint64_t GOLDEN_VEC_HI = 0x910500c8ceaf280cull;
+static constexpr uint64_t GOLDEN_VEC_LO = 0x71e5231722e17966ull;
+
+static std::vector<BlockHash> cvec_chain(uint64_t binding_salt, bool on, const Request& base) {
+    TierFixture x;
+    CHECK_OK(x.build());
+    PCBinding<PrefixCache> b(&x.f.pc);
+    b.salt_id = binding_salt;
+    Request r = base;
+    r.sp.use_control_vector = on;
+    CHECK_OK(x.f.kv.add_sequence(r.id));
+    CHECK_OK(x.f.kv.ensure(r.id, 336));
+    std::vector<std::vector<int32_t>> bt;
+    for (int32_t g : x.f.pc.cached_groups()) bt.push_back(x.f.kv.block_table(r.id, g));
+    CHECK_OK(b.insert(r, bt, 320));
+    x.f.kv.free_sequence(r.id);
+    (void)copy_now(x.t);
+    CHECK_EQ(x.f.pc.drop_clean(), 20);
+    return b.restore_plan(r, on ? binding_salt : 0);
+}
+
+TEST(block_hashes_without_control_vector_slots_are_unchanged) {
+    const Request r = turn(1, tok_run(7600, 336), {});
+    const std::vector<BlockHash> stock = cvec_chain(0, false, r);
+    const std::vector<BlockHash> vec = cvec_chain(0x0123456789abcdefull, true, r);
+    REQUIRE_EQ(stock.size(), (size_t)20);
+    REQUIRE_EQ(vec.size(), (size_t)20);
+    fprintf(stderr, "    golden stock %016llx %016llx vector %016llx %016llx\n",
+            (unsigned long long)stock.back().hi, (unsigned long long)stock.back().lo,
+            (unsigned long long)vec.back().hi, (unsigned long long)vec.back().lo);
+    CHECK_EQ(stock.back().hi, GOLDEN_STOCK_HI);
+    CHECK_EQ(stock.back().lo, GOLDEN_STOCK_LO);
+    CHECK_EQ(vec.back().hi, GOLDEN_VEC_HI);
+    CHECK_EQ(vec.back().lo, GOLDEN_VEC_LO);
+}
+
+/* With slots the salt is the request's own (Request::cvec_salt): two versions of a vector share no
+ * block and no linear-state snapshot with each other or with the stock model, and a version seen
+ * again finds its own. */
+TEST(control_vector_slot_salts_partition_blocks_and_snapshots) {
+    Fixture f;
+    REQUIRE_EQ(f.build(/*with_linear=*/true, /*ckpt_slots=*/8), RAD_OK);
+    PCBinding<PrefixCache> b(&f.pc);
+    auto via = [](Request r, uint64_t salt) {
+        r.sp.use_control_vector = salt != 0;
+        r.cvec_salt = salt;
+        return r;
+    };
+    const Request r = via(turn(7, tok_run(100, 300), tok_run(9000, 40)), 0x1111);
+    const int32_t slot = serve_turn(f, b, r, 320);
+    REQUIRE(slot >= 0);
+    const auto again = cat(cat(r.prompt, r.output), tok_run(20000, 50));
+    const CacheHit same = b.lookup(via(turn(8, again, {}), 0x1111), nullptr, nullptr);
+    CHECK_EQ(same.n_attn_tokens, 336);
+    CHECK_EQ(same.checkpoint_slot, slot);
+    for (uint64_t other : { 0ull, 0x2222ull }) {
+        const CacheHit h = b.lookup(via(turn(9, again, {}), other), nullptr, nullptr);
+        CHECK_EQ(h.n_attn_tokens, 0);
+        CHECK_EQ(h.checkpoint_slot, -1);
+    }
+}
+
+/* The host tier's restore plan takes the request's salt over the one its caller passes (0 with
+ * slots), so a dropped chain comes back only to the vector that wrote it. */
+TEST(a_restore_plan_follows_the_requests_slot_salt) {
+    TierFixture x;
+    CHECK_OK(x.build());
+    PCBinding<PrefixCache> b(&x.f.pc);
+    auto via = [](uint64_t id, uint64_t salt) {
+        Request r = turn(id, tok_run(7600, 336), {});
+        r.sp.use_control_vector = salt != 0;
+        r.cvec_salt = salt;
+        return r;
+    };
+    for (uint64_t salt : { 0x1111ull, 0x2222ull }) {
+        const Request r = via(salt, salt);
+        CHECK_OK(x.f.kv.add_sequence(r.id));
+        CHECK_OK(x.f.kv.ensure(r.id, 336));
+        std::vector<std::vector<int32_t>> bt;
+        for (int32_t g : x.f.pc.cached_groups()) bt.push_back(x.f.kv.block_table(r.id, g));
+        CHECK_OK(b.insert(r, bt, 320));
+        x.f.kv.free_sequence(r.id);
+    }
+    (void)copy_now(x.t);
+    CHECK_EQ(x.f.pc.drop_clean(), 40);
+    const auto one = b.restore_plan(via(3, 0x1111), 0);
+    const auto two = b.restore_plan(via(4, 0x2222), 0);
+    REQUIRE_EQ(one.size(), (size_t)20);
+    REQUIRE_EQ(two.size(), (size_t)20);
+    for (const BlockHash& h : one)
+        for (const BlockHash& k : two) CHECK(h != k);
+    CHECK(b.restore_plan(via(5, 0), 0).empty());
+    CHECK(b.restore_plan(via(6, 0x3333), 0).empty());
 }
 
 RAD_TEST_MAIN()

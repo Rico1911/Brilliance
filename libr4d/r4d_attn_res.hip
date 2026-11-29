@@ -1,13 +1,16 @@
 /* r4d_attn_res.hip -- block attention residuals (libref/ref_attn_res.cpp has the contract).
  *
- * One workgroup a token row (256 threads = 8 waves). Two kernels serve the shape:
+ * One workgroup a token row (256 threads = 8 waves). Three kernels serve the shape:
+ *   0. Vector path (one query, no addend, `K <= 5`, `n % 8 == 0` and `n <= 4096`, 16-byte aligned
+ *      rows): the fast path's scheme with each thread loading eight values at a time.
  *   1. Fast register-cached path (`K <= 5 && n <= 3072`): reads states, cur (+ addend), and query
  *      from global memory ONCE into thread registers, reduces all K + nQ * K scalars together via
  *      DPP wave sums + 1 LDS wave merge barrier, broadcasts softmax * rstd in 1 barrier, and emits
  *      y directly from registers.
  *   2. General fallback (`K > 5 || n > 3072`): arbitrary depth up to 16 and width, using DPP wave
  *      sums + 8-wave LDS merge (2 barriers per reduction).
- * Both kernels support r4dchain when requested.
+ * All three support r4dchain when requested; each sums in its own order, so the kernel chosen
+ * for a shape is part of its result's bits.
  */
 #include <hip/hip_runtime.h>
 

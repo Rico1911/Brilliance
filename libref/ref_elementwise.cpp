@@ -251,9 +251,10 @@ int ref_grid_embed_aa(const RadArgs* a, RadStream) {
 
 /* grid_embed_cpe: RADIO's cropped position embedding (CPE). The table resampled as torch's
  * F.interpolate(mode="bilinear", align_corners=False) -- without antialias -- onto a square of side
- * d = max(grid height, grid width), of which the grid keeps the top-left h x w. Per axis two taps at
- * src = (i + 0.5) * side / d - 0.5, clamped at 0, the upper tap clamped into the table, and blended
- * along the row first as torch's bilinear kernel does. f32, rounded once before the add. */
+ * d = max(grid height, grid width), of which the grid keeps the top-left h x w. Per axis two
+ * taps at src = (i + 0.5) * side / d - 0.5, clamped at 0, the upper tap clamped into the table,
+ * and blended along the row first as torch's bilinear kernel does. f32, rounded once before the
+ * add. */
 static void cpe_taps(int64_t at, int64_t d, int64_t side, int64_t t[2], float w[2]) {
     if (d < 1) d = 1;
     at = at < 0 ? 0 : (at >= d ? d - 1 : at);
@@ -294,7 +295,8 @@ static int grid_embed_bilinear(const RadArgs* a, bool square) {
             /* A row ahead of its segment's patches: the learned row its column names. */
             const int64_t k = g[1] < 0 ? 0 : (g[1] >= npre ? npre - 1 : g[1]);
             for (int64_t i = 0; npre > 0 && i < n; ++i) {
-                const float pe = round_dt(x->dtype, ldt(pre, rowoff(pre, k, n) + i * laststride(pre)));
+                const float pe = round_dt(x->dtype,
+                                          ldt(pre, rowoff(pre, k, n) + i * laststride(pre)));
                 stt(x, xb0 + i * xs0, ldt(x, xb0 + i * xs0) + pe);
             }
             continue;
@@ -1116,7 +1118,8 @@ int ref_conv2d(const RadArgs* a, RadStream) {
                             const int64_t wi = wo * st - pad + j;
                             if (wi < 0 || wi >= W) continue;
                             for (int64_t ci = 0; ci < cin; ++ci)
-                                acc += ldt(X, xb + (wi * cin + ci) * xs) * ldt(Wt, widx(co, ci, i, j));
+                                acc += ldt(X, xb + (wi * cin + ci) * xs) * ldt(Wt,
+                                    widx(co, ci, i, j));
                         }
                     }
                     if (B) acc += ldt(B, offlin(B, co));
@@ -1179,7 +1182,8 @@ int ref_conv2d_unfold(const RadArgs* a, RadStream) {
                         const int64_t wi = wo * st - pad + j;
                         const bool ok = row_ok && wi >= 0 && wi < W;
                         for (int64_t ci = 0; ci < cin; ++ci) {
-                            const int64_t k = tlast ? (ci * kw + j) * kh + i : (ci * kh + i) * kw + j;
+                            const int64_t k = tlast ? (ci * kw + j) * kh + i
+                                : (ci * kh + i) * kw + j;
                             const float v = ok ? ldt(X, rowoff(X, tg, rin) + (wi * cin + ci) * xs)
                                                : 0.0f;
                             stt(Y, yb + k * ys, v);
@@ -1294,7 +1298,8 @@ int ref_gelu_mul(const RadArgs* a, RadStream) {
 int ref_seg_sinusoid(const RadArgs* a, RadStream) {
     if (!have(a, 2)) return RAD_E_INVAL;
     const RadTensor *cu = &a->t[0], *Y = &a->t[1];
-    const int64_t n = p_int(a, "n", 0), period = p_int(a, "period", 0), cdiv = p_int(a, "cu_div", 1);
+    const int64_t n = p_int(a, "n", 0), period = p_int(a, "period", 0),
+        cdiv = p_int(a, "cu_div", 1);
     if (n <= 0 || n % 2 || period <= 0 || cdiv <= 0) return RAD_E_SHAPE;
     const int64_t rows = rows_of(Y, n), S = numel(cu) - 1;
     if (rows <= 0 || S <= 0 || cu_at(cu, S) <= cu_at(cu, 0)) return RAD_E_SHAPE;   /* zero rows */
@@ -1385,8 +1390,8 @@ int ref_logit_softcap(const RadArgs* a, RadStream) {
 /* ------------------------------------------------------------------ scale */
 /* y = x * s, s a [1] weight broadcast over all of x: Gemma 4's per-layer residual scalar (llama.cpp
  * `out_scale`). `mul` broadcasts a row and `scale_rows` one scalar per row; this is one scalar per
- * tensor, kept separate so the broadcasts are never ambiguous. `s` is a per-layer checkpoint weight,
- * not a call constant. */
+ * tensor, kept separate so the broadcasts are never ambiguous. `s` is a per-layer checkpoint
+ * weight, not a call constant. */
 int ref_scale(const RadArgs* a, RadStream) {
     if (!have(a, 3)) return RAD_E_INVAL;
     const RadTensor *x = &a->t[0], *s = &a->t[1], *y = &a->t[2];
@@ -1484,7 +1489,8 @@ int ref_cast(const RadArgs* a, RadStream) {
                            y->dtype == RAD_I16);
     REF_PAR_FOR(nel)
     for (int64_t i = 0; i < nel; ++i) {
-        if (int_pair) st_int(y->dtype, y->data, offlin(y, i), ld_int(x->dtype, x->data, offlin(x, i)));
+        if (int_pair)
+            st_int(y->dtype, y->data, offlin(y, i), ld_int(x->dtype, x->data, offlin(x, i)));
         else          stt(y, offlin(y, i), ldt(x, offlin(x, i)));
     }
     return RAD_OK;
