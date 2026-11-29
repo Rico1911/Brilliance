@@ -383,14 +383,20 @@ typedef struct RadBatch {
      * `bias_vl` on those rows and by `bias` elsewhere. Null on a step with no image span, and the
      * gate then runs its unmasked select. Trailing, so ABI 43's checkpoint fields stay put. */
     const int32_t* vl_mask;
-    /* Brilliance, appended after ABI 45 (the Hy4-flash port). Host mirror of the optional
+    /* ---- appended in ABI 46 (auxiliary encoder features) ----
+     * Same rows/order/width as mm_embd, but real data on EVERY rank: a decoder
+     * adds these after a completed residual reduction, not before embedding AR.
+     * Count is zero without such an encoder; pointers are null without media rows. */
+    int32_t        n_mm_aux;
+    const void*    mm_aux[RAD_ENCODER_MAX_AUX];
+    /* Brilliance, appended after ABI 46 (the Hy4-flash port). Host mirror of the optional
      * prefill_tail[_anchors] derivation.
      * [rows, decode_rows, cu[n_seq+1], prefill_cu[n_prefill+1], original_row[rows], position[rows],
      * optional three rotary planes of rows, optional compact ckpt_cu[3]].
      * A full or empty tail needs only rows. */
     const int32_t* prefill_tail_h;
 
-    /* ---- Brilliance: appended after ABI 45 (the Hy4-flash port: a chunk planned as layer-sliced sub-steps) */
+    /* ---- Brilliance: appended after ABI 46 (the Hy4-flash port: a chunk planned as layer-sliced sub-steps) */
     /* The trunk layers a prefill chunk's rows run on this pass: [layer_lo, layer_hi), in the
      * model's own numbering. 0/0 is the whole trunk, the only shape a step had before ABI 44.
      * The scheduler slices one chunk into m sub-steps (S-02) only on a model whose plugin declares

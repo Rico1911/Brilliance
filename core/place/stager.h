@@ -138,8 +138,9 @@ public:
     void    set_arm_rows(int64_t rows) { arm_rows_ = rows; }
     int64_t arm_rows() const { return arm_rows_ > 0 ? arm_rows_ : min_rows_; }
     size_t  n_layers() const { return layers_.size(); }
-    /* Whether the last trunk pass armed (copied its pooled experts through the ring). A draft
-     * pass leaves it unchanged. */
+    /* Brilliance (the Hy4-flash port's pacing, Engine::step): whether the last trunk pass armed
+     * (copied its pooled experts through the ring). A draft pass leaves it unchanged. Upstream
+     * dropped it in 2.4.0; Brilliance keeps it. */
     bool    staged() const { return staged_; }
     static constexpr int32_t lead() { return kLead; }
 

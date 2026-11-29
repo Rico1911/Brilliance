@@ -111,6 +111,7 @@ public:
     rad_weight  decl_weight  (const char* name, const RadWeightDecl* d);
     int         weight_encoding(const char* source, RadEncoding* out, int64_t* shape,
                                 uint32_t* rank);
+    int         weight_pad_cols(const char* name, int64_t stored_cols);
     rad_buf     decl_buffer  (const char* name, const RadBufDecl* d);
     rad_kvgroup decl_kv_group(const char* name, const RadKVGroupDecl* d);
     int64_t     kv_block_size(rad_kvgroup g);
@@ -153,6 +154,11 @@ public:
     int weight_shard_span(rad_weight w, int64_t lo, int64_t hi);
     int weight_shard_span_parts(rad_weight w, const int64_t* lo, const int64_t* hi,
                                 const int64_t* total, int n);
+    int weight_row_order(rad_weight w, const int32_t* order, int64_t n);
+    int expert_profile(int layer, float* share, int64_t n) const;
+    /* --expert-profile's entries (layer, model-wide expert, share), which rad_expert_profile hands
+     * the plugin. Set before the plugin declares; the caller keeps them alive. Null: none. */
+    void set_expert_profile(const RadFileProfile* p, int64_t n) { profile_ = p; n_profile_ = n; }
     int kv_group_zero(rad_kvgroup g);
     int kv_group_dense_read(rad_kvgroup g);
     int kv_group_replicated(rad_kvgroup g);
@@ -255,8 +261,14 @@ private:
     /* The model's answers, cached per source: a routed model declares each expert's codes and
      * scales as two weights over one source, and a checkpoint lookup walks the name map. */
     WeightSourceFn sources_;
+    const RadFileProfile* profile_ = nullptr;
+    int64_t n_profile_ = 0;
     std::unordered_map<std::string, std::pair<int, WeightSource>> source_cache_;
     int lookup_source(const std::string& name, WeightSource* out);
+
+    /* rad_weight_pad_cols: declared (scoped) weight name -> the one stored column count its
+     * declaration may be zero-padded from at load. */
+    std::unordered_map<std::string, int64_t> pad_cols_;
 
     BufPlanReport bufrep_;
 };

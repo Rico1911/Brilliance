@@ -31,6 +31,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <tuple>
 
 /* ==================================================================== the recording builder */
 namespace rad_fake {
@@ -55,6 +56,8 @@ struct RecWeight {
     int             n_part_spans = 0;
     int64_t         part_lo[RAD_MAX_ROW_PARTS] = {0}, part_hi[RAD_MAX_ROW_PARTS] = {0};
     int64_t         part_total[RAD_MAX_ROW_PARTS] = {0};
+    /* rad_weight_row_order: declared row i is stored row row_order[i]; empty is stored order. */
+    std::vector<int32_t> row_order;
 };
 struct RecBuf    { std::string name; RadBufDecl    d{}; };
 struct RecOp {
@@ -73,7 +76,7 @@ struct RecMap {
     std::vector<int>         src_index;   /* RadNameMap::src_index, one per source */
 };
 struct RecKV    { std::string name; RadKVGroupDecl d{}; bool zero = false; bool replicated = false;
-                  bool dense = false; size_t at = 0; /* ops declared before it */ };
+                  bool dense = false; size_t decl_op = 0; size_t at = 0; /* ops declared before it */ };
 struct RecIssue {
     rad_op                  op = 0;
     std::vector<RadOperand> opd;
@@ -134,6 +137,9 @@ struct RadBuilder {
     rad_buf        drafter_parents = 0;
     /* The routing counts' table (rad_route_table), 0 when the plugin declared none. */
     rad_buf        route_table = 0;
+    /* What rad_expert_profile answers: layer -> each model expert's share; a layer absent is
+     * RAD_E_NOTFOUND. Set by a test before the declare. */
+    std::map<int, std::vector<float>> expert_profile;
 
     /* The buffers named to rad_buf_concurrent: the ones a second lane touches. */
     std::vector<rad_buf> concurrent;
@@ -162,6 +168,8 @@ struct RadBuilder {
      * means no model, so every weight is plain in its declared dtype. */
     std::vector<std::pair<std::string, RadEncoding>> encs;
     std::map<std::string, std::vector<int64_t>> shapes;  /* optional unsharded shapes by exact name */
+    /* rad_weight_pad_cols: weight name -> the stored column count it may be padded from. */
+    std::map<std::string, int64_t> pad_cols;
 
     const RecOp* op_of(rad_op h) const { return h ? &ops[h - 1] : nullptr; }
 };
@@ -231,6 +239,11 @@ extern "C" int rad_weight_encoding(RadBuilder* b, const char* source, RadEncodin
     }
     return RAD_E_NOTFOUND;
 }
+extern "C" int rad_weight_pad_cols(RadBuilder* b, const char* name, int64_t stored_cols) {
+    if (!b || !name || !*name || stored_cols <= 0) return RAD_E_INVAL;
+    b->pad_cols[name] = stored_cols;
+    return RAD_OK;
+}
 extern "C" rad_buf rad_decl_buffer(RadBuilder* b, const char* name, const RadBufDecl* d) {
     b->bufs.push_back({name, *d});
     return (rad_buf)b->bufs.size();
@@ -291,7 +304,7 @@ extern "C" int rad_op_declared(RadBuilder* b, const char* op) {
 
 extern "C" rad_kvgroup rad_decl_kv_group(RadBuilder* b, const char* name,
                                          const RadKVGroupDecl* d) {
-    RecKV k{name, *d, false};
+    RecKV k{name, *d, false, false, false, b->ops.size()};
     k.at = b->ops.size();
     b->kv_groups.push_back(k);
     return (rad_kvgroup)b->kv_groups.size();
@@ -317,7 +330,25 @@ static int64_t fake_kv_block(const RadBuilder* b, rad_kvgroup g) {
     return 0;
 }
 
-extern "C" int64_t rad_kv_block_size(RadBuilder* b, rad_kvgroup g) { return fake_kv_block(b, g); }
+extern "C" int64_t rad_kv_block_size(RadBuilder* b, rad_kvgroup g) {
+    /* Brilliance: a test that sets kv_block_by_consumer takes the block size of the op that
+     * consumes the group (fake_kv_block); otherwise upstream's scan of the group's own ops. */
+    if (b && b->kv_block_by_consumer) return fake_kv_block(b, g);
+    if (b && g > 0 && g <= b->kv_groups.size()) {
+        const size_t begin = b->kv_groups[g - 1].decl_op;
+        const size_t end = g < b->kv_groups.size() ? b->kv_groups[g].decl_op : b->ops.size();
+        for (size_t i = begin; i < end; ++i) {
+            if (b->ops[i].op == "attn_paged" || b->ops[i].op == "attn_paged_sink" ||
+                b->ops[i].op == "attn_paged_tree")
+                return b->kv_block;
+            for (const auto& p : b->ops[i].p) {
+                if (p.key == "block_size" && p.kind == RAD_P_INT && p.ival > 0)
+                    return p.ival;
+            }
+        }
+    }
+    return b ? b->kv_block : 0;
+}
 
 extern "C" int64_t rad_kv_layer_bytes(RadBuilder* b, rad_kvgroup g) {
     if (!b || !g || g > b->kv_groups.size()) return 0;
@@ -484,6 +515,27 @@ extern "C" int rad_weight_shard_span_parts(RadBuilder* b, rad_weight w, const in
         rw.part_total[g] = total[g];
     }
     rw.n_part_spans = n;
+    return RAD_OK;
+}
+extern "C" int rad_weight_row_order(RadBuilder* b, rad_weight w, const int32_t* order,
+                                    int64_t n) {
+    if (!b || w == 0 || w > b->weights.size() || !order) return RAD_E_INVAL;
+    RecWeight& rw = b->weights[w - 1];
+    if (rw.d.shard != RAD_SHARD_NONE || rw.d.rank < 1 || n != rw.d.shape[0]) return RAD_E_SHAPE;
+    std::vector<uint8_t> seen((size_t)n, 0);
+    for (int64_t i = 0; i < n; ++i) {
+        if (order[i] < 0 || order[i] >= n || seen[(size_t)order[i]]) return RAD_E_INVAL;
+        seen[(size_t)order[i]] = 1;
+    }
+    rw.row_order.assign(order, order + n);
+    return RAD_OK;
+}
+extern "C" int rad_expert_profile(RadBuilder* b, int layer, float* share, int64_t n) {
+    if (!b || !share || n < 0) return RAD_E_INVAL;
+    for (int64_t e = 0; e < n; ++e) share[e] = 0.0f;
+    auto it = b->expert_profile.find(layer);
+    if (it == b->expert_profile.end()) return RAD_E_NOTFOUND;
+    for (int64_t e = 0; e < n && e < (int64_t)it->second.size(); ++e) share[e] = it->second[(size_t)e];
     return RAD_OK;
 }
 extern "C" int rad_kv_group_zero(RadBuilder* b, rad_kvgroup g) {
@@ -1296,6 +1348,151 @@ std::vector<const RadCtx*> view(const std::vector<std::unique_ptr<RadCtx>>& v) {
     for (const auto& c : v) p.push_back(c.get());
     return p;
 }
+
+/* Ctx::lane1_ rule 3 (abi/rad_runtime.h): every buffer an issue on the second lane reads or
+ * writes is named to rad_buf_concurrent, or lives the whole program anyway (PERSIST, DERIVED, no
+ * declared use). The planner packs transients from one linear order, so an unnamed transient the
+ * second lane touches may share bytes with one lane 0 uses at the same time (#282). One finding a
+ * buffer, by name. */
+std::vector<std::string> lane1_unnamed(const RadBuilder& b, const std::vector<const RadCtx*>& passes) {
+    const std::vector<Live> L = liveness(b);
+    const std::set<rad_buf> conc(b.concurrent.begin(), b.concurrent.end());
+    std::set<rad_buf> seen;
+    std::vector<std::string> bad;
+    for (const RadCtx* c : passes)
+        for (const RecIssue& is : c->issues) {
+            if (is.lane != 1) continue;
+            for (const RadOperand& od : is.opd) {
+                if (od.kind != RAD_OPK_BUF || od.handle == 0 || od.handle > b.bufs.size()) continue;
+                const rad_buf h = od.handle;
+                if (!L[h].transient || !L[h].planned || conc.count(h) || !seen.insert(h).second)
+                    continue;
+                const RecOp* o = b.op_of(is.op);
+                bad.push_back("'" + b.bufs[h - 1].name + "' is touched on lane 1 (" +
+                              (o ? o->op : std::string("?")) + ") and not named concurrent");
+            }
+        }
+    return bad;
+}
+
+/* The elements [lo, hi) of its buffer an operand spans: rows from its offset at the declared row
+ * pitch (a column slice keeps the pitch, so it is counted as its whole rows), or the declared
+ * extent from the offset when it names no rows. */
+inline void operand_span(const RadBufDecl& d, const RadOperand& o, int64_t& lo, int64_t& hi) {
+    int64_t pitch = 1, total = d.rank ? d.shape[0] : 1;
+    for (uint32_t k = 1; k < d.rank; ++k) pitch *= d.shape[k];
+    total *= pitch;
+    lo = o.offset;
+    hi = o.rows > 0 ? o.offset + o.rows * pitch : total;
+    if (o.rows > 0 && o.cols > 0) lo -= o.offset % pitch;   /* the slice's first row, whole */
+}
+
+/* P-17: the two lanes' issues that may run at once, touching the same elements of one buffer with
+ * at least one of them writing it. Lane 1's issue i runs after every lane-0 issue before the last
+ * join 0 -> 1 recorded ahead of it; lane 0's issue j after every lane-1 issue before the last join
+ * 1 -> 0 ahead of it; any other pair overlaps in time. A write is a buffer the op declares it
+ * writes. lane1_unnamed covers the planner's byte sharing; this covers the rows the pieces
+ * themselves hand between the lanes (an attention piece writing rows a junction piece beside it
+ * reads, #301). One finding a buffer and op pair, by name. */
+std::vector<std::string> lane_races(const RadBuilder& b, const std::vector<const RadCtx*>& passes) {
+    std::vector<std::string> bad;
+    std::set<std::string> said;
+    for (const RadCtx* c : passes) {
+        const size_t n = c->issues.size();
+        std::vector<size_t> fork(n, 0), join(n, 0);   /* the last join 0->1 / 1->0 at or before i */
+        size_t f = 0, jn = 0, k = 0;
+        for (size_t i = 0; i < n; ++i) {
+            for (; k < c->joins.size() && c->joins[k].at <= i; ++k) {
+                if (c->joins[k].from == 0 && c->joins[k].to == 1) f = c->joins[k].at;
+                if (c->joins[k].from == 1 && c->joins[k].to == 0) jn = c->joins[k].at;
+            }
+            fork[i] = f;
+            join[i] = jn;
+        }
+        auto touches = [&](const RecIssue& is, std::vector<std::tuple<rad_buf, int64_t, int64_t, bool>>& v) {
+            v.clear();
+            const RecOp* o = b.op_of(is.op);
+            for (const RadOperand& od : is.opd) {
+                if (od.kind != RAD_OPK_BUF || od.handle == 0 || od.handle > b.bufs.size()) continue;
+                int64_t lo, hi;
+                operand_span(b.bufs[od.handle - 1].d, od, lo, hi);
+                const bool w = o && std::find(o->writes.begin(), o->writes.end(), od.handle) != o->writes.end();
+                v.emplace_back(od.handle, lo, hi, w);
+            }
+        };
+        std::vector<std::tuple<rad_buf, int64_t, int64_t, bool>> a, z;
+        for (size_t i = 0; i < n; ++i) {
+            if (c->issues[i].lane != 1) continue;
+            touches(c->issues[i], a);
+            for (size_t j = fork[i]; j < n; ++j) {
+                if (c->issues[j].lane != 0 || join[j] > i) continue;
+                touches(c->issues[j], z);
+                for (const auto& x : a)
+                    for (const auto& y : z) {
+                        if (std::get<0>(x) != std::get<0>(y) || !(std::get<3>(x) || std::get<3>(y))) continue;
+                        if (std::get<1>(x) >= std::get<2>(y) || std::get<1>(y) >= std::get<2>(x)) continue;
+                        const RecOp* o1 = b.op_of(c->issues[i].op);
+                        const RecOp* o0 = b.op_of(c->issues[j].op);
+                        const std::string m = "'" + b.bufs[std::get<0>(x) - 1].name + "': lane 1 (" +
+                                              (o1 ? o1->op : std::string("?")) + ", elements " +
+                                              std::to_string(std::get<1>(x)) + ".." + std::to_string(std::get<2>(x)) +
+                                              ") beside lane 0 (" + (o0 ? o0->op : std::string("?")) +
+                                              ", elements " + std::to_string(std::get<1>(y)) + ".." +
+                                              std::to_string(std::get<2>(y)) + ")";
+                        if (said.insert(m).second) bad.push_back(m);
+                    }
+            }
+        }
+    }
+    return bad;
+}
+
+/* P-17: the step's small integer launches replayed on the host (`fill`, `sub_i32`), so a test can
+ * read what a device bound operand holds when an attention piece reads it. A raw operand reads the
+ * kit's host array it points at; a buffer operand the replayed contents (zero before any write). */
+struct IntReplay {
+    std::map<rad_buf, std::vector<int64_t>> mem;
+    int64_t at(const RadBuilder& b, const RadOperand& o, int64_t k) const {
+        if (o.kind == RAD_OPK_RAW) return o.raw ? ((const int32_t*)o.raw)[k] : 0;
+        if (o.kind != RAD_OPK_BUF) return 0;
+        auto it = mem.find(o.handle);
+        const int64_t e = o.offset + k;
+        (void)b;
+        return it != mem.end() && e >= 0 && e < (int64_t)it->second.size() ? it->second[(size_t)e] : 0;
+    }
+    std::vector<int64_t>& buf(const RadBuilder& b, rad_buf h) {
+        auto& v = mem[h];
+        if (v.empty()) {
+            int64_t total, lo;
+            operand_span(b.bufs[h - 1].d, RAD_B(h), lo, total);
+            v.assign((size_t)total, 0);
+        }
+        return v;
+    }
+    /* Replays issues [0, upto) of `c`. */
+    void run(const RadBuilder& b, const RadCtx& c, size_t upto) {
+        for (size_t i = 0; i < upto && i < c.issues.size(); ++i) {
+            const RecIssue& is = c.issues[i];
+            const RecOp* o = b.op_of(is.op);
+            if (!o) continue;
+            if (o->op == "fill" && !is.opd.empty() && is.opd[0].kind == RAD_OPK_BUF) {
+                int64_t lo, hi;
+                operand_span(b.bufs[is.opd[0].handle - 1].d, is.opd[0], lo, hi);
+                auto& v = buf(b, is.opd[0].handle);
+                for (int64_t e = lo; e < hi && e < (int64_t)v.size(); ++e) v[(size_t)e] = 0;
+            } else if (o->op == "sub_i32" && is.opd.size() >= 3 && is.opd[2].kind == RAD_OPK_BUF) {
+                const RadOperand &x = is.opd[0], &s = is.opd[1], &y = is.opd[2];
+                int64_t lo, hi;
+                operand_span(b.bufs[y.handle - 1].d, y, lo, hi);
+                const int64_t s0 = at(b, s, 0);
+                std::vector<int64_t> vals;
+                for (int64_t k = 0; k < hi - lo; ++k) vals.push_back(at(b, x, k) - s0);
+                auto& v = buf(b, y.handle);
+                for (int64_t k = 0; k < hi - lo && lo + k < (int64_t)v.size(); ++k) v[(size_t)(lo + k)] = vals[(size_t)k];
+            }
+        }
+    }
+};
 
 /* The lint as a check: every finding is printed, and the step passes only with none. */
 size_t report_lint(const std::vector<std::string>& f) {

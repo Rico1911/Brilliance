@@ -288,6 +288,24 @@ models:
     override-add-bos: true
     # weight-prefetch off: not measured at TP4; same host-staged collective path as TP2, where an A/B (prefetch-ab, 2026-11-22) measured update p50 18.2 -> 13.1 ms, combined decode +37%, greedy output identical. The G6 gate measures it.
     weight-prefetch: off
+  ernie55-4card:              # profiles/ernie55-4card.yaml (its model: ernie-5.5-flash), 4 cards
+    model: D:/models/hf/gostar77/ernie-5.5-flash-iq8r-dspark-radiance/ernie55-iq8r-dspark.rad
+    tp: 4
+    tp-wire: exact
+    p2p: off
+    placement: expert_tiered
+    host-pool-mib: 18432
+    weights-disk-tier: true
+    expert-ram-mib: 49152
+    max-num-seqs: 1
+    max-model-len: 16384
+    max-num-batched-tokens: 2048
+    prefix-cache-mib: 2048
+    override-chat-template: D:/models/hf/gostar77/ernie-5.5-flash-iq8r-dspark-radiance/ernie55-chat-template.jinja
+    num-speculative-tokens: 0
+    deterministic: true
+    # weight-prefetch off: the setting this profile was checked with, as the other host-tiered profiles; not measured for this model.
+    weight-prefetch: off
   flashnext-4card:              # profiles/flashnext-4card.yaml (its model: qwen3.8-next-flash), 4 cards
     model: D:/models/hf/StillDeadcode/qwen3.8-next-flash-iqr-v4/qwen3.8-next-flash-iqr-v4.rad
     tp: 4

@@ -69,10 +69,10 @@ struct Ds41Vision {
             !std::isfinite(theta_m) || !(eps_m > 0) || !std::isfinite(eps_m))
             return RAD_E_INVAL;
         hd = width / heads;
-        patch_dim = 3 * 1 * ps * ps;          /* temporal_patch_size 1: an image is one plane */
+        const int64_t raw_dim = 3 * 1 * ps * ps;   /* temporal_patch_size 1: an image is one plane */
         /* gemm_nt_bias's device kernel stages 8-wide; 588 is not a multiple of 8, and the host
          * fallback reads the device pixel pointer and faults. Four zero columns make K legal. */
-        patch_dim = (patch_dim + 7) & ~7;
+        patch_dim = (raw_dim + 7) & ~7;
         theta = (float)theta_m;
         eps = (float)eps_m;
         const int64_t mm = merge * merge, max_seg = ctx->max_enc_patches;
@@ -127,6 +127,12 @@ struct Ds41Vision {
                       {from}, {to});
         };
 
+        /* A container may hold the patch weight padded to patch_dim (bakon3's) or as the
+         * checkpoint has it, [width, raw_dim] (mikoskinen's EXL3 build): the loader pads the
+         * latter with zero columns, which meet the processor's zero pixel columns. Only this
+         * weight and only from raw_dim; any other stored width is still refused. */
+        if (raw_dim != patch_dim)
+            RAD_ARCH_TRY(rad_weight_pad_cols(b, nm.f("v.patch.weight"), raw_dim));
         patch = weight(nm.f("v.patch.weight"), nm.ckpt("vision.patch_embed.proj.weight"), RAD_BF16,
                        {width, patch_dim}, grp_model());
         patch_b = weight(nm.f("v.patch.bias"), nm.ckpt("vision.patch_embed.proj.bias"), RAD_BF16,

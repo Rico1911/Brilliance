@@ -1,11 +1,11 @@
-# Brilliance 0.3.2 for Windows
+# Brilliance 0.3.3 for Windows
 
-A Windows build of [Radiance](https://codeberg.org/StillDeadcode/radiance) 2.3 on its native HIP
-backend, for **Radeon AI PRO R9700** cards. This is Brilliance 0.3.2: Radiance 2.3 underneath, and
-every model it lists checked again on it. New in 0.3.2: Inkling 2 Mini in its IQR-V4 form,
-Flash-Next on one card and Hy4-flash u4 on two and four cards (previews), and profiles for the
-embedding, transcription, rerank and SDXL models. 0.3.0 was the fork's first stable release, after
-five alpha previews.
+A Windows build of [Radiance](https://codeberg.org/StillDeadcode/radiance) 2.4 on its native HIP
+backend, for **Radeon AI PRO R9700** cards. This is Brilliance 0.3.3, on Radiance 2.4 and faster on
+four cards: four-card Flash-Next prefill of long prompts is back at 0.3.1's speed, and the
+Hy4-flash four-card profiles turn on the pipelined prefill, about a third faster from 16K tokens.
+ERNIE-5.5-Flash-Preview runs on four cards as a slow preview (`ernie55-4card`). 0.3.0 was the fork's first
+stable release, after five alpha previews.
 Each model and layout carries its own status word: some are
 qualified, some soak-clean or supported, some previews, and some not yet qualified (`SUPPORT.md`
 has the table). The limits below apply.
@@ -317,7 +317,7 @@ and agents have not been checked; one that lets you set the base URL and model n
 
 Report bugs and ask questions about this Windows build in the issue tracker of
 github.com/adamczhang/Brilliance, after checking `SUPPORT.md`'s known issues. Include the release
-(`0.3.2`, or the commit in `MANIFEST.json`), the Adrenalin driver version, the cards and
+(`0.3.3`, or the commit in `MANIFEST.json`), the Adrenalin driver version, the cards and
 the `-Bus` you gave, the profile and anything you changed in it, the exact command (with any key
 removed) and the server's log from its start to the failure. For a server that stopped making
 progress, read it with `bin\brl-stacks.exe` first (`tools\STACKS.md`) and attach what it prints.
@@ -349,7 +349,7 @@ Upstream Radiance (codeberg.org/StillDeadcode/radiance) is for problems its Linu
     `Host` header unchanged (nginx rewrites it by default: add `proxy_set_header Host $host;`). A proxy
     that rewrites it to the server's address makes its remote clients the local operator. Put TLS at
     the proxy; the key is not encrypted on its own.
-- **Windows service (preview in 0.3.2).** Host tests and dry runs cover setup and simulated
+- **Windows service (preview in 0.3.3).** Host tests and dry runs cover setup and simulated
   service controls, plus health, API-key and stop checks in console mode with no model loaded.
   Elevated Service Control Manager (SCM) install, key file permissions (ACL), graceful stop
   and detachment, boot and preshutdown, reinstall, and one-restart recovery remain unverified.
@@ -552,7 +552,7 @@ The [known-issue table](SUPPORT.md#known-issues) records each Windows support li
     `BRILLIANCE_H264_ENCODER=h264_mf` to select the tested encoder. `h264_amf` encodes on the first
     display adapter Windows lists, which can be the AMD integrated GPU.
     [RC4 evidence](SUPPORT.md#alpha5-rc4-qualification)
-  - **Speech synthesis (TTS) is not supported** in 0.3.2: `/v1/audio/speech` answers 501 ("not
+  - **Speech synthesis (TTS) is not supported** in 0.3.3: `/v1/audio/speech` answers 501 ("not
     supported in this build"). Music generation, on the same endpoint, is not served either.
   - **Image generation** works (`SUPPORT.md`).
 - **No peer-to-peer access between cards on Windows.** Multi-card collectives pass through pinned

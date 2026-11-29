@@ -1884,6 +1884,273 @@ TEST(a_sizing_declare_at_four_ranks_matches_with_the_pipeline_on_and_off) {
     }
 }
 
+/* #282: the pipelined prefill, run card-less. With the floor and the cut moved to the GEMMs' 64-row
+ * grain (RADIANCE_HY4_PIPE_MIN / _ROWS), a 128-row fresh prefill cuts 64 + 64, the shape a served
+ * 4096-row chunk takes at 2048 + 2048. The int8 recipe makes the junctions write the G-3b codes the
+ * feed-forward's and the attention's input linears read. Checked against the same graph declared
+ * with the pipeline off (the same ops, the sizing test above):
+ *  - every junction piece carries every buffer the whole step's issue of that op carries: a piece
+ *    without the codes left the linears behind it reading stale ones (on-card: long prompts off
+ *    topic, and different from run to run);
+ *  - every buffer an issue on the second lane touches is named concurrent (lane1_unnamed): the last
+ *    junction's pieces wrote `final_hidden` there unnamed, into bytes lane 0's arms could hold;
+ *  - the piped step is lint clean;
+ *  - a cut whose second piece is under the floor does not pipe (96 rows: 64 + 32), the gate's
+ *    both-pieces rule (it used to check the first piece only, so 1984 rows piped as 1024 + 960). */
+/* A buffer's handle by its declared name, 0 for none. */
+rad_buf buf_handle(const RadBuilder& b, const std::string& name) {
+    for (size_t i = 0; i < b.bufs.size(); ++i)
+        if (b.bufs[i].name == name) return (rad_buf)(i + 1);
+    return 0;
+}
+void pipe_i8_encs(RadBuilder* b) {
+    bf16_encs(b);   /* only the replicated linears int8: a rank's shard of the others is too narrow */
+    b->encs.insert(b->encs.begin(), { { "ffn_latent_in", enc_i8(true) }, { "attn_q_a.", enc_i8(true) } });
+}
+TEST(the_pipelined_prefill_pieces_are_the_whole_steps_junctions) {
+    const bool g3 = g3_fusions;
+    g3_fusions = true;
+    setenv("RADIANCE_HY4_PIPE_MIN", "64", 1);
+    setenv("RADIANCE_HY4_PIPE_ROWS", "64", 1);
+    auto declare = [](RadBuilder& b, MetaKV& mk, int world, bool pipe) {
+        if (pipe) setenv("RADIANCE_HY4_PIPE", "1", 1);
+        else unsetenv("RADIANCE_HY4_PIPE");
+        pipe_i8_encs(&b);
+        RadBuildCtx ctx = build_ctx(0, world);
+        G3Env g3env;
+        const int rc = hyv4flash::declare(&b, mk.meta(), &ctx);
+        unsetenv("RADIANCE_HY4_PIPE");
+        return rc;
+    };
+    /* The buffers each issue of `op` names, unioned over its issues. */
+    auto bufs_of = [](const RadCtx& c, rad_op op) {
+        std::set<rad_buf> v;
+        for (const RecIssue& is : c.issues)
+            if (is.op == op)
+                for (const RadOperand& od : is.opd)
+                    if (od.kind == RAD_OPK_BUF && od.handle) v.insert(od.handle);
+        return v;
+    };
+    for (int world : { 2, 4 }) {
+        MetaKV mk = mini_meta(true, 128, 256);
+        RadBuilder whole, piped;
+        REQUIRE_EQ(declare(whole, mk, world, false), RAD_OK);
+        REQUIRE_EQ(declare(piped, mk, world, true), RAD_OK);
+        REQUIRE_EQ(whole.ops.size(), piped.ops.size());
+        REQUIRE(buf_handle(piped, "trunk_codes.junc_ffn_in.256.128.q8") != 0);
+        auto kw = kit(whole, {}, { 128 });
+        auto kp = kit(piped, {}, { 128 });
+        kw->b.positions_h = kw->pos.data();
+        kp->b.positions_h = kp->pos.data();
+        auto vw = run_passes(whole, hyv4flash::step, { kw.get() }, 0, world);
+        auto vp = run_passes(piped, hyv4flash::step, { kp.get() }, 0, world);
+        CHECK(steps_ok(vw));
+        CHECK_PASSES(piped, vp);
+        const RadCtx& cw = *vw[0];
+        const RadCtx& cp = *vp[0];
+        /* It piped: the junctions ran as 64-row pieces, their reductions on the second lane. */
+        int lane1 = 0, pieces = 0, junctions = 0;
+        for (const RecIssue& is : cp.issues) {
+            lane1 += is.lane == 1;
+            const RecOp* o = piped.op_of(is.op);
+            if (o && o->op == "rmsnorm_ihc_junction") pieces += is.n == 64;
+        }
+        CHECK(lane1 > 0);
+        CHECK(pieces > 0);
+        /* Every buffer a junction declares it writes is an operand of every piece's issue (the
+         * whole step's issue passes them all; the reads may differ, the chain's add having taken
+         * `b`). At four ranks the whole step runs the same op, so its operands are compared too
+         * (at two the whole step takes the fused twin, another op). */
+        for (const RecIssue& is : cp.issues) {
+            const RecOp* o = piped.op_of(is.op);
+            if (!o || o->op != "rmsnorm_ihc_junction") continue;
+            ++junctions;
+            std::set<rad_buf> got;
+            for (const RadOperand& od : is.opd)
+                if (od.kind == RAD_OPK_BUF) got.insert(od.handle);
+            for (rad_buf h : o->writes)
+                if (!got.count(h)) {
+                    fprintf(stderr, "    world %d: a %lld-row junction issue leaves out '%s'\n",
+                            world, (long long)is.n, piped.bufs[h - 1].name.c_str());
+                    CHECK(got.count(h) != 0);
+                }
+        }
+        for (size_t k = 0; k < whole.ops.size(); ++k) {
+            if (whole.ops[k].op != "rmsnorm_ihc_junction") continue;
+            const std::set<rad_buf> w = bufs_of(cw, (rad_op)(k + 1)), p = bufs_of(cp, (rad_op)(k + 1));
+            if (!w.empty()) CHECK(w == p);
+        }
+        CHECK(junctions > 0);
+        CHECK_EQ(report_lint(lane1_unnamed(piped, view(vp))), (size_t)0);
+        /* 96 rows cut 64 + 32: the second piece is under the floor, so the step runs whole. */
+        auto k96 = kit(piped, {}, { 96 });
+        k96->b.positions_h = k96->pos.data();
+        auto v96 = run_passes(piped, hyv4flash::step, { k96.get() }, 0, world);
+        CHECK_PASSES(piped, v96);
+        int l96 = 0, short96 = 0;
+        for (const RecIssue& is : v96[0]->issues) {
+            l96 += is.lane == 1;
+            const RecOp* o = piped.op_of(is.op);
+            if (o && o->op == "rmsnorm_ihc_junction") short96 += is.n != 96;
+        }
+        CHECK_EQ(l96, 0);
+        CHECK_EQ(short96, 0);
+    }
+    unsetenv("RADIANCE_HY4_PIPE_MIN");
+    unsetenv("RADIANCE_HY4_PIPE_ROWS");
+    g3_fusions = g3;
+}
+
+/* P-17 (#301): the attention core in the pipeline's two pieces (RADIANCE_HY4_PIPE_ATTN=1), run
+ * card-less at 128 rows cut 64 + 64, fresh (the sliding layer's dense form, the sparse layers'
+ * selection) and behind a 96-token cached prefix (the paged form), at two and four ranks:
+ *  - with the switch the declare is the same with the pipeline on and off, op for op (sizing), and
+ *    without it the bounds and their two launches are not declared at all;
+ *  - every attention launch of the step is a 64-row piece on lane 0, and lane 1 runs exactly what it
+ *    runs without the split (only junction pieces);
+ *  - each piece's bounds, replayed from the step's own integer launches (IntReplay), put its first
+ *    query at its own position: the paged form's `used - qlen` at positions[r0], the dense form's
+ *    `n - m` at key r0 over keys from row 0, the selection form's tables at row r0;
+ *  - no two issues the lanes may run at once touch the same elements with one writing (lane_races),
+ *    with the split and without; every buffer lane 1 touches is named (lane1_unnamed); lint clean;
+ *  - with the switch off the attention runs whole, as before. */
+TEST(the_attention_pieces_bound_each_piece_at_its_own_rows) {
+    const bool g3 = g3_fusions;
+    g3_fusions = true;
+    setenv("RADIANCE_HY4_PIPE_MIN", "64", 1);
+    setenv("RADIANCE_HY4_PIPE_ROWS", "64", 1);
+    auto declare = [](RadBuilder& b, MetaKV& mk, int world, bool pipe) {
+        if (pipe) setenv("RADIANCE_HY4_PIPE", "1", 1);
+        else unsetenv("RADIANCE_HY4_PIPE");
+        setenv("RADIANCE_HY4_PIPE_ATTN", "1", 1);   /* the bounds plane is declared with the switch */
+        pipe_i8_encs(&b);
+        RadBuildCtx ctx = build_ctx(0, world);
+        G3Env g3env;
+        const int rc = hyv4flash::declare(&b, mk.meta(), &ctx);
+        unsetenv("RADIANCE_HY4_PIPE");
+        unsetenv("RADIANCE_HY4_PIPE_ATTN");
+        return rc;
+    };
+    /* the rebased bounds plane's extent: the pieces' eight bounds ride behind its entries */
+    auto cu_rows = [](const RadBuilder& b) {
+        for (const RecBuf& r : b.bufs)
+            if (r.name.size() >= 10 && r.name.compare(r.name.size() - 10, 10, "cu_prefill") == 0)
+                return r.d.shape[0];
+        return (int64_t)0;
+    };
+    auto is_attn = [](const RecOp* o) {
+        return o && (o->op == "mla_attn_paged_sink" || o->op == "mla_attn_sel_sink" ||
+                     o->op == "attn_kv_sink");
+    };
+    auto pitch_of = [](const RadBuilder& b, rad_buf h) {
+        const RadBufDecl& d = b.bufs[h - 1].d;
+        int64_t p = 1;
+        for (uint32_t k = 1; k < d.rank; ++k) p *= d.shape[k];
+        return p;
+    };
+    auto lane1_ops = [](const RadCtx& c) {
+        std::vector<std::pair<rad_op, int64_t>> v;
+        for (const RecIssue& is : c.issues)
+            if (is.lane == 1) v.emplace_back(is.op, is.n);
+        return v;
+    };
+    for (int world : { 2, 4 })
+        for (int32_t prefix : { 0, 96 }) {
+            MetaKV mk = mini_meta(true, 128, 256);
+            RadBuilder whole, piped;
+            REQUIRE_EQ(declare(whole, mk, world, false), RAD_OK);
+            REQUIRE_EQ(declare(piped, mk, world, true), RAD_OK);
+            REQUIRE_EQ(whole.ops.size(), piped.ops.size());
+            REQUIRE_EQ(whole.bufs.size(), piped.bufs.size());
+            REQUIRE(cu_rows(piped) > 8);
+            auto run = [&](bool split) {
+                if (split) setenv("RADIANCE_HY4_PIPE_ATTN", "1", 1);
+                else unsetenv("RADIANCE_HY4_PIPE_ATTN");
+                auto k = kit(piped, {}, { 128 }, prefix);
+                k->b.positions_h = k->pos.data();
+                auto v = run_passes(piped, hyv4flash::step, { k.get() }, 0, world);
+                unsetenv("RADIANCE_HY4_PIPE_ATTN");
+                return std::make_pair(std::move(k), std::move(v));
+            };
+            auto off = run(false);
+            auto on = run(true);
+            CHECK_PASSES(piped, off.second);
+            CHECK_PASSES(piped, on.second);
+            const RadCtx& c0 = *off.second[0];
+            const RadCtx& c1 = *on.second[0];
+            const Kit& kt = *on.first;
+            /* the attention launches: whole without the switch, 64-row pieces on lane 0 with it */
+            int whole_attn = 0, pieces = 0, wrong = 0;
+            for (const RecIssue& is : c0.issues)
+                if (is_attn(piped.op_of(is.op))) whole_attn += is.n == 128;
+            CHECK(whole_attn > 0);
+            IntReplay rep;
+            rep.run(piped, c1, c1.issues.size());
+            std::map<rad_op, int64_t> sel_base;
+            for (const RecIssue& is : c1.issues) {
+                const RecOp* o = piped.op_of(is.op);
+                if (!is_attn(o)) continue;
+                if (is.n != 64 || is.lane != 0) {
+                    ++wrong;
+                    continue;
+                }
+                ++pieces;
+                const RadOperand& out = is.opd.back();
+                const int64_t r0 = out.offset / pitch_of(piped, out.handle);
+                CHECK(r0 == 0 || r0 == 64);
+                const RadOperand& q = is.opd[0];
+                CHECK_EQ(q.offset / pitch_of(piped, q.handle), r0);
+                if (o->op == "mla_attn_paged_sink") {
+                    const int64_t qlen = rep.at(piped, is.opd[5], 1) - rep.at(piped, is.opd[5], 0);
+                    const int64_t first = rep.at(piped, is.opd[4], 0) - qlen;
+                    CHECK_EQ(qlen, (int64_t)64);
+                    if (first != kt.pos[(size_t)r0])
+                        fprintf(stderr, "    world %d prefix %d: paged piece at row %lld sees position %lld, "
+                                "not %d\n", world, prefix, (long long)r0, (long long)first, kt.pos[(size_t)r0]);
+                    CHECK_EQ(first, (int64_t)kt.pos[(size_t)r0]);
+                } else if (o->op == "attn_kv_sink") {
+                    const int64_t m = rep.at(piped, is.opd[3], 1) - rep.at(piped, is.opd[3], 0);
+                    const int64_t nk = rep.at(piped, is.opd[4], 1) - rep.at(piped, is.opd[4], 0);
+                    CHECK_EQ(prefix, 0);
+                    CHECK_EQ(m, (int64_t)64);
+                    CHECK_EQ(nk - m, r0);
+                    CHECK_EQ(is.opd[1].offset, (int64_t)0);
+                    CHECK(is.opd[1].rows >= nk);
+                } else {
+                    /* the selection's tables at the piece's rows: `len` a row each, `sel` at its
+                     * window's base (P-09) plus r0 rows */
+                    CHECK_EQ(is.opd[4].offset, r0);
+                    const int64_t K = pitch_of(piped, is.opd[3].handle);
+                    if (!r0) sel_base[is.op] = is.opd[3].offset;
+                    else CHECK_EQ(is.opd[3].offset, sel_base[is.op] + r0 * K);
+                }
+            }
+            CHECK_EQ(wrong, 0);
+            CHECK_EQ(pieces, 2 * whole_attn);
+            CHECK(lane1_ops(c1) == lane1_ops(c0));
+            CHECK(!lane1_ops(c1).empty());
+            CHECK_EQ(report_lint(lane_races(piped, view(off.second))), (size_t)0);
+            CHECK_EQ(report_lint(lane_races(piped, view(on.second))), (size_t)0);
+            CHECK_EQ(report_lint(lane1_unnamed(piped, view(on.second))), (size_t)0);
+            /* last: a declare replaces the model the step runs */
+            {
+                RadBuilder plain;
+                setenv("RADIANCE_HY4_PIPE", "1", 1);
+                pipe_i8_encs(&plain);
+                RadBuildCtx ctx = build_ctx(0, world);
+                G3Env g3env;
+                REQUIRE_EQ(hyv4flash::declare(&plain, mk.meta(), &ctx), RAD_OK);
+                unsetenv("RADIANCE_HY4_PIPE");
+                CHECK_EQ(cu_rows(plain) + 8, cu_rows(piped));
+                CHECK_EQ(plain.bufs.size(), piped.bufs.size());
+                CHECK_EQ(plain.ops.size() + 2, piped.ops.size());
+            }
+        }
+    unsetenv("RADIANCE_HY4_PIPE_MIN");
+    unsetenv("RADIANCE_HY4_PIPE_ROWS");
+    g3_fusions = g3;
+}
+
 /* The Engram table as E4M3 rows under a bf16 or an f32 scale a row (hy4-flash-bf16.recipe,
  * hy4-flash-bf16-f32.recipe): the scale view at the stored dtype, no runtime round trip. */
 TEST(the_engram_table_takes_a_bf16_or_an_f32_row_scale) {

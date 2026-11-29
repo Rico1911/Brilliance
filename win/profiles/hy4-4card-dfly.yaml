@@ -18,13 +18,23 @@
 #                                 it, as the reference Linux runs serve the model. Drafting doubles a
 #                                 single code stream's decode and costs some aggregate at 4-8 streams.
 #   tp-wire: exact, p2p: off      the collectives carry exact bf16 through pinned host memory (no
-#                                 peer-to-peer on Windows). The iHC junction runs unfused on Windows.
+#                                 peer-to-peer on Windows). The iHC junction runs as one launch
+#                                 (RADIANCE_HY4_JUNCTION=1 below); its fused all-reduce twin is not
+#                                 built on Windows.
 #   ngram-placement: disk         the 60.24 GiB Engram tables stay in the container's file mapping;
 #                                 each step reads the rows it needs on the host, prefetched.
 #   mm-max-patches: 0             text only: the vision tower is not served.
 #   kernels: libr4d,libavx,spechub  the card kernels, the host library, and the drafter's coupling.
 #
-# Do not set RADIANCE_HY4_PIPE (the pipelined prefill): it gave wrong long-context answers.
+# Pipelined prefill, on by default since 0.3.3 (the brilliance-env line below): each 4,096-row
+# prefill chunk runs as two 2,048-row pieces (a 2,048-row chunk as 1,024 + 1,024), one piece's
+# junction and attention junction on the second lane beside the other piece's work. Measured with
+# BetterBench (2026-11-29, each R9700 at -20% power / -50 mV / VRAM 2518 MHz): 4,492 tok/s prefill
+# at 32K against 3,380 in 0.3.2 (+33%; +32-33% from 16K to 64K), the pipe together with 0.3.3's
+# four-card reduction fix, and no slower decode. Greedy text can differ from the unpiped
+# run at near-ties; every planted fact in the long-context checks stayed right. To turn it off for
+# a start: -Env RADIANCE_HY4_PIPE=0.
+# brilliance-env: RADIANCE_HY4_JUNCTION=1,RADIANCE_HY4_PIPE=1,RADIANCE_HY4_PIPE_ATTN=1
 #
 #   .\serve.ps1 hy4-4card-dfly -Fetch     fetch the model if it is not whole, then serve it
 #   .\serve.ps1 hy4-4card-dfly

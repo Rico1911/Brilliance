@@ -16,6 +16,7 @@ operator has replaced them).
 | MiniCPM5-2B | Apache 2.0 | `/terms/licenses/apache-2.0` |
 | Inkling 2 Mini | Apache 2.0 | `/terms/licenses/apache-2.0`; Thinking Machines' Model Acceptable Use Policy: https://thinkingmachines.ai/model-acceptable-use-policy/ |
 | Hy4-flash | Tencent Hy License 1.0, Tencent (a separate licence for large MaaS businesses, Section 10) | `/terms/licenses/tencent-hy-1.0` |
+| ERNIE-5.5-Flash-Preview | Apache 2.0 (Baidu's release; gostar77's container is a quantised derivative under the same terms) | `/terms/licenses/apache-2.0` |
 | Qwen3-ASR 1.7B (transcription) | Apache 2.0 | `/terms/licenses/apache-2.0` |
 | Nemotron 3.5 Rerank 8B (rerank) | OpenMDW 1.1 | `/terms/licenses/openmdw-1.1`; NVIDIA's notice: `/terms/licenses/nemotron-3.5-rerank-notice` |
 | Gemma 4 31B and 12B | Apache 2.0 | `/terms/licenses/apache-2.0`; Google's licence page for Gemma: https://ai.google.dev/gemma/docs/gemma_4_license |

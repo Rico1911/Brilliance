@@ -9,7 +9,7 @@ server, the person or organisation that runs it, sets them and is responsible fo
 > models you do not serve, add your own terms, and set `terms-file:` under `server:` to your copy.
 > Then remove this note. Some model licences require whoever serves the model to other people to
 > pass the licence's use restrictions on to them as enforceable terms. The sections below carry
-> those restrictions for the models Brilliance 0.3.2 lists. Other licences set conditions on you,
+> those restrictions for the models Brilliance 0.3.3 lists. Other licences set conditions on you,
 > the operator, before you serve the model commercially: Qwen3.8-Flash-Next's licence is one
 > (its section below). Read those conditions before you serve the model to anyone.
 
@@ -44,6 +44,7 @@ The full text of each licence is at `/terms/licenses` on this server.
 | Qwen-Image 2.1 (pictures) | Qwen RESEARCH LICENSE AGREEMENT | Yes, below: non-commercial use only |
 | DeepSeek-V4.1-Flash-1017 | MIT | None |
 | Hy4-flash | Tencent Hy License 1.0 | Yes, below: a separate licence for large Model-as-a-Service businesses; the licence and notices kept with copies |
+| ERNIE-5.5-Flash-Preview | Apache 2.0 | None |
 
 ## LTX-2.5 (video)
 

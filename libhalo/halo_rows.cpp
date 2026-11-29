@@ -609,9 +609,11 @@ static const RadParamSpec pHcPlain[] = {
 static const RadOperandSpec oHcEnter[] = {
     { "x", RAD_OPD_IN, 0 }, { "h", RAD_OPD_OUT, 0 },
 };
+/* `eps_outside` (ERNIE-5.5's 1 / (sqrt(mean) + eps)), libr4d's positionally: only 0, the default
+ * rsqrt(mean + eps), is served here. */
 static const RadParamSpec pMhcPre[] = {
     P_INT("M"), P_INT("n"), P_INT("hc"), P_INT("iterations"), P_F64("eps"),
-    P_F64("hc_eps"), P_STR("dtype"),
+    P_F64("hc_eps"), P_INTO("eps_outside"), P_STR("dtype"),
 };
 static const RadOperandSpec oMhcPre[] = {
     {"h", RAD_OPD_IN, 0}, {"fn", RAD_OPD_WEIGHT, 0}, {"scale", RAD_OPD_WEIGHT, 0},
@@ -627,7 +629,7 @@ static const RadOperandSpec oMhcPrePartial[] = {
 };
 static const RadParamSpec pMhcPreFinish[] = {
     P_INT("M"), P_INT("n"), P_INT("hc"), P_INT("iterations"), P_F64("eps"),
-    P_F64("hc_eps"), P_INT("chunk"), P_STR("dtype"),
+    P_F64("hc_eps"), P_INT("chunk"), P_INTO("eps_outside"), P_STR("dtype"),
 };
 static const RadOperandSpec oMhcPreFinish[] = {
     {"part", RAD_OPD_IN, 0}, {"h", RAD_OPD_IN, 0}, {"scale", RAD_OPD_WEIGHT, 0},
@@ -873,7 +875,7 @@ static const RadOperandSpec oAllGather[] = {
 
 /* ------------------------------------------------------------------------------------- GEMM */
 static const RadParamSpec pGemmF32[] = { P_INT("M"), P_INT("N"), P_INT("K"), P_STR("dtype"),
-                                         P_INTO("weight_bf16") };
+                                         P_INTO("weight_bf16"), P_STRO("w_dtype") };
 static const RadParamSpec pGemmNt[] = {
     { "M",     RAD_P_INT, RAD_REQUIRED },
     { "N",     RAD_P_INT, RAD_REQUIRED },
@@ -1279,6 +1281,15 @@ static const RadParamSpec pQuantActFp8[] = {
     { "n",     RAD_P_INT, RAD_REQUIRED },
     { "group", RAD_P_INT, RAD_REQUIRED },
     { "dtype", RAD_P_STR, RAD_REQUIRED },
+};
+/* quant_act_fp8's, libr4d's positionally: `ue8m0` (power-of-two scales) is refused here; 0, the
+ * default, is served. */
+static const RadParamSpec pQuantActFp8Schema[] = {
+    { "M",     RAD_P_INT, RAD_REQUIRED },
+    { "n",     RAD_P_INT, RAD_REQUIRED },
+    { "group", RAD_P_INT, RAD_REQUIRED },
+    { "dtype", RAD_P_STR, RAD_REQUIRED },
+    { "ue8m0", RAD_P_INT, RAD_OPTIONAL },
 };
 static const RadOperandSpec oQuantActFp8[] = {
     { "x",     RAD_OPD_IN,  0 },
@@ -2047,8 +2058,11 @@ static const RadParamSpec pDsaPool[] = { P_INT("M"), P_INT("n"), P_INT("ratio"),
 static const RadParamSpec pMlaAttn[] = { P_INT("M"),      P_INT("latent_dim"), P_INT("heads"),
                                          P_INT("blocks"), P_INT("block_size"), P_F64("scale"),
                                          P_STR("dtype"),  P_STRO("kv_dtype") };
+/* w_stride and w_offset (ERNIE-5.5's asymmetric K|V rows), libr4d's positionally: only their
+ * defaults, 2 * head_dim and 0 (absorb) or head_dim (expand), are served here. */
 static const RadParamSpec pMlaProject[] = { P_INT("M"),          P_INT("heads"), P_INT("head_dim"),
-                                            P_INT("latent_dim"), P_STR("mode"),  P_STR("dtype") };
+                                            P_INT("latent_dim"), P_STR("mode"),  P_STR("dtype"),
+                                            P_INTO("w_stride"),  P_INTO("w_offset") };
 static const RadParamSpec pMlaAttnPaged[] = { P_INT("M"), P_INT("heads"), P_INT("latent_dim"),
                                               P_INT("rope_dim"), P_INT("block_size"), P_F64("scale"),
                                               P_STR("dtype") };
@@ -2295,6 +2309,10 @@ static const RadParamSpec pRope[] = {
     { "llama3_low",    RAD_P_F64, RAD_OPTIONAL },
     { "llama3_high",   RAD_P_F64, RAD_OPTIONAL },
     { "llama3_orig",   RAD_P_F64, RAD_OPTIONAL },
+    /* ERNIE-5.5's rotated tail and inverse rotation, libr4d's positionally: only 0 and 0 are
+     * served here. */
+    { "rotary_offset", RAD_P_INT, RAD_OPTIONAL },
+    { "inverse",       RAD_P_INT, RAD_OPTIONAL },
 };
 
 /* ---------------------------------------------------------------------- the vision tower */
@@ -3372,6 +3390,7 @@ static const RadOpSchema kSchemas[] = {
            "for j < freqs (times pi with `pi` 1), sines then cosines each i-major then j; y is "
            "[M, n (2 freqs + 1)]."),
     SCHEMA("sigmoid", pMnDtype, oUnary, "y = 1 / (1 + exp(-x))."),
+    SCHEMA("softmax", pMnDtype, oUnary, "Row-wise softmax with the maximum subtracted."),
     SCHEMA("relu", pMnDtype, oUnary, "y = max(x, 0)."),
     SCHEMA("silu", pMnDtype, oUnary, "y = x * sigmoid(x)."),
     SCHEMA("gelu", pMnDtype, oUnary,
@@ -3976,7 +3995,7 @@ static const RadOpSchema kSchemas[] = {
            "had_quant_act_i8g's codes of the bf16 product (`out_bf16` the unrotated product), for "
            "an out projection stored rotated (dtype i8a8h). Byte-identical to gate_quant_fp8's "
            "product and had_quant_act_i8g over it."),
-    SCHEMA("quant_act_fp8", pQuantActFp8, oQuantActFp8,
+    SCHEMA("quant_act_fp8", pQuantActFp8Schema, oQuantActFp8,
            "per-(row, `group`-column) symmetric E4M3 quantisation of a token-major activation, in "
            "PLAIN ROW-MAJOR order rather than quant_act_i8's fragment order. The scale is "
            "amax/448 -- a DEQUANT multiplier, the same sense as the checkpoint's "
@@ -6256,6 +6275,7 @@ static const RadTunable tRmsQ8[] = {
  * cSampleChain). n_cand is bounded because the top-k's bitonic sort runs in LDS over a
  * power-of-two padding. */
 static const RadConstraint cBf16Row[]   = { C_IN("dtype", "bf16") };
+static const RadConstraint cSoftmax2[] = { C_IN("dtype", "f32"), C_EQ("n", 2) };
 static const RadConstraint cF32Row[]    = { C_IN("dtype", "f32") };
 static const RadConstraint cEncoderNorm[] = { C_IN("dtype", "f32"), C_GE("n", 1), C_LE("n", 4096) };
 /* bf16 rows over the byte copy, which moves four bytes a thread: an even width. */
@@ -7029,6 +7049,13 @@ static const RadKernelInfo kKernels[] = {
   nullptr, nullptr, halo_rad_fill, nullptr, nullptr, nullptr,
   halo_shape_fill },
 
+{ "softmax2_f32", "softmax", "elem",
+  "Max-subtracted softmax over two scores", "One thread per pitched row", "f32 in and out",
+  RAD_DOMAIN_DEVICE, HALO_PRIO_ONLY,
+  ROW(cSoftmax2), NOTUNE,
+  nullptr, nullptr, halo_rad_softmax2, nullptr, nullptr, nullptr,
+  halo_shape_unary },
+
 { "sigmoid_bf16", "sigmoid", "elem",
   "logistic sigmoid, grid-strided over the whole extent",
   "any extent; contiguous in and out",
@@ -7231,7 +7258,7 @@ static const RadKernelInfo kKernels[] = {
   RAD_DOMAIN_DEVICE, HALO_PRIO_ONLY,                                                               \
   ROW(C), NOTUNE,                                                                                  \
   nullptr, nullptr, halo_rad_attn_rel_h128_##KVS, halo_rad_attn_rel_scratch, nullptr, nullptr,   \
-  halo_shape_attn_paged_rel },
+  halo_shape_attn_paged_rel, nullptr, nullptr, RAD_KERNEL_CAP_DYNAMIC_PREFILL_SPLIT },
 HALO_REL_ROW(1, bf16kv, bf16kv, cRelG1Bf16, "bf16")
 HALO_REL_ROW(1, i8kv, i8kv, cRelG1I8, "int8 (an f16 scale of K and of V per token and head)")
 HALO_REL_ROW(2, bf16kv, bf16kv, cRelG2Bf16, "bf16")
@@ -9106,7 +9133,8 @@ HALO_WIN_TREE_PAIR(512, 4) HALO_WIN_TREE_PAIR(512, 8)
 { "gdn_conv_recurrent_update_had_k128_v128_bf16", "gdn_conv_recurrent_update_had", "gdn",
   "gdn_conv_recurrent_update_k128_v128_bf16 followed by had_quant_act_i8g over its bf16 `o`, two "
   "launches behind one op (libr4d folds the quantiser into the update's epilogue)",
-  "as gdn_conv_recurrent_update_k128_v128_bf16; int8 codes; group 128",
+  "as gdn_conv_recurrent_update_k128_v128_bf16; int8 codes at group 128, or 256 for IQ8R's "
+  "(one scale per two value heads, had_quant_act_iq8r's)",
   "as gdn_conv_recurrent_update_k128_v128_bf16, the codes had_quant_act_i8g's over `o`: the "
   "pair's bytes by construction",
   RAD_DOMAIN_DEVICE, HALO_PRIO_ONLY,
@@ -12041,15 +12069,20 @@ HALO_WIN_TREE_PAIR(512, 4) HALO_WIN_TREE_PAIR(512, 8)
 
 /* ================================================================================== the exports */
 
+#ifndef HALO_BUILD_TARGET
+#define HALO_BUILD_TARGET "gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152"
+#endif
+
 static const RadPluginInfo kInfo = {
     RAD_PLUGIN_KERNEL,
     "libhalo",
     "0.1.0",
-    "the Strix Halo (gfx1151, RDNA 3.5) kernel library: paged and dense attention, gated "
-    "delta net, all-reduce over P2P or a host-memory mailbox, skinny and tiled quantised "
-    "GEMM, and the rotate-and-quantise fusions; op schemas, row names and stored weight "
+    "the RDNA 3 / 3.5 (gfx11) WMMA kernel library, tuned on Strix Halo and Navi 31: paged and dense "
+    "attention, gated delta net, all-reduce over P2P or a host-memory mailbox, skinny and tiled "
+    "quantised GEMM, and the rotate-and-quantise fusions; op schemas, row names and stored weight "
     "layouts shared with libr4d",
-    "gfx1151",
+    /* This build's code-object targets, spelled as `RadDeviceProps::arch` (see libr3d's kInfo). */
+    HALO_BUILD_TARGET,
 };
 
 /* halo_record_dispatches' log, read by halo_emit (halo_emit.h). */
@@ -12069,19 +12102,18 @@ extern "C" uint32_t rad_plugin_abi_version(void) { return RAD_ABI_VERSION; }
 RAD_PLUGIN_ABI_LAYOUT_EXPORT
 extern "C" const RadPluginInfo* rad_plugin_info(void) { return &kInfo; }
 
-/* libhalo serves Strix Halo only, and on it is preferred over libr3d, which serves the whole
- * gfx11 family: with no --kernels list the loader takes libhalo.so ahead of libr3d.so (file-name
- * order) and the first library with a row supplies an op. On a machine with no gfx1151 the
- * loader would already leave the device rows out (no code object fits), but the library would
- * still load and, coming first, fix the schema of every op it declares. Declining here keeps it
- * out entirely, so another RDNA3 card gets libr3d alone.
+/* libhalo serves the gfx11 family, and on it is preferred over libr3d: with no --kernels list the
+ * loader takes libhalo.so ahead of libr3d.so (file-name order) and the first library with a row
+ * supplies an op. On a machine with no gfx11 card the loader would already leave the device rows
+ * out (no code object fits), but the library would still load and, coming first, fix the schema of
+ * every op it declares. Declining here keeps it out entirely.
  *
- * The test reads the KFD topology (gfx_target_version 110501 is gfx1151) rather than asking a
- * runtime, which open must not initialise. KFD lists only the cards the process may open, so a
- * container without /dev/kfd sees the CPU node alone. With no gfx1151 listed, or no topology at
- * all, the library declines: rad-convert and the other tools resolve kernels without the
- * engine's code-object check, and a library for an absent card would choose the stored form of
- * every weight it has a row for. */
+ * The test reads the KFD topology (gfx_target_version 110000..119999 is the gfx11 family, as in
+ * libr3d) rather than asking a runtime, which open must not initialise. KFD lists only the cards
+ * the process may open, so a container without /dev/kfd sees the CPU node alone. With no gfx11
+ * card listed, or no topology at all, the library declines: rad-convert and the other tools
+ * resolve kernels without the engine's code-object check, and a library for an absent card would
+ * choose the stored form of every weight it has a row for. */
 extern "C" int rad_plugin_open(void) {
     const char* root = "/sys/class/kfd/kfd/topology/nodes";
     DIR* d = opendir(root);
@@ -12095,7 +12127,8 @@ extern "C" int rad_plugin_open(void) {
         char key[64];
         unsigned long long v = 0;
         while (std::fscanf(f, "%63s %llu", key, &v) == 2)
-            if (!std::strcmp(key, "gfx_target_version") && v == 110501ull) halo = true;
+            if (!std::strcmp(key, "gfx_target_version") && v >= 110000ull && v < 120000ull)
+                halo = true;
         std::fclose(f);
     }
     closedir(d);

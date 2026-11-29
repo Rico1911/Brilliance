@@ -886,6 +886,51 @@ TEST(glm_index_cache_pages_are_sized_by_the_real_pool_consumer) {
     CHECK_EQ(b.program().kv_groups[group].bytes_per_block, (int64_t)(2 * 136));
 }
 
+/* The rotated int4 and int6 caches (kv-cache-dtype i4r, i6r): a token's row in a head is
+ * head_dim + 4 and 1.5 head_dim + 4 bytes, so Qwen3.8-Flash-Next's page at four ranks (4 tokens, one
+ * KV head of 256, 13 layers) is 13 520 and 20 176 bytes, against the int8 cache's 26 832. The host
+ * tier and the streamed mirror copy these pages as bytes, so their entry follows from this figure. */
+TEST(the_rotated_groups_page_at_their_row_bytes_a_token) {
+    Registry reg;
+    REQUIRE_EQ(reg.load_dir(home() + "/kernels", { "libref" }), RAD_OK);
+    const struct { uint32_t dt; const char* name; int64_t row, page; } cases[] = {
+        { RAD_I8, "i8", 516, 26832 }, { RAD_I4R, "i4r", 260, 13520 }, { RAD_I6R, "i6r", 388, 20176 },
+    };
+    for (const auto& c : cases) {
+        Builder b(reg, make_meta(), make_ctx());
+        RadKVGroupDecl kd{};
+        kd.kind = RAD_KV_FULL;
+        kd.dtype = c.dt;
+        kd.n_head_kv = 1;
+        kd.head_dim = 256;
+        const auto group = b.decl_kv_group("kv_attn", &kd);
+        const RadParam params[] = { RAD_RANGE("q_len", 1, 64), RAD_INT("head_dim", 256),
+                                    RAD_INT("gqa", 6), RAD_INT("block_size", 4),
+                                    RAD_INT("causal", 1), RAD_INT("window", 0),
+                                    RAD_STR("q_dtype", "bf16"), RAD_STR("kv_dtype", c.name) };
+        REQUIRE(b.decl_op("attn_paged", params, 8, nullptr, 0));
+        CHECK_EQ(b.kv_block_size(group), 4);
+        CHECK_EQ(b.kv_layer_bytes(group), (int64_t)(4 * c.row));
+        for (int l = 0; l < 13; ++l) CHECK_OK(b.bind_layer_kv(l, group));
+        REQUIRE_EQ(b.finish(), RAD_OK);
+        CHECK_EQ(b.program().kv_groups[group].bytes_per_block, c.page);
+    }
+}
+
+/* A group with no dtype is refused at declare: that is how a plugin's refusal of a
+ * --kv-cache-dtype it does not serve (rad_kv_cache_dtype) arrives. */
+TEST(a_kv_group_with_no_dtype_is_refused) {
+    Registry reg;
+    REQUIRE_EQ(reg.load_dir(home() + "/kernels", { "libref" }), RAD_OK);
+    Builder b(reg, make_meta(), make_ctx());
+    RadKVGroupDecl kd{};
+    kd.kind = RAD_KV_FULL;
+    kd.n_head_kv = 1;
+    kd.head_dim = 256;
+    CHECK(b.decl_kv_group("kv_attn", &kd) == RAD_NULL_HANDLE);
+    CHECK(has(b.errors().back(), "no dtype"));
+}
+
 TEST(a_kv_group_with_no_layers_is_an_error) {
     NEED_PLUGIN(reg)
     Builder b(reg, make_meta(), make_ctx());
@@ -2060,6 +2105,144 @@ TEST(an_f32_source_declared_bf16_is_narrowed_at_load) {
     CHECK(!weight_file_direct(*wi, 1));
 }
 
+/* rad_weight_pad_cols: a plugin may let one weight be stored with exactly N columns, fewer than
+ * it declares, and the loader zero-pads each row (DeepSeek-V4.1's vision patch embedding, stored
+ * [1024, 588] by a checkpoint-shaped container and declared [1024, 592] for gemm_nt_bias). The
+ * pad is narrow: the stated width only, the same rows, one plain plane in its own dtype, whole. */
+namespace {
+/* A builder whose model holds `name` as a plain `dt` plane of [rows, cols]. */
+void pad_sources(Builder& b, std::string name, uint32_t dt, int64_t rows, int64_t cols) {
+    b.set_sources([=](const std::string& n, const Program&, WeightSource* out) -> int {
+        if (n != name) return RAD_E_NOTFOUND;
+        out->enc = rad_enc_plain(dt);
+        out->rank = 2;
+        out->shape[0] = rows;
+        out->shape[1] = cols;
+        return RAD_OK;
+    });
+}
+rad_weight pad_decl(Builder& b, const char* name, uint32_t dt, int64_t rows, int64_t cols,
+                    int shard = RAD_SHARD_NONE) {
+    RadWeightDecl d{};
+    d.dtype = dt;
+    d.rank = 2;
+    d.shape[0] = rows;
+    d.shape[1] = cols;
+    d.access = RAD_ACCESS_PER_REQUEST;
+    d.shard = shard;
+    d.group = rad_group_model();
+    return b.decl_weight(name, &d);
+}
+}  // namespace
+
+TEST(a_weight_stored_narrower_by_the_allowed_width_is_zero_padded_at_load) {
+    Registry reg;
+    Builder b(reg, make_meta(), make_ctx());
+    pad_sources(b, "v.patch.weight", RAD_BF16, 16, 12);
+    CHECK_OK(rad_weight_pad_cols(&b, "v.patch.weight", 12));
+    const rad_weight w = pad_decl(b, "v.patch.weight", RAD_BF16, 16, 16);
+    REQUIRE(w != 0);
+    CHECK_OK(b.status());
+    CHECK(b.errors().empty());
+    const WeightInfo* wi = b.program().weight(w);
+    REQUIRE(wi != nullptr);
+    CHECK(wi->pad_cols);
+    CHECK(wi->identity);
+    CHECK(!wi->widen);
+    CHECK(!wi->narrow);
+    CHECK_EQ((long long)wi->sel_rows[0], 16LL);
+    CHECK_EQ((long long)wi->sel_cols[0], 12LL);     /* the plane is read at its stored width */
+    CHECK_EQ(wi->stored_dtype, (uint32_t)RAD_BF16);
+    CHECK_EQ((long long)wi->stored_bytes, 16LL * 16LL * 2);   /* and stored at the declared one */
+    CHECK(!weight_file_direct(*wi, 1));             /* never read in place from the container */
+}
+
+/* A container that already holds the padded width loads as before: no pad, read in place. */
+TEST(a_weight_stored_at_its_declared_width_is_not_padded) {
+    Registry reg;
+    Builder b(reg, make_meta(), make_ctx());
+    pad_sources(b, "v.patch.weight", RAD_BF16, 16, 16);
+    CHECK_OK(rad_weight_pad_cols(&b, "v.patch.weight", 12));
+    const rad_weight w = pad_decl(b, "v.patch.weight", RAD_BF16, 16, 16);
+    REQUIRE(w != 0);
+    CHECK_OK(b.status());
+    const WeightInfo* wi = b.program().weight(w);
+    REQUIRE(wi != nullptr);
+    CHECK(!wi->pad_cols);
+    CHECK_EQ((long long)wi->sel_cols[0], 16LL);
+    CHECK(weight_file_direct(*wi, 1));
+}
+
+/* Every mismatch outside the rule is still the declare's shape error, word for word. */
+TEST(a_column_mismatch_outside_the_pad_rule_is_still_refused) {
+    struct Case {
+        const char* what;
+        const char* allow;       /* the name the pad is allowed for, or null */
+        int64_t     allow_cols;
+        uint32_t    src_dt, decl_dt;
+        int64_t     src_rows, src_cols, decl_rows, decl_cols;
+        const char* error;
+    };
+    const Case cases[] = {
+        { "no pad allowed", nullptr, 0, RAD_BF16, RAD_BF16, 16, 12, 16, 16,
+          "weight 'v.patch.weight' is declared [16, 16], and codes of 'v.patch.weight' is [16, 12]" },
+        { "another weight's pad", "v.other.weight", 12, RAD_BF16, RAD_BF16, 16, 12, 16, 16,
+          "is declared [16, 16], and codes of 'v.patch.weight' is [16, 12]" },
+        { "a different stored width", "v.patch.weight", 10, RAD_BF16, RAD_BF16, 16, 12, 16, 16,
+          "is declared [16, 16], and codes of 'v.patch.weight' is [16, 12]" },
+        { "different rows", "v.patch.weight", 12, RAD_BF16, RAD_BF16, 15, 12, 16, 16,
+          "is declared [16, 16], and codes of 'v.patch.weight' is [15, 12]" },
+        { "stored wider", "v.patch.weight", 20, RAD_BF16, RAD_BF16, 16, 20, 16, 16,
+          "is declared [16, 16], and codes of 'v.patch.weight' is [16, 20]" },
+        { "a pad and a widening", "v.patch.weight", 12, RAD_BF16, RAD_F32, 16, 12, 16, 16,
+          "is declared [16, 16], and codes of 'v.patch.weight' is [16, 12]" },
+    };
+    for (const Case& c : cases) {
+        Registry reg;
+        Builder b(reg, make_meta(), make_ctx());
+        pad_sources(b, "v.patch.weight", c.src_dt, c.src_rows, c.src_cols);
+        if (c.allow) CHECK_OK(rad_weight_pad_cols(&b, c.allow, c.allow_cols));
+        rad_weight w = 0;
+        (void)stderr_of([&] { w = pad_decl(b, "v.patch.weight", c.decl_dt, c.decl_rows, c.decl_cols); });
+        if (w != 0 || b.status() != RAD_E_SHAPE || !any_error(b, c.error))
+            std::fprintf(stderr, "    case '%s': handle %u, status %d\n", c.what, (unsigned)w,
+                         b.status());
+        CHECK_EQ(w, (rad_weight)0);
+        CHECK_EQ(b.status(), RAD_E_SHAPE);
+        CHECK(any_error(b, c.error));
+    }
+}
+
+TEST(rad_weight_pad_cols_refuses_bad_arguments_and_a_late_call) {
+    Registry reg;
+    Builder b(reg, make_meta(), make_ctx());
+    CHECK_EQ(rad_weight_pad_cols(nullptr, "w", 4), RAD_E_INVAL);
+    (void)stderr_of([&] {
+        CHECK_EQ(rad_weight_pad_cols(&b, nullptr, 4), RAD_E_INVAL);
+        CHECK_EQ(rad_weight_pad_cols(&b, "", 4), RAD_E_INVAL);
+        CHECK_EQ(rad_weight_pad_cols(&b, "w", 0), RAD_E_INVAL);
+        CHECK_EQ(rad_weight_pad_cols(&b, "w", -588), RAD_E_INVAL);
+    });
+}
+
+/* The loader pads, or a kernel relayouts, not both: a padded weight read by a relayouting kernel
+ * is refused at declare, as a widened one is. */
+TEST(a_zero_padded_weight_cannot_also_be_relayouted) {
+    NEED_EXTRA(reg)
+    Builder b(reg, make_meta(), make_ctx());
+    pad_sources(b, "w.pad", RAD_BF16, 256, 250);
+    CHECK_OK(rad_weight_pad_cols(&b, "w.pad", 250));
+    const rad_op h = decl_lay(b, "w.pad", RAD_BF16, 1, 16);
+    REQUIRE(h != 0);
+    int rc = 0;
+    (void)stderr_of([&] { rc = b.finish(); });
+    CHECK_EQ(rc, RAD_E_SHAPE);
+    CHECK(any_error(b, "a pad and a relayout"));
+    int late = 0;
+    (void)stderr_of([&] { late = rad_weight_pad_cols(&b, "w.other", 4); });
+    CHECK_EQ(late, RAD_E_STATE);
+}
+
 /* ================================================================== the sizing declare */
 
 /* A smaller arena level is declared again at a smaller max_tok and takes the real declare's bands,
@@ -2577,6 +2760,82 @@ TEST(a_unipc_declaration_rejects_unsupported_schedule_combinations) {
     unsupported.sample_rate = 48000;
     unsupported.audio_rate = 100;
     CHECK_EQ(declare(unsupported), RAD_E_INVAL);
+}
+
+/* Only an encoder's auxiliary outputs are kept alive past their declared uses. The main output
+ * stays reusable scratch (its bytes are read back before any trunk pass), so declaring an
+ * encoder does not grow the memory plan of a model without auxiliary outputs. */
+TEST(encoder_main_output_stays_reusable_scratch_while_auxiliary_outputs_are_kept) {
+    NEED_PLUGIN(reg)
+    for (int with_aux = 0; with_aux < 2; ++with_aux) {
+        auto ctx = make_ctx(); ctx.max_enc_patches = 4;
+        Builder b(reg, make_meta(), ctx);
+        RadBufDecl bd{};
+        bd.dtype = RAD_BF16; bd.rank = 2;
+        bd.shape[0] = 4; bd.shape[1] = 8;
+        bd.kind = RAD_BUF_TRANSIENT; bd.domain = RAD_DOMAIN_DEVICE;
+        const rad_buf out = b.decl_buffer("encoded", &bd);
+        const rad_buf aux = b.decl_buffer("auxiliary", &bd);
+        const rad_buf y = b.decl_buffer("trunk", &bd);
+        const rad_weight w = decl_w(b, "w0");
+        rad_op o[3];
+        for (rad_op& h : o) h = decl_gemm(b, w);
+        CHECK_OK(b.op_writes(o[0], &out, 1));
+        CHECK_OK(b.op_writes(o[0], &aux, 1));
+        CHECK_OK(b.op_reads(o[1], &out, 1));
+        CHECK_OK(b.op_writes(o[2], &y, 1));
+        RadEncoderDecl e{};
+        e.name = "vision"; e.modalities = RAD_MM_IMAGE;
+        e.patch_dim = 12; e.merge = 1; e.max_patches = 4;
+        e.n_embd = 8; e.out = out;
+        if (with_aux) { e.n_aux = 1; e.aux_out[0] = aux; }
+        CHECK_OK(b.declare_encoder(&e));
+        CHECK_OK(b.finish());
+        const BufferInfo* bo = b.program().buffer(out);
+        const BufferInfo* ba = b.program().buffer(aux);
+        const BufferInfo* by = b.program().buffer(y);
+        /* Never extended to the end of the program, with or without auxiliary outputs. */
+        CHECK_EQ(bo->last_use, (int32_t)o[1]);
+        if (with_aux) {
+            CHECK_EQ(ba->last_use, (int32_t)o[2]);
+            CHECK(by->arena_offset >= ba->arena_offset + ba->bytes ||
+                  ba->arena_offset >= by->arena_offset + by->bytes);
+        } else {
+            CHECK_EQ(ba->last_use, (int32_t)o[0]);
+        }
+        /* The trunk buffer takes the main output's bytes. */
+        CHECK(by->arena_offset < bo->arena_offset + bo->bytes &&
+              bo->arena_offset < by->arena_offset + by->bytes);
+    }
+}
+
+/* Auxiliary features are plugin-provided handles, so reject invalid counts and storage
+ * before copying the declaration or planning media buffers. */
+TEST(encoder_auxiliary_features_validate_count_storage_and_output_size) {
+    for (int variant = 0; variant < 8; ++variant) {
+        Registry registry;
+        auto ctx = make_ctx(); ctx.max_enc_patches = 4;
+        Builder builder(registry, make_meta(), ctx);
+        RadBufDecl output{};
+        output.dtype = RAD_BF16; output.rank = 2;
+        output.shape[0] = 4; output.shape[1] = 8;
+        output.kind = RAD_BUF_TRANSIENT; output.domain = RAD_DOMAIN_DEVICE;
+        const auto base = builder.decl_buffer("encoded", &output);
+        if (variant == 3) output.dtype = RAD_F32;
+        if (variant == 4) output.domain = RAD_DOMAIN_HOST;
+        if (variant == 5) output.shape[0] = 3;
+        const auto aux = builder.decl_buffer("auxiliary", &output);
+        RadEncoderDecl encoder{};
+        encoder.name = "vision"; encoder.modalities = RAD_MM_IMAGE;
+        encoder.patch_dim = 12; encoder.merge = 1; encoder.max_patches = 4;
+        encoder.n_embd = 8; encoder.out = base; encoder.n_aux = 1;
+        encoder.aux_out[0] = aux;
+        if (variant == 1) encoder.n_aux = -1;
+        if (variant == 2) encoder.n_aux = INT64_MAX;
+        if (variant == 6) encoder.aux_out[0] = RAD_NULL_HANDLE;
+        if (variant == 7) encoder.n_embd = INT64_MAX;
+        CHECK_EQ(builder.declare_encoder(&encoder), variant == 0 ? RAD_OK : RAD_E_INVAL);
+    }
 }
 
 RAD_TEST_MAIN()

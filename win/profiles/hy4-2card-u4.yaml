@@ -29,7 +29,7 @@
 #                                 (above the pin limit); each step reads the rows it needs.
 #   mm-max-patches: 0             text only: the vision tower is not served.
 #
-# Do not set RADIANCE_HY4_PIPE (the pipelined prefill): it gave wrong long-context answers.
+# Pipelined prefill (RADIANCE_HY4_PIPE) is checked on four cards only; leave it off on two.
 #
 #   .\serve.ps1 hy4-2card-u4 -Fetch -Bus 3,9     fetch the model if it is not whole, then serve it
 #   .\serve.ps1 hy4-2card-u4 -Bus 3,9

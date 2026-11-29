@@ -39,7 +39,7 @@ contexts those encoders open. Hardware decoding is configured out (`--disable-hw
 
 What ships and what does not:
 
-- **No H.264 encoder implementation ships in Brilliance 0.3.2.** OpenH264 and x264 are not in
+- **No H.264 encoder implementation ships in Brilliance 0.3.3.** OpenH264 and x264 are not in
   the package; `avcodec-62.dll` holds none of OpenH264's `Wels*` symbols.
 - **The bundled FFmpeg keeps exactly two H.264 encoders.** Both are thin wrappers that hand the
   work to an encoder its maker licenses; neither contains an H.264 encoder of its own.
@@ -53,7 +53,7 @@ What ships and what does not:
 - **What produces H.264.** Video generation (`/v1/videos`) writes its MP4s through them, and an
   image-to-video model's first frame goes through an H.264 round trip with the same two. Video
   generation works on one card and is not yet qualified. Speech synthesis (TTS) is not supported
-  in 0.3.2, and music generation, which shares its route, is not served; music writes WAV or raw
+  in 0.3.3, and music generation, which shares its route, is not served; music writes WAV or raw
   PCM itself and needs no encoder.
 - **Who covers H.264 output.** H.264 output through `h264_amf` or `h264_mf` is covered by the
   licence terms of that encoder's vendor (AMD for AMF, Microsoft for Media Foundation), not by
@@ -232,6 +232,14 @@ temperature for the dashboard. They are taken from the ADL SDK's headers (`adl_s
 2016 - 2022 Advanced Micro Devices, Inc. The package ships no ADL code or DLL: the runtime,
 `atiadlxx.dll`, comes with the AMD driver and is loaded at run time from System32. AMD's newer
 ADLX is not used; its SDK licence does not allow an open-source engine to carry it.
+
+## Built into the EXL3 plugins: radiance-exl3 and exllamav3
+
+The EXL3-V3 plugins the package ships (`plugin/exl3i` and the architectures over it) compile in an
+EXL3 decode that is radiance-exl3's transcription of exllamav3's host-side decode. `NOTICE`, one
+directory up, names both. `radiance-exl3.NOTICE` carries radiance-exl3's notice (Apache-2.0) and
+exllamav3's MIT text (Copyright (c) 2025 Turboderp, https://github.com/turboderp-org/exllamav3).
+Radiance 2.4 removed the `exl3/` folder whose `NOTICE` this was; the file keeps its text.
 
 ## Attribution these licences ask for in the documentation
 

@@ -2,7 +2,7 @@ Brilliance: what this tree changes in Radiance
 
 Brilliance is a fork of Radiance (https://codeberg.org/StillDeadcode/radiance), under the
 Apache License 2.0 (LICENSE; NOTICE credits Radiance's authors). This tree is upstream's
-commit 855c1b0726928067a588130237c19978cbfdc5de plus the Windows port.
+commit d32d8deccfab14ac5f3549508b14bce4b8866038 plus the Windows port.
 As section 4(b) of the licence asks, this file states which of upstream's files Brilliance
 has changed: the 512 listed under "Modified" carry changes made for Brilliance. Files under
 "Added" are Brilliance's own. Every other file is upstream's, unchanged.
@@ -26,6 +26,7 @@ Modified (512)
   arch/common/rad_glm_tp.h
   arch/common/rad_linear.h
   arch/deepseek41/deepseek41.cpp
+  arch/deepseek41/ds41_vision.h
   arch/inkling2/inkling2.cpp
   arch/ltx2/ltx2.cpp
   arch/qwen4exp_fp8/qwen4exp_fp8.cpp
@@ -160,13 +161,6 @@ Modified (512)
   docs/OPS.md
   docs/TOOLS.md
   docs/TP4.md
-  exl3/common/CMakeLists.txt
-  exl3/kernels/exl3r4d/CMakeLists.txt
-  exl3/kernels/exl3r4d/launch.c
-  exl3/kernels/exl3ref/CMakeLists.txt
-  exl3/quantizers/exl3/CMakeLists.txt
-  exl3/tests/ref/exl3ref_run.cpp
-  exl3/tests/ref/test_exl3ref.py
   libavx/CMakeLists.txt
   libavx/README.md
   libavx/avx_attn.cpp
@@ -343,6 +337,7 @@ Modified (512)
   libr4d/r4d_ds41_walk.hip
   libr4d/r4d_dsa.hip
   libr4d/r4d_encoder_bf16.hip
+  libr4d/r4d_ernie_dsa.hip
   libr4d/r4d_fp8_layout.cpp
   libr4d/r4d_fuse.cpp
   libr4d/r4d_fused_quant.hip
@@ -355,6 +350,7 @@ Modified (512)
   libr4d/r4d_gemm_bf16_nt_m64.hip
   libr4d/r4d_gemm_bf16_nt_tiled.hip
   libr4d/r4d_gemm_bf16x12_nt_m64.hip
+  libr4d/r4d_gemm_fp8a8.hip
   libr4d/r4d_gemm_i8a8.hip
   libr4d/r4d_gemm_iqr.hip
   libr4d/r4d_gemm_mxfp4a8_decode.hip
@@ -375,9 +371,11 @@ Modified (512)
   libr4d/r4d_glm.hip
   libr4d/r4d_gram_accum.hip
   libr4d/r4d_hc_bf16.hip
+  libr4d/r4d_hca.hip
   libr4d/r4d_iqr_layout.cpp
   libr4d/r4d_kda.hip
   libr4d/r4d_kv_resolve.hip
+  libr4d/r4d_latent_mqa_wmma.h
   libr4d/r4d_logits_gemm_i8.hip
   libr4d/r4d_mhc.hip
   libr4d/r4d_mla.hip
@@ -385,8 +383,8 @@ Modified (512)
   libr4d/r4d_moe.hip
   libr4d/r4d_moe_gather.h
   libr4d/r4d_moe_iqr.hip
+  libr4d/r4d_moe_mxfp4.hip
   libr4d/r4d_moe_sort.h
-  libr4d/r4d_nemotron_bf16.hip
   libr4d/r4d_plugin.h
   libr4d/r4d_qk_norm_rope_gate.hip
   libr4d/r4d_qsa_block_key_bf16.hip
@@ -397,6 +395,7 @@ Modified (512)
   libr4d/r4d_quant_act_fp8.hip
   libr4d/r4d_quant_args.h
   libr4d/r4d_rmsnorm_quant_i8.hip
+  libr4d/r4d_rounded_rope.h
   libr4d/r4d_rows.cpp
   libr4d/r4d_rowtopk_bf16.hip
   libr4d/r4d_sam_attn_bf16.hip
@@ -418,7 +417,6 @@ Modified (512)
   libref/ref_quant.cpp
   libref/ref_registry.cpp
   libref/ref_shapes.cpp
-  plugin/exl3i/CMakeLists.txt
   plugin/exl3i/tests/exl3i_gpu_test.hip
   plugin/exl3i/tests/exl3i_twopass_host_test.c
   plugin/exl3i/tests/test_twopass.hip
@@ -446,6 +444,7 @@ Modified (512)
   tests/dashboard_test.cpp
   tests/data/chat/golden/cases.json
   tests/decision_e2e.h
+  tests/deepseek41_test.cpp
   tests/device_test.cpp
   tests/diag_test.cpp
   tests/engine_e2e_test.cpp
@@ -459,6 +458,7 @@ Modified (512)
   tests/halo_emu/test_f32.cpp
   tests/harness_test.cpp
   tests/hf_model_test.cpp
+  tests/host_container_fill_test.cpp
   tests/host_kargs_main.h
   tests/hostmem_test.cpp
   tests/kbench_mutant_test.cpp
@@ -522,7 +522,7 @@ Modified (512)
   vendor/llama/common/json-partial.cpp
   vendor/llama/src/unicode.cpp
 
-Added (378)
+Added (381)
 
   .gitattributes
   RADIANCE-README.md
@@ -762,6 +762,7 @@ Added (378)
   win/licenses/pal-rdf.NOTICE
   win/licenses/pal-zstd.LICENSE
   win/licenses/pal.LICENSE
+  win/licenses/radiance-exl3.NOTICE
   win/licenses/rocclr.LICENSE
   win/licenses/rocm-kpack.LICENSE
   win/licenses/rocr-hsa-runtime.LICENSE
@@ -793,6 +794,7 @@ Added (378)
   win/profiles/deepseek41-2card.yaml
   win/profiles/deepseek41-4card.yaml
   win/profiles/embeddinggemma2-1card.yaml
+  win/profiles/ernie55-4card.yaml
   win/profiles/flashnext-1card.yaml
   win/profiles/flashnext-2card-512k.yaml
   win/profiles/flashnext-2card-fast.yaml
@@ -838,6 +840,7 @@ Added (378)
   win/tests/rad_export_cmd_test.ps1
   win/tests/rank_report_test.ps1
   win/tests/selftest_ref_path_test.cpp
+  win/tests/serve_hip_probe_test.ps1
   win/tests/serve_launcher_test.ps1
   win/tests/serve_sandbox_test.ps1
   win/tests/serve_service_test.ps1

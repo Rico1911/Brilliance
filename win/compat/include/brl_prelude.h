@@ -42,6 +42,8 @@ long long  getline(char** lineptr, size_t* n, FILE* stream);
 char*      mkdtemp(char* tmpl);
 int        mkstemp(char* tmpl);
 int        truncate(const char* path, long long len);
+/* POSIX dprintf: printf to a file descriptor (stdio.h on Linux), written with _write. */
+int        dprintf(int fd, const char* fmt, ...);
 
 #ifdef __cplusplus
 }

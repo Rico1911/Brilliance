@@ -913,6 +913,7 @@ int HttpTransport::serve(const Router& router, const TransportOptions& o) {
         /* Brilliance: the gate let a keyless request through only on a key-exempt route; mark it
          * so that route answers the liveness alone (HttpRequest::missing_key). */
         req.missing_key = !api_key.empty() && !key_ok(hreq);
+        req.authenticated = !api_key.empty() && key_ok(hreq);
         req.t_received_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch()).count();
         for (auto& h : hreq.headers) req.headers[h.first] = h.second;
@@ -958,7 +959,10 @@ int HttpTransport::serve(const Router& router, const TransportOptions& o) {
                 if (!more) sink.done();
                 return true;
             },
-            [st](bool ok) { if (st->on_close) st->on_close(ok); });
+            [st](bool ok) {
+                st->next = nullptr;
+                if (st->on_close) st->on_close(ok);
+            });
     };
 
     /* The sum of buffered bodies across all connections, and its budget. Bodies are buffered

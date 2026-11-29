@@ -5,6 +5,8 @@
 #include <winioctl.h>
 #include <io.h>
 #include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -562,6 +564,28 @@ int mkstemp(char* tmpl) {
     }
     errno = EEXIST;
     return -1;
+}
+
+int dprintf(int fd, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    va_list ap2;
+    va_copy(ap2, ap);
+    const int n = vsnprintf(nullptr, 0, fmt, ap);
+    va_end(ap);
+    if (n < 0) {
+        va_end(ap2);
+        return -1;
+    }
+    std::string buf((size_t)n + 1, ' ');
+    vsnprintf(&buf[0], buf.size(), fmt, ap2);
+    va_end(ap2);
+    for (int done = 0; done < n;) {
+        const int w = _write(fd, buf.data() + done, (unsigned)(n - done));
+        if (w <= 0) return -1;
+        done += w;
+    }
+    return n;
 }
 
 int truncate(const char* path, long long len) {

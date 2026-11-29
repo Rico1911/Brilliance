@@ -4041,11 +4041,19 @@ extern "C" int r4d_rad_ar_twoshot_4rank_exact(const RadArgs* a, RadStream s) {
      * message fits that form; the same bytes either way. On 4x R9700 4 x 1024 gave the 31B's
      * prefill the most (+3.9%) against 8 x 512, 16 x 256 and 6 x 1024, whose blocks crowd the GEMM
      * beside them. `coded` 0, a launch parameter no declaration carries, keeps the plain wire:
-     * r4d_selftest's plain arm. */
+     * r4d_selftest's plain arm.
+     *
+     * Brilliance: a weighted message (ar8_weights_for, the link probe's shards) keeps the coded wire
+     * when it takes the host mailbox's coded form below (W4's resend, r4d_arw_twoshot_coded), which
+     * takes the weights itself (ar4_weights_for); only the device coded kernel has no weighted
+     * form. Radiance 2.3's `!weights` alone sent every weighted lane-1 reduction to the plain wire,
+     * a third more bytes a value: flashnext-4card's piped prefill ran ~10% slower from 16K up on a
+     * machine whose link probe weights the shards (0.3.3 stage 6, tp4-trace-033). */
     const bool lane = r4d_geti_or(a, "overlap", 0) == 1;
-    if (!weights && lane && r4d_geti_or(a, "coded", 1) != 0 &&
+    const bool host_coded = in->wide_x && ar_resend_on();
+    if ((!weights || host_coded) && lane && r4d_geti_or(a, "coded", 1) != 0 &&
         r4d_ar_twoshot_coded_ok(c.numel, in->dtype, 4, in->slot16)) {
-        if (in->wide_x && ar_resend_on()) {   /* W4, the resend (r4d_ar_wide_ts.hip); plain, never chained */
+        if (host_coded) {   /* W4, the resend (r4d_ar_wide_ts.hip); plain, never chained */
             R4D_TRY("ar_twoshot_4rank_exact (coded, host)",
                 r4d_arw_twoshot_coded(in->peer_scratch, in->peer_flags, in->my_scratch, in->my_flags,
                                       in->my_seq, in->slot16, c.inp, c.out, c.numel, in->rank,

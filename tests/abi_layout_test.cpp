@@ -58,8 +58,8 @@ std::vector<Row> cpp_rows() {
     };
 }
 
-/* The layout at RAD_ABI_VERSION 45 / RAD_FORMAT_VER 2 (see the file header). */
-constexpr uint32_t kTableAbi = 45, kTableFormat = 2;
+/* The layout at RAD_ABI_VERSION 46 / RAD_FORMAT_VER 2 (see the file header). */
+constexpr uint32_t kTableAbi = 46, kTableFormat = 2;
 const AbiRow kTable[] = {
 #include "abi_layout_table.h"
 };
@@ -225,12 +225,13 @@ TEST(the_span_pass_field_is_appended_past_the_build_contexts_end) {
 }
 
 /* ABI 44: the prompt-lookup head-off flag takes span_pass_step's tail padding; the expert split
- * and the DSpark walk sit past the old 208-byte end. */
+ * and the DSpark walk sit past the old 208-byte end. ABI 46 appends kv_host_tokens at 224. */
 TEST(the_draft_head_and_expert_split_fields_are_appended_past_the_old_end) {
     CHECK_EQ(offsetof(RadBuildCtx, draft_head_off), (size_t)204);
     CHECK_EQ(offsetof(RadBuildCtx, expert_split), (size_t)208);
     CHECK_EQ(offsetof(RadBuildCtx, dspark_walk), (size_t)216);
-    CHECK_EQ(sizeof(RadBuildCtx), (size_t)224);
+    CHECK_EQ(offsetof(RadBuildCtx, kv_host_tokens), (size_t)224);
+    CHECK_EQ(sizeof(RadBuildCtx), (size_t)232);
 }
 
 /* ABI 43: a checkpoint inside the step. The probe's flag takes the tail padding behind gen_shape
@@ -242,22 +243,29 @@ TEST(the_checkpoint_cut_fields_are_appended_past_the_old_ends) {
     CHECK_EQ(offsetof(RadBatch, ckpt_cu), (size_t)488);
 }
 
-/* Brilliance (the Hy4-flash port), appended after ABI 45's own fields: a chunk planned as
+/* Brilliance (the Hy4-flash port), appended after upstream's own fields: a chunk planned as
  * layer-sliced sub-steps, and the prefill tail's host mirror. The probe's slicing flag is past the
- * old 128-byte probe, the build context's declared slice set past dspark_walk, and the batch's tail
- * mirror and layer range past vl_mask -- all read at these offsets by a plugin built against these
- * headers, and none moves an upstream field. */
+ * old 128-byte probe, the build context's declared slice set in the tail padding behind
+ * dspark_walk (ABI 46's kv_host_tokens is 8-aligned at 224), and the batch's tail mirror and layer
+ * range past ABI 46's mm_aux -- all read at these offsets by a plugin built against these headers,
+ * and none moves an upstream field. */
 TEST(the_slice_layer_fields_are_appended_past_the_old_ends) {
     CHECK_EQ(offsetof(RadArchProbe, slice_layers_ok), (size_t)128);
     CHECK_EQ(sizeof(RadArchProbe), (size_t)136);
     CHECK_EQ(offsetof(RadBuildCtx, dspark_walk), (size_t)216);
     CHECK_EQ(offsetof(RadBuildCtx, layer_slices), (size_t)220);
-    CHECK_EQ(sizeof(RadBuildCtx), (size_t)224);
+    CHECK_EQ(offsetof(RadBuildCtx, kv_host_tokens), (size_t)224);
+    CHECK_EQ(sizeof(RadBuildCtx), (size_t)232);
     CHECK_EQ(offsetof(RadBatch, vl_mask), (size_t)496);
-    CHECK_EQ(offsetof(RadBatch, prefill_tail_h), (size_t)504);
-    CHECK_EQ(offsetof(RadBatch, layer_lo), (size_t)512);
-    CHECK_EQ(offsetof(RadBatch, layer_hi), (size_t)516);
-    CHECK_EQ(sizeof(RadBatch), (size_t)520);
+    CHECK_EQ(offsetof(RadBatch, n_mm_aux), (size_t)504);
+    CHECK_EQ(offsetof(RadBatch, mm_aux), (size_t)512);
+    CHECK_EQ(offsetof(RadEncoderDecl, n_aux), (size_t)64);
+    CHECK_EQ(offsetof(RadEncoderDecl, aux_out), (size_t)72);
+    /* Brilliance's Hy4-flash fields, after ABI 46's. */
+    CHECK_EQ(offsetof(RadBatch, prefill_tail_h), (size_t)544);
+    CHECK_EQ(offsetof(RadBatch, layer_lo), (size_t)552);
+    CHECK_EQ(offsetof(RadBatch, layer_hi), (size_t)556);
+    CHECK_EQ(sizeof(RadBatch), (size_t)560);
 }
 
 /* Krea 2 reference attention: the generator batch's bias and per-span timestep pointers sit past

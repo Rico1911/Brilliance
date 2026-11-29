@@ -43,6 +43,14 @@ add_test(NAME serve_launcher_test
 set_tests_properties(serve_launcher_test PROPERTIES LABELS unit TIMEOUT 300
   ENVIRONMENT "BRILLIANCE_SERVE_TEST_DEVICES=0:33:1,1:6:0,2:3:0,3:9:0,4:32:0;HIP_VISIBLE_DEVICES=-1")
 
+# win\serve.ps1's card probe with its time limit: a stand-in probe (BRILLIANCE_SERVE_TEST_HIP_PROBE)
+# that answers, and one that stalls past BRILLIANCE_SERVE_HIP_TIMEOUT_S, which stops the launch with
+# the probe left running; a radiance.cmd stub in radiance's place. The HIP runtime is never loaded.
+add_test(NAME serve_hip_probe_test
+         COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
+                 -File "${CMAKE_CURRENT_SOURCE_DIR}/serve_hip_probe_test.ps1")
+set_tests_properties(serve_hip_probe_test PROPERTIES LABELS unit TIMEOUT 120)
+
 # serve.ps1's answers for removed profiles and deprecated containers (by file name, repository, a
 # synthetic .rad header, a block-FP8 config.json, a -Fetch line), and every shipped profile left
 # alone. -WhatIf -Cpu throughout: radiance runs only as --check, no card is asked.

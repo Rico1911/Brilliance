@@ -126,6 +126,21 @@ try {
     Check ($r.Rc -ne 0 -and (Has $r.Out 'not served since 0.3.0') -and (Has $r.Out $c[1])) "$($c[0]) is refused and names $($c[1]):`n$($r.Out)"
   }
 
+  # mikoskinen's EXL3 DeepSeek container: Radiance 2.4 removed its format-14 experts (0.3.3)
+  New-Profile $p @('C:/nowhere/deepseek-v4.1-flash-1017-exl3-2.25bpw.rad')
+  $r = Serve @($p, '-WhatIf', '-Cpu', '-Exe', $Exe)
+  Check ($r.Rc -ne 0 -and (Has $r.Out "mikoskinen's EXL3 DeepSeek-V4.1-Flash-1017 container") -and
+         (Has $r.Out 'not served since 0.3.3 (Radiance 2.4)') -and (Has $r.Out 'format-14') -and
+         (Has $r.Out 'bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad') -and (Has $r.Out 'deepseek41-4card') -and
+         -not (Has $r.Out 'radiance reads the profile as')) "the EXL3 DeepSeek file is refused:`n$($r.Out)"
+  New-Profile $p @('"mikoskinen/DeepSeek-V4.1-Flash-1017-exl3-2.25bpw-rad"')
+  $r = Serve @($p, '-WhatIf', '-Cpu', '-Exe', $Exe)
+  Check ($r.Rc -ne 0 -and (Has $r.Out 'recognised by its Hugging Face repository, mikoskinen/DeepSeek-V4.1-Flash-1017-exl3-2.25bpw-rad')) "the EXL3 DeepSeek repository is refused:`n$($r.Out)"
+  $fx = Join-Path $tmp 'fetch exl3.yaml'
+  New-Profile $fx @('C:/nowhere/x.rad') "# brilliance-fetch: mikoskinen/DeepSeek-V4.1-Flash-1017-exl3-2.25bpw-rad main deepseek-v4.1-flash-1017-exl3-2.25bpw.rad`n"
+  $r = Serve @($fx, '-Fetch', '-WhatIf', '-Cpu', '-Exe', $Exe, '-ModelDir', (Join-Path $tmp 'store-x'))
+  Check ($r.Rc -ne 0 -and (Has $r.Out "mikoskinen's EXL3") -and -not (Test-Path (Join-Path $tmp 'store-x'))) "-Fetch of the EXL3 DeepSeek file, refused before the fetcher:`n$($r.Out)"
+
   # ================================================================== by the .rad header (a renamed file)
   $ds = Join-Path $tmp 'renamed inkling.rad'
   New-Rad $ds 'inkling2' @{ 'model_type' = 'inkling2_loop'; 'draft.model_type' = 'inkling2_dspark' }
@@ -159,10 +174,6 @@ try {
   New-Profile $p @('C:/nowhere/minicpm5-2b-iq8r.rad', 'C:/nowhere/inkling-2-mini-iq8r.rad')
   $r = Serve @($p, '-WhatIf', '-Cpu', '-Exe', $Exe)
   Check ($r.Rc -eq 0 -and (Has $r.Out "serve: note: the profile's model for 'm2'") -and -not (Has $r.Out "model for 'm1'")) "a fleet with one deprecated entry:`n$($r.Out)"
-  # an EXL3 container: a note, then radiance decides
-  New-Profile $p @('C:/nowhere/deepseek-v4.1-flash-1017-exl3-2.25bpw.rad')
-  $r = Serve @($p, '-WhatIf', '-Cpu', '-Exe', $Exe)
-  Check ($r.Rc -eq 0 -and (Has $r.Out 'serve: note:') -and (Has $r.Out 'EXL3') -and (Has $r.Out 'deepseek41-4card')) "an EXL3 container is reported, not refused:`n$($r.Out)"
 
   # ================================================================== supported: untouched
   $ok = Join-Path $tmp 'inkling-2-mini-iq4r-v4.rad'

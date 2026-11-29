@@ -239,6 +239,20 @@ rad_weight Builder::decl_weight(const char* name, const RadWeightDecl* d) {
         const bool reshape = w.n_sel == 1 && whole && pk.kind == RAD_PLANE_TILED &&
                              pk.block[0] == 1 && pk.block[1] == 1 &&
                              rad_dtype_bits(pk.dtype) >= 8 && fr * fc == vr * vc;
+        /* A zero-pad the plugin allowed for this weight (rad_weight_pad_cols): one whole plain
+         * plane in its own dtype, the same rows, and exactly the stated, smaller column count.
+         * The loader writes the declared width with the extra columns zero; the plane is read at
+         * its stored extents. Anything else falls through to the shape error below. */
+        if (w.enc_known && whole && !reshape && w.n_sel == 1 && fr == vr && fc < vc &&
+            !w.widen && !w.narrow && d->rank == 2 && pk.kind == RAD_PLANE_TILED &&
+            pk.block[0] == 1 && pk.block[1] == 1 && rad_dtype_bits(pk.dtype) >= 8) {
+            const auto pad = pad_cols_.find(n);
+            if (pad != pad_cols_.end() && pad->second == fc) {
+                w.pad_cols = true;
+                w.sel_cols[k] = fc;
+                continue;
+            }
+        }
         if (w.enc_known && whole && !reshape && (k == 0 || w.n_sel == 1) &&
             (w.n_sel == 1 ? (fr != vr || fc != vc) : (sr != vr || sc != vc)))
             return err(RAD_E_SHAPE, "weight '%s' is declared [%lld, %lld], and %s of '%s' is "
@@ -280,6 +294,20 @@ int Builder::lookup_source(const std::string& name, WeightSource* out) {
     if (st == RAD_OK) source_cache_.emplace(name, std::make_pair(st, ws));
     *out = ws;
     return st;
+}
+
+int Builder::weight_pad_cols(const char* name, int64_t stored_cols) {
+    if (finished_) {
+        err(RAD_E_STATE, "rad_weight_pad_cols('%s') after declare finished", name ? name : "");
+        return RAD_E_STATE;
+    }
+    if (!name || !*name || stored_cols <= 0) {
+        err(RAD_E_INVAL, "rad_weight_pad_cols: null name or a width of %lld",
+            (long long)stored_cols);
+        return RAD_E_INVAL;
+    }
+    pad_cols_[scoped(name)] = stored_cols;
+    return RAD_OK;
 }
 
 int Builder::weight_encoding(const char* source, RadEncoding* out, int64_t* shape,
@@ -335,6 +363,10 @@ rad_kvgroup Builder::decl_kv_group(const char* name, const RadKVGroupDecl* d) {
     if (!name || !*name || !d) return err(RAD_E_INVAL, "decl_kv_group: null name or declaration");
     if (d->kind < RAD_KV_FULL || d->kind > RAD_KV_RING)
         return err(RAD_E_INVAL, "kv group '%s': unknown kind %d", name, d->kind);
+    /* rad_kv_cache_dtype's refusal (arch/common/rad_arch.h) arrives here as RAD_DT_INVALID. */
+    if (d->dtype == RAD_DT_INVALID)
+        return err(RAD_E_DTYPE, "kv group '%s': no dtype (a --kv-cache-dtype the plugin refused?)",
+                   name);
 
     std::string n = scoped(name);
     for (size_t i = 1; i < prog_.kv_groups.size(); ++i)
@@ -968,6 +1000,53 @@ int Builder::weight_shard_span_parts(rad_weight h, const int64_t* lo, const int6
     return RAD_OK;
 }
 
+/* See rad_weight_row_order. The loader (format/share.cpp) holds the order to the entry's rows. */
+int Builder::weight_row_order(rad_weight h, const int32_t* order, int64_t n) {
+    if (finished_) { err(RAD_E_STATE, "weight_row_order after declare finished"); return RAD_E_STATE; }
+    if (h == 0 || h >= prog_.weights.size() || !order) return RAD_E_INVAL;
+    WeightInfo& w = prog_.weights[h];
+    const RadWeightDecl& d = w.decl;
+    if (d.shard != RAD_SHARD_NONE || d.n_row_parts > 1 || d.source || d.planes) {
+        err(RAD_E_INVAL, "weight '%s': a row order is for a whole weight of its own name "
+                         "(RAD_SHARD_NONE, no stacked parts, no view)", w.name.c_str());
+        return RAD_E_INVAL;
+    }
+    if (d.rank < 1 || n != d.shape[0] || rad_dtype_bits(d.dtype) < 8) {
+        err(RAD_E_SHAPE, "weight '%s': a row order of %lld rows over a declared dim 0 of %lld (%s); "
+                         "it names every row once, of whole-byte elements", w.name.c_str(),
+            (long long)n, d.rank >= 1 ? (long long)d.shape[0] : 0LL, rad_dtype_name(d.dtype));
+        return RAD_E_SHAPE;
+    }
+    std::vector<uint8_t> seen((size_t)n, 0);
+    for (int64_t i = 0; i < n; ++i) {
+        if (order[i] < 0 || order[i] >= n || seen[(size_t)order[i]]) {
+            err(RAD_E_INVAL, "weight '%s': the row order is not a permutation of [0, %lld) "
+                             "(row %lld names %d)", w.name.c_str(), (long long)n, (long long)i,
+                (int)order[i]);
+            return RAD_E_INVAL;
+        }
+        seen[(size_t)order[i]] = 1;
+    }
+    bool ident = true;
+    for (int64_t i = 0; ident && i < n; ++i) ident = order[i] == i;
+    if (ident) w.row_order.clear();
+    else       w.row_order.assign(order, order + n);
+    return RAD_OK;
+}
+
+int Builder::expert_profile(int layer, float* share, int64_t n) const {
+    if (!share || n < 0) return RAD_E_INVAL;
+    for (int64_t e = 0; e < n; ++e) share[e] = 0.0f;
+    bool any = false;
+    for (int64_t i = 0; i < n_profile_; ++i) {
+        const RadFileProfile& p = profile_[i];
+        if (p.layer != layer || p.expert < 0 || p.expert >= n) continue;
+        share[p.expert] = p.share;
+        any = true;
+    }
+    return any ? RAD_OK : RAD_E_NOTFOUND;
+}
+
 int Builder::kv_group_zero(rad_kvgroup h) {
     if (finished_) { err(RAD_E_STATE, "kv_group_zero after declare finished"); return RAD_E_STATE; }
     if (h == 0 || h >= prog_.kv_groups.size()) return RAD_E_INVAL;
@@ -1322,6 +1401,15 @@ int Builder::declare_encoder(const RadEncoderDecl* d) {
             (long long)want, (long long)d->merge);
         return RAD_E_INVAL;
     }
+    if (d->n_aux < 0 || d->n_aux > RAD_ENCODER_MAX_AUX ||
+        d->max_patches / d->merge > INT64_MAX / d->n_embd) {
+        err(RAD_E_INVAL, "declare_encoder '%s': invalid auxiliary count or output size", nm);
+        return RAD_E_INVAL;
+    }
+    if (d->span_rows != 0 && d->n_aux > 0) {
+        err(RAD_E_UNSUPPORTED, "declare_encoder '%s': typed span_rows with auxiliary outputs is not supported", nm);
+        return RAD_E_UNSUPPORTED;
+    }
     if (d->out == RAD_NULL_HANDLE || (size_t)d->out >= prog_.buffers.size()) {
         err(RAD_E_INVAL, "declare_encoder '%s': out %u is not a declared buffer", nm,
             (unsigned)d->out);
@@ -1346,6 +1434,16 @@ int Builder::declare_encoder(const RadEncoderDecl* d) {
         err(RAD_E_INVAL, "declare_encoder '%s': bidirectional %d -- 0, or 1 for a picture and video "
                          "encoder", nm, (int)d->bidirectional);
         return RAD_E_INVAL;
+    }
+    for (int i = 0; i < d->n_aux; ++i) {
+        const rad_buf handle = d->aux_out[i];
+        if (!handle || handle >= prog_.buffers.size()) return RAD_E_INVAL;
+        const auto& output = prog_.buffers[handle].decl;
+        if (output.dtype != RAD_BF16 || output.domain != RAD_DOMAIN_DEVICE ||
+            decl_numel(output.rank, output.shape) < d->max_patches / d->merge * d->n_embd) {
+            err(RAD_E_INVAL, "declare_encoder '%s': auxiliary output %d has wrong storage", nm, i);
+            return RAD_E_INVAL;
+        }
     }
     slot = *d;
     slot_name = nm;
@@ -2504,6 +2602,13 @@ void Builder::finish_layouts() {
                                 w.source.c_str());
                         continue;   /* the stored defaults decl_weight set stand */
                     }
+                    if (w.pad_cols) {
+                        err(RAD_E_SHAPE, "'%s' is zero-padded at load from %lld to %lld columns "
+                                         "and kernel %s relayouts it; a pad and a relayout are "
+                                         "not both done at load", w.name.c_str(),
+                            (long long)w.sel_cols[0], (long long)w.decl.shape[1], ki->name);
+                        continue;
+                    }
                     if (w.widen || w.narrow) {
                         err(RAD_E_DTYPE, "'%s' is declared %s over a %s plane and kernel %s "
                                          "relayouts it; a %s and a relayout are not both "
@@ -2673,6 +2778,15 @@ void Builder::finish_buffer_liveness() {
          * sharing; the undeclared-use guard in core/runtime/issue.cpp enforces it. The pooled
          * output likewise: the engine reads it after the last op. */
         if ((rad_buf)i == prog_.logits_buf || (rad_buf)i == prog_.pooled_buf) b.last_use = last_op;
+        /* The engine reads an encoder's auxiliary outputs (DeepStack taps, written by early
+         * blocks) after the complete pass, so they cannot share later encoder scratch. The main
+         * output is not extended: its last declared use is the encoder's final op and it is read
+         * back before any trunk pass, so it stays reusable scratch as before. */
+        for (const auto* enc : {&prog_.encoder, &prog_.audio_encoder}) {
+            if (!enc->modalities) continue;
+            for (int tap = 0; tap < enc->n_aux; ++tap)
+                if ((rad_buf)i == enc->aux_out[tap]) b.last_use = last_op;
+        }
     }
 
     /* Region 1 holds what an op the second lane may issue asks for (Program::scratch_bytes_lane1):
@@ -2785,6 +2899,11 @@ int rad_weight_encoding(RadBuilder* b, const char* source, RadEncoding* out, int
     return B(b)->weight_encoding(source, out, shape, rank);
 }
 
+int rad_weight_pad_cols(RadBuilder* b, const char* name, int64_t stored_cols) {
+    if (!b) return RAD_E_INVAL;
+    return B(b)->weight_pad_cols(name, stored_cols);
+}
+
 rad_buf rad_decl_buffer(RadBuilder* b, const char* name, const RadBufDecl* d) {
     if (!b) return RAD_NULL_HANDLE;
     return B(b)->decl_buffer(name, d);
@@ -2864,6 +2983,16 @@ int rad_weight_shard_span_parts(RadBuilder* b, rad_weight w, const int64_t* lo, 
                                 const int64_t* total, int n) {
     if (!b) return RAD_E_INVAL;
     return B(b)->weight_shard_span_parts(w, lo, hi, total, n);
+}
+
+int rad_weight_row_order(RadBuilder* b, rad_weight w, const int32_t* order, int64_t n) {
+    if (!b) return RAD_E_INVAL;
+    return B(b)->weight_row_order(w, order, n);
+}
+
+int rad_expert_profile(RadBuilder* b, int layer, float* share, int64_t n) {
+    if (!b) return RAD_E_INVAL;
+    return B(b)->expert_profile(layer, share, n);
 }
 
 int rad_kv_group_zero(RadBuilder* b, rad_kvgroup g) {

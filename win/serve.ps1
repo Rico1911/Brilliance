@@ -32,7 +32,9 @@
 
   CARDS BY PCI BUS: HIP numbers devices in its own order (on the test machine: the iGPU, then buses
   6, 3, 9, 32), so -Bus is translated to HIP indices by asking the HIP runtime beside radiance for
-  each device's PCI bus (in a PowerShell of its own that exits before radiance starts), and -Device
+  each device's PCI bus (in a hidden PowerShell of its own that exits before radiance starts; if it
+  has not answered within 60 s, BRILLIANCE_SERVE_HIP_TIMEOUT_S, the start stops and names it, left
+  running: a busy graphics driver, such as a game holding a card, can stall it), and -Device
   takes HIP indices as they are. -Bus takes the decimal bus Windows shows (Device Manager, the card's
   Properties > General > Location: "PCI bus 3"), 0x20, or a PCI address as radiance's log prints it
   (0000:20:00.0). Neither given: HIP_VISIBLE_DEVICES as the caller set it, else every discrete card
@@ -73,8 +75,8 @@
   A model file this release does not serve (by its file name, its Hugging Face repository, its .rad
   header, or a checkpoint folder's config.json) is refused before anything loads, naming what was
   found and what to download or run instead; a -Fetch line naming one is refused before any
-  transfer. In a profile of several models such an entry is reported and left to radiance. An EXL3
-  container is reported and left to radiance too. SUPPORT.md, "Deprecated and unsupported models".
+  transfer. In a profile of several models such an entry is reported and left to radiance.
+  SUPPORT.md, "Deprecated and unsupported models".
 
   ENVIRONMENT: radiance's YAML has no environment key, so a profile names the variables its server
   needs in a marked comment line, which radiance itself skips as a comment:
@@ -464,8 +466,8 @@ $deprecatedModels = @(
      What = 'a block-FP8 checkpoint (E4M3 weights under a scale a 128 x 128 block)'; Instead = "the model's published IQ8R or IQR-V4 .rad, or a conversion with an IQ8R recipe (bin\rad-convert.exe, share\radiance\recipes)" }
   @{ Header = 'rad-version'; Act = 'refuse'; Since = '0.3.0'
      What = 'a .rad container of an older format version (this build reads version 2 only)'; Instead = "the model's current container from its repository, or a fresh conversion with bin\rad-convert.exe" }
-  @{ Files = @('deepseek-v4.1-flash-1017-exl3-2.25bpw.rad'); Repos = @('mikoskinen/DeepSeek-V4.1-Flash-1017-exl3-2.25bpw-rad'); Act = 'warn'; Since = ''
-     What = 'an EXL3 DeepSeek-V4.1-Flash-1017 container: EXL3 experts have not been run on Windows cards, and radiance may refuse it'
+  @{ Files = @('deepseek-v4.1-flash-1017-exl3-2.25bpw.rad'); Repos = @('mikoskinen/DeepSeek-V4.1-Flash-1017-exl3-2.25bpw-rad'); Act = 'refuse'; Since = '0.3.3 (Radiance 2.4)'
+     What = "mikoskinen's EXL3 DeepSeek-V4.1-Flash-1017 container (mikoskinen/DeepSeek-V4.1-Flash-1017-exl3-2.25bpw-rad: its routed experts use radiance-exl3's format-14 encoding, which Radiance 2.4 removed)"
      Instead = 'bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad (deepseek-v4.1-flash-1017-uncensored.rad, 251.13 GiB) with deepseek41-2card or deepseek41-4card' }
 )
 # The profiles this release no longer ships, by name, and what replaces each.
@@ -634,6 +636,9 @@ if ($Model) {
 # about at all (HIP_VISIBLE_DEVICES=-1: none), and each index is the card's place among those shown.
 # BRILLIANCE_SERVE_TEST_DEVICES replaces the question in win\tests (the whole table,
 # INDEX:BUS:INTEGRATED,...; 'none' for a machine with no HIP), so those tests touch no card.
+# The probe has a time limit (BRILLIANCE_SERVE_HIP_TIMEOUT_S, 60 s): past it the launch stops with
+# an error naming the probe's process, which is left running, never ended by force.
+$script:hipProbeFatal = $false
 function Get-HipDevices([switch]$Whole) {
   $fake = $env:BRILLIANCE_SERVE_TEST_DEVICES
   if ($fake) {
@@ -655,7 +660,19 @@ function Get-HipDevices([switch]$Whole) {
     }
     return $shown
   }
-  if (-not (Test-Path -LiteralPath (Join-Path $bin 'amdhip64_7.dll'))) { throw "no HIP runtime beside radiance ($bin)" }
+  $testProbe = $env:BRILLIANCE_SERVE_TEST_HIP_PROBE
+  if (-not $testProbe -and -not (Test-Path -LiteralPath (Join-Path $bin 'amdhip64_7.dll'))) { throw "no HIP runtime beside radiance ($bin)" }
+  # How long the probe may take (BRILLIANCE_SERVE_HIP_TIMEOUT_S, whole seconds). It answers in a
+  # second or two; a graphics driver that is busy (a game holding a card) can stall it inside
+  # hipGetDeviceCount with no end, and a launch must not hang on that silently.
+  $limitS = 60
+  $t = $env:BRILLIANCE_SERVE_HIP_TIMEOUT_S
+  if ($t) {
+    if (-not [int]::TryParse($t.Trim(), [ref]$limitS) -or $limitS -lt 1 -or $limitS -gt 3600) {
+      $script:hipProbeFatal = $true
+      throw "BRILLIANCE_SERVE_HIP_TIMEOUT_S='$t': the seconds the card probe may take, a whole number from 1 to 3600"
+    }
+  }
   # hipDeviceAttributeIntegrated is 16 in HIP 7's hipDeviceAttribute_t (hip_runtime_api.h);
   # hipErrorNoDevice (100) is a mask that leaves nothing.
   $probe = @'
@@ -682,18 +699,48 @@ for ($d = 0; $d -lt $n; $d++) {
   if ([BrlHip]::hipDeviceGetPCIBusId($sb, 64, $d) -eq 0) { "device $d $($sb.ToString()) $v" } else { "device $d ? $v" }
 }
 '@
+  # BRILLIANCE_SERVE_TEST_HIP_PROBE (win\tests only): a script file whose text replaces the probe, so
+  # a test can stand in a probe that stalls or answers without loading the HIP runtime.
+  if ($testProbe) { $probe = [IO.File]::ReadAllText($testProbe) }
   $self = (Get-Process -Id $PID).Path
   $saved = @{ BRL_SERVE_HIP_BIN = $env:BRL_SERVE_HIP_BIN; BRL_SERVE_HIP_WHOLE = $env:BRL_SERVE_HIP_WHOLE }
   $env:BRL_SERVE_HIP_BIN = $bin
   $env:BRL_SERVE_HIP_WHOLE = $(if ($Whole) { '1' } else { $null })
+  # The probe runs as a script file in a hidden PowerShell of its own, waited for up to the limit, and
+  # writes what it printed (stderr too) to a file beside it, in this process's temp folder. It is
+  # started through the shell (Start-Process with no redirection), which hands it this environment
+  # as set above and none of this process's handles: one left running must not hold a caller's pipe
+  # (serve.ps1 ... | Tee, a test's 2>&1) open after this script has exited.
+  $stem = Join-Path ([IO.Path]::GetTempPath()) ("brilliance-hip-probe-$PID-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+  $probeFile = "$stem.ps1"; $outFile = "$stem.txt"
+  $p = $null
   try {
-    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
-    # 'Continue': a stderr line from the probe is text to read, not a terminating error (5.1).
-    $ErrorActionPreference = 'Continue'
-    $o = & $self -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc 2>&1 | ForEach-Object { "$_" }
+    [IO.File]::WriteAllText($probeFile, $probe, (New-Object Text.UTF8Encoding($true)))
+    $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
+    # The output goes to a .part file and is renamed when whole. A probe that outlived this script
+    # (past the limit) clears its own files when it ends.
+    $wrap = "`$o = @(); try { `$o = @(& $(& $q $probeFile) 2>&1 | ForEach-Object { `"`$_`" }) } catch { `$o += `"`$_`" }; " +
+            "Remove-Item -LiteralPath $(& $q $probeFile) -Force -ErrorAction SilentlyContinue; " +
+            "if (-not (Get-Process -Id $PID -ErrorAction SilentlyContinue)) { exit 0 }; " +
+            "[IO.File]::WriteAllLines($(& $q "$outFile.part"), [string[]]`$o); Move-Item -LiteralPath $(& $q "$outFile.part") -Destination $(& $q $outFile)"
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrap))
+    $p = Start-Process -FilePath $self -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc" -WindowStyle Hidden -PassThru
+    if (-not $p.WaitForExit($limitS * 1000)) {
+      # Never ended by force: it has the HIP runtime loaded, and ending a process inside the graphics
+      # driver can leave the cards unusable until Windows restarts. It ends when the driver answers.
+      $script:hipProbeFatal = $true
+      throw ("the HIP runtime did not answer within $limitS s while listing the cards (helper pid $($p.Id), left running). " +
+             "The graphics driver may be busy: another program (a game, another GPU app) may be holding a card. " +
+             "Close it or restart Windows, then try again. (BRILLIANCE_SERVE_HIP_TIMEOUT_S sets the limit.)")
+    }
+    $o = @()
+    if (Test-Path -LiteralPath $outFile) { $o = @([IO.File]::ReadAllLines($outFile) | Where-Object { $_ -ne '' }) }
   } finally {
-    $ErrorActionPreference = 'Stop'
     foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
+    # A probe left running keeps its files until it ends (above).
+    if (-not $script:hipProbeFatal) {
+      Remove-Item -LiteralPath $probeFile, $outFile, "$outFile.part" -Force -ErrorAction SilentlyContinue
+    }
   }
   $devs = @(); $count = -1
   foreach ($l in $o) {
@@ -729,7 +776,9 @@ $whole = ($busList.Count -gt 0) -or ($devList.Count -gt 0) -or -not $callerMask
 $devs = $null; $devsWhy = 'not asked (-Check)'
 # -Cpu: the HIP runtime is not asked anything, here or by radiance.
 if (-not $Cpu -and (-not $Check -or $busList.Count)) {
-  try { $devs = @(Get-HipDevices -Whole:$whole) } catch { $devsWhy = $_.Exception.Message }
+  # A probe that stalled stops the launch whatever was asked (radiance would stall the same way), as
+  # does a time limit that cannot be read.
+  try { $devs = @(Get-HipDevices -Whole:$whole) } catch { if ($script:hipProbeFatal) { throw }; $devsWhy = $_.Exception.Message }
 }
 $mask = $callerMask; $how = ''
 if ($Cpu) {

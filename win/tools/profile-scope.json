@@ -9,6 +9,13 @@
       "terms_row": "DeepSeek-V4.1-Flash-1017",
       "use_restrictions": []
     },
+    "ernie55-iq8r-dspark": {
+      "file": "gostar77/ernie-5.5-flash-iq8r-dspark-radiance/ernie55-iq8r-dspark.rad",
+      "licence": "apache-2.0",
+      "gated": false,
+      "index_row": "ERNIE-5.5-Flash-Preview",
+      "use_restrictions": []
+    },
     "hy4-flash-iqr-v4-u3": {
       "file": "keptn/hy4-flash-iqr-v4/hy4-flash-iqr-v4-u3.rad",
       "licence": "tencent-hy-1.0",
@@ -264,6 +271,12 @@
         "hy4-flash": "hy4-flash-iqr-v4-u3"
       }
     },
+    "ernie55-4card": {
+      "support": "Preview",
+      "models": {
+        "ernie-5.5-flash": "ernie55-iq8r-dspark"
+      }
+    },
     "hy4-2card-u4": {
       "support": "Preview",
       "models": {
@@ -380,6 +393,7 @@
         "nemotron-rerank-1card": "nemotron-3.5-rerank-8b",
         "qwen3-asr-1card": "qwen3-asr-1.7b",
         "sdxl-1card": "sdxl-base-1.0",
+        "ernie55-4card": "ernie55-iq8r-dspark",
         "deepseek41-4card": "deepseek-v4.1-flash",
         "flashnext-1card": "qwen3.8-next-flash",
         "flashnext-2card": "qwen3.8-next-flash",

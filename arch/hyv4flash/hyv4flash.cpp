@@ -77,9 +77,11 @@ namespace hyv4flash {
  * Off unless RADIANCE_HY4_PIPE=1 says otherwise, off with taps (they are declared at the step's
  * height, not per piece), off for a calibration run (its hooks read between the ops) and off for a
  * media step (the encoder's own reduction would have to ride the other lane). */
-/* A piece must stay inside the shape band the whole step's kernels were picked from, so the floor
- * is the band's lower edge: a 4096-row chunk halves into two 2048-row pieces, a 2048-row chunk does
- * not (two 1024-row pieces would pick other kernels and other numbers). */
+/* The floor for each piece: both pieces must be at least this many rows (pipe_cut_ok, `>=`). A
+ * 4096-row chunk (the shipped checkpoint-interval) halves into two 2048-row pieces, and a 2048-row
+ * chunk pipes too, as two 1024-row pieces. Those smaller pieces can pick other kernels than the
+ * whole step would, so a piped step's greedy text can differ from the unpiped one at near-ties; the
+ * 0.3.3 gate (stage 4) checked that behaviour as it is. */
 constexpr int64_t kPipeMinRows = 1024;
 
 inline bool pipe_env_on() {
@@ -100,6 +102,11 @@ inline int64_t pipe_rows(int64_t T) {
         if (v > 0 && v < T) return ((v + 63) / 64) * 64;
     }
     return ((T + 1) / 2 + 63) / 64 * 64;
+}
+
+/* Both pieces at or above the floor (#282: the gate checked n0 alone, so 1984 rows cut 1024 + 960). */
+inline bool pipe_cut_ok(int64_t n0, int64_t n1) {
+    return n0 >= pipe_min_rows() && n1 >= pipe_min_rows();
 }
 
 /* The second lane (abi/rad_runtime.h): issue on lane 1 while lane 0 runs on, then join. */
@@ -127,6 +134,21 @@ inline void pipe_issue(RadCtx* c, const std::function<void()>& fn) {
 }
 inline void pipe_join(RadCtx* c) {
     if (pipe_lane()) pipe_wait1(c);
+}
+/* P-17: RADIANCE_HY4_PIPE_ATTN=1 runs the attention core in the pipeline's pieces as well
+ * (Attn::core_piece), so piece 0's attention junction rides lane 1 beside piece 1's attention instead
+ * of running exposed. Off unless set; it needs the pipeline (RADIANCE_HY4_PIPE=1). */
+inline bool pipe_attn_on() {
+    const char* e = std::getenv("RADIANCE_HY4_PIPE_ATTN");   /* read once a step */
+    return e && *e && e[0] == '1';
+}
+/* The cut's rows are one sequence's consecutive positions (the bounds below take n0 from them). */
+inline bool pipe_positions_run(const RadBatch* batch, int64_t T) {
+    const int32_t* ph = batch->positions_h;
+    if (!ph || !batch->positions || T < 2) return false;
+    for (int64_t i = 1; i < T; ++i)
+        if (ph[i] != ph[0] + i) return false;
+    return true;
 }
 /* One line per process when the pipeline first runs, so a log says which prefill shape took it. */
 inline bool& pipe_said() {
@@ -192,6 +214,11 @@ struct Model {
      * half (the junction's narrow reduction exists, the buffers are concurrent); the step adds the
      * per-batch half. */
     bool pipe_on = false;
+    /* P-17 (RADIANCE_HY4_PIPE_ATTN): the attention core in the pipeline's two pieces too, so piece
+     * 0's junction rides lane 1 beside piece 1's attention. The bounds plane and its two launches,
+     * issued once a step (pipe_cut). */
+    PieceCut cut{};
+    rad_op op_cut_fill = 0, op_cut_sub = 0;
 };
 static std::unique_ptr<Model> models[MAX_SLOTS];
 /* Where a sizing declare goes (RadBuildCtx::shape_probe): the engine declares again at smaller step
@@ -714,7 +741,18 @@ static int buffers(RadBuilder* b, Model& m) {
         (s.is_sliding[(size_t)l] ? any_sliding : any_sparse) = true;
         (s.is_moe[(size_t)l] ? any_moe : any_dense) = true;
     }
-    m.cu_prefill = decl_b(b, nm.f("cu_prefill"), RAD_I32, { g.max_seqs + 1 });
+    /* P-17: with RADIANCE_HY4_PIPE_ATTN at more than one rank, the attention pieces' bounds
+     * (PieceCut) are eight more ints behind the rebased bounds: every attention launch that reads a
+     * piece's bounds reads w.cu_p already, so the plane's planned life covers them, and no other
+     * buffer is added (a PERSIST one moved every activation of the arena by its alignment and cost
+     * the switch-off path its speed). */
+    const bool cut_on = g.world > 1 && pipe_attn_on();
+    m.cu_prefill = decl_b(b, nm.f("cu_prefill"), RAD_I32,
+                          { g.max_seqs + 1 + (cut_on ? PieceCut::kSlots : 0) });
+    if (cut_on) {
+        m.cut.buf = m.cu_prefill;
+        m.cut.base = g.max_seqs + 1;
+    }
     if (!m.cu_prefill) return RAD_E_INVAL;
     if (any_sparse)
         RAD_ARCH_TRY(m.aw_sparse.declare(b, nm, s, s.sparse_r, T, m.cu_prefill, "sparse"));
@@ -1075,6 +1113,22 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     /* P-04: one rebase a step for every layer's prefill attention, declared where step() issues it. */
     m.op_rebase = mk(b, "sub_i32", { RAD_RANGE("M", 1, g.max_seqs + 1) }, {}, {}, { m.cu_prefill });
     HY4_NEED(m.op_rebase, "sub_i32");
+    /* P-17: the two launches that write the pieces' bounds (buffers() put them behind the rebased
+     * bounds), declared where step() issues them, with the switch only, so the sizing declare is the
+     * same with the pipeline on and off. A library without the rows leaves the attention whole. */
+    if (m.cut.buf) {
+        /* Brilliance: the fork wraps these in optional_op (rad_op_dropped, an ABI addition this tree
+         * does not carry). Here an unresolved op is 0 and an error only if issued, which step()
+         * never does (attn_pieces needs both); rad_op_declared keeps an op name no library
+         * declares from stopping the startup. */
+        if (rad_op_declared(b, "fill") && rad_op_declared(b, "sub_i32")) {
+            m.op_cut_fill = mk(b, "fill", { RAD_RANGE("M", 1, 1), RAD_INT("n", PieceCut::kSlots),
+                                            RAD_STR("dtype", "i32") },
+                               {}, {}, { m.cu_prefill });
+            m.op_cut_sub = mk(b, "sub_i32", { RAD_RANGE("M", 1, 1) }, {}, { m.cu_prefill },
+                              { m.cu_prefill });
+        }
+    }
     RAD_ARCH_TRY(m.t_embed.declare(b, nm, T, "embed", -1, RAD_BF16, E, m.x0));
 
     if (!s.engram_layers.empty()) {
@@ -1117,18 +1171,19 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     }
     /* Every junction needs its narrow reduction for the pipeline to have one form to issue on the
      * second lane; then name what that lane touches to the planner (Ctx::lane1_ rule 3: a transient
-     * there could otherwise share arena bytes with a run of lane 0's that overlaps it in time). The
-     * connection buffers are PERSIST already, so this costs the routed/shared sums and the
-     * attention's output, the only transients lane 1 reads. */
+     * there could otherwise share arena bytes with a run of lane 0's that overlaps it in time).
+     * Every buffer of every junction (Junction::bufs): the connection buffers are PERSIST already,
+     * so this costs the transients -- the routed/shared sums, the attention's output, the G-3b
+     * codes the junctions write and the last junction's `final_hidden` (#282: those two were left
+     * out, and the last layer's piece wrote `final_hidden` on lane 1 into bytes lane 0's arms were
+     * still using). */
     for (const Layer& l : m.layers)
         if (!l.j_mid.pipe_ok() || !l.j_end.pipe_ok()) m.pipe_on = false;
-    if (m.pipe_on) {
-        for (rad_buf v : { m.tr.h, m.tr.post, m.tr.xn })
-            if (v) rad_buf_concurrent(b, v);
+    if (m.pipe_on)
         for (const Layer& l : m.layers)
-            for (rad_buf v : { l.attn.w.o, l.ffn.junction_a(), l.ffn.junction_b() })
-                if (v) rad_buf_concurrent(b, v);
-    }
+            for (const Junction* j : { &l.j_mid, &l.j_end })
+                for (rad_buf v : j->bufs())
+                    if (v) rad_buf_concurrent(b, v);
     RAD_ARCH_TRY(m.t_final.declare(b, nm, T, "final_hidden", -1, RAD_BF16, E, m.final_hidden));
     m.unpack_hidden = decl_copy(b, T, E, RAD_BF16, m.final_hidden, m.final_hidden);
     HY4_NEED(m.unpack_hidden, "cast (last layer hidden)");
@@ -1147,6 +1202,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
      * heads split) and pools the whole indexer keys, so the host tier keeps each paged group once
      * a slot (WP16.0c). The sliding window's latent is the same rows. The indexer's raw-key tail
      * (LINEAR) and the Engram history (CONV) travel in the checkpoint store and stay per rank. */
+    m.cut.groups[0] = m.kv_sparse;
+    m.cut.groups[1] = m.kv_sliding;
     if (m.kv_sparse) RAD_ARCH_TRY(rad_kv_group_replicated(b, m.kv_sparse));
     if (m.kv_sliding) RAD_ARCH_TRY(rad_kv_group_replicated(b, m.kv_sliding));
     if (m.kv_index) RAD_ARCH_TRY(rad_kv_group_replicated(b, m.kv_index));
@@ -1318,10 +1375,11 @@ static void step(RadCtx* c, const RadBatch* batch) {
     }
     const StepPlan p = plan(m, batch);
     /* The step half of the pipeline gate: one sequence (the pieces are one chunk's rows), no media
-     * rows (their reduction would have to pick a lane too), and both pieces above the band floor so
-     * each one's kernels are the ones the whole step's shape would have picked. */
+     * rows (their reduction would have to pick a lane too), and both pieces at or above the floor
+     * (kPipeMinRows: a 2048-row step pipes as 1024 + 1024, whose kernels can differ from the whole
+     * step's). */
     const int64_t n0 = pipe_rows(T), n1 = T - n0;
-    const bool pipe = m.pipe_on && nmm == 0 && batch->n_seq == 1 && n0 >= pipe_min_rows() && n1 > 0;
+    const bool pipe = pipe_cut_ok(n0, n1) && m.pipe_on && nmm == 0 && batch->n_seq == 1;
     RAD_ISSUE_N(c, m.embed, T, praw(batch->token_ids, RAD_I32, T), RAD_W(m.token), brows(m.x0, T));
     if (nmm > 0) {
         /* Rank 0 holds the rows, the others zeros: the exact sum gives every rank the rows. */
@@ -1341,6 +1399,28 @@ static void step(RadCtx* c, const RadBatch* batch) {
         const int32_t* cu = batch->cu_seqlens + p.D;
         RAD_ISSUE_N(c, m.op_rebase, p.P + 1, praw(cu, RAD_I32, p.P + 1), praw(cu, RAD_I32, 1),
                     brows(m.cu_prefill, p.P + 1));
+    }
+
+    /* P-17: the attention pieces' bounds (PieceCut), once a step on a step the pipeline cuts, all on
+     * lane 0 ahead of the layers: zeros, n0 = positions[n0] - positions[0] (the cut lies inside one
+     * sequence's consecutive positions), n1 = T - n0 from the rebased bounds, and per cache group its
+     * seqused less n1. Device values, because one program serves every step height. */
+    PieceCut cut = m.cut;
+    const bool attn_pieces = pipe && pipe_attn_on() && m.op_cut_fill && m.op_cut_sub && cut.buf &&
+                             p.D == 0 && p.P == 1 && p.T == T && pipe_positions_run(batch, T);
+    if (attn_pieces) {
+        cut.n0 = n0;
+        cut.n1 = n1;
+        auto slot = [&](int64_t k) { return brow_slice(cut.buf, cut.base + k, 1, 1); };
+        RAD_ISSUE_N(c, m.op_cut_fill, 1, brow_slice(cut.buf, cut.base, PieceCut::kSlots, 1));
+        RAD_ISSUE_N(c, m.op_cut_sub, 1, praw(batch->positions + n0, RAD_I32, 1),
+                    praw(batch->positions, RAD_I32, 1), slot(1));
+        RAD_ISSUE_N(c, m.op_cut_sub, 1, brow_slice(m.cu_prefill, 1, 1, 1), slot(1), slot(3));
+        for (int k = 0; k < 2; ++k) {
+            const auto* kb = cut.groups[k] ? kv_batch(batch, cut.groups[k]) : nullptr;
+            if (kb && kb->seqused)
+                RAD_ISSUE_N(c, m.op_cut_sub, 1, praw(kb->seqused, RAD_I32, 1), slot(3), slot(4 + k));
+        }
     }
 
     /* A junction (WP16.2) runs the chain from a block's reduction to the next block's input norm
@@ -1404,7 +1484,23 @@ static void step(RadCtx* c, const RadBatch* batch) {
         if (!l.sliding) m.df.snap_step(c, (int)i, m.iw, lp.select, rows);
         const bool jm = (bool)l.j_mid;
         const bool je = (bool)l.j_end;
-        l.attn.core(c, batch, lp, m.iw.sel, m.iw.len, m.iw.nsel, jm, queries, rows);
+        /* P-17: core(0), then piece 0's junction on lane 1 beside core(1); the pipeline below joins
+         * it before piece 1's junction and piece 0's arms (which read what it wrote). */
+        const bool split = attn_pieces && pipe && jm && je && !rows.ids &&
+                           l.attn.piece_ok(batch, lp, rows, cut);
+        if (split) {
+            l.attn.core_piece(c, batch, lp, m.iw.sel, m.iw.len, cut, 0);
+            pipe_issue(c, [&] { l.j_mid.step(c, 0, n0, pipe_lane()); });
+            l.attn.core_piece(c, batch, lp, m.iw.sel, m.iw.len, cut, 1);
+            static bool said = false;
+            if (!said) {
+                said = true;
+                fprintf(stderr, "hyv4flash: pipelined prefill, attention in pieces (%lld + %lld rows)\n",
+                        (long long)n0, (long long)n1);
+            }
+        } else {
+            l.attn.core(c, batch, lp, m.iw.sel, m.iw.len, m.iw.nsel, jm, queries, rows);
+        }
         if (rows.ids)
             rows.spans([&](int64_t src, int64_t dst, int64_t n) {
                 move_rows(c, m.pack_h, m.tr.h, s.hc * E, src, dst, n);
@@ -1448,7 +1544,7 @@ static void step(RadCtx* c, const RadBatch* batch) {
                 fprintf(stderr, "hyv4flash: pipelined prefill, %lld + %lld rows\n", (long long)n0,
                         (long long)n1);
             }
-            pipe_issue(c, [&] { l.j_mid.step(c, 0, n0, pipe_lane()); });
+            if (!split) pipe_issue(c, [&] { l.j_mid.step(c, 0, n0, pipe_lane()); });
             pipe_join(c);
             pipe_issue(c, [&] { l.j_mid.step(c, n0, n1, pipe_lane()); });
             l.ffn.body(c, rows.n, 0, n0);

@@ -66,9 +66,22 @@ const char* rad_meta_gets(const RadModelMeta* m, const char* key, const char* df
  *     [2HD + 2, 2HD + 4) V's scale (absmax / 127)
  *   The plugin declares HD; the core adds the scales' bytes (rad_kv_row_elems). */
 
+/*   RAD_I4R, HD + 4 bytes: K and V rotated (y = H D x / sqrt(HD)) and quantised to 4-bit codes
+ *   with one f16 scale each per (token, head), abi/rad_kv_i4r.h:
+ *     [0, HD/2)          K's codes, two a byte, low nibble first
+ *     [HD/2, HD)         V's codes
+ *     [HD, HD + 2)       K's scale
+ *     [HD + 2, HD + 4)   V's scale
+ *   RAD_I6R, 3HD/2 + 4 bytes: the same rotation and scales with 6-bit codes, their low nibbles where
+ *   i4r's codes are, their high pairs after them (K's HD/4 bytes, V's), then the two scales.
+ *   An attention over either takes its query and returns its output in the model's basis. */
+
 /* Elements of a token's row in one head of a paged group declared at `dtype` and `head_dim`: K
- * then V, and under the int8 cache the two f16 scales after them. */
+ * then V, and under the int8 cache the two f16 scales after them; under the rotated int4 and int6
+ * caches their head_dim + 4 and 1.5 head_dim + 4 bytes. */
 static inline int64_t rad_kv_row_elems(uint32_t dtype, int64_t head_dim) {
+    if (dtype == RAD_I4R) return head_dim + 4;
+    if (dtype == RAD_I6R) return head_dim * 3 / 2 + 4;
     return 2 * head_dim + (dtype == RAD_I8 ? 4 : 0);
 }
 
@@ -112,7 +125,9 @@ typedef struct RadBuildCtx {
      *
      * An ABI field rather than an environment variable because it changes what the model
      * computes, so it must have one visible answer: --kv-cache-dtype. */
-    int      kv_dtype;        /* RAD_DT_INVALID = the plugin's default (bf16); RAD_I8; RAD_F8E4M3 */
+    int      kv_dtype;        /* RAD_DT_INVALID = the plugin's default (bf16); RAD_I8; RAD_F8E4M3;
+                               * RAD_I4R / RAD_I6R, served only by a plugin that asks for them by name
+                               * (arch/common/rad_arch.h, rad_kv_cache_dtype_i4r) */
     int      is_draft;        /* this builder scope is a drafter (spec §10) */
     const char* scope;        /* "", "draft", "vision", "audio" -- prefixes declared names */
 
@@ -312,7 +327,9 @@ typedef struct RadBuildCtx {
      * zero-initialised default, keeps the re-rank. */
     int      dspark_walk;
 
-    /* ---- Brilliance: appended after ABI 45 (the Hy4-flash port: a chunk planned as layer-sliced sub-steps) */
+    /* ---- Brilliance: appended after ABI 45, in the tail padding behind dspark_walk, which ABI 46's
+     * kv_host_tokens (8-aligned) leaves free (the Hy4-flash port: a chunk planned as layer-sliced
+     * sub-steps) */
     /* The number of trunk layers, from the first, whose persistent state a pass can carry across
      * a step boundary and pick up again at layer L: every state the layers [0, L) write is either
      * declared as replicated persistent (the KV cache, an attention sink, a tap, a calibration
@@ -322,6 +339,16 @@ typedef struct RadBuildCtx {
      * the zero-initialised default, says the plugin declares no such set, so no chunk is sliced
      * for it. */
     int32_t  layer_slices;
+
+    /* ---- appended in ABI 46 (a host token budget for a streamed group) */
+    /* --kv-host-tokens, 0 when not set or when nothing streams: the tokens every sequence together
+     * keeps in a streamed group's host mirror. The group's block-id space is then this many tokens
+     * in whole blocks when that is fewer than max_seqs x max_ctx, and a plugin states that as its
+     * `kv_resolve`'s `blocks` (the engine sizes the residency map and the mirror row from it; a
+     * larger declaration is refused at the first resolve, or walks past the map on an overflow).
+     *
+     * Trailing and zero-defaulted, so a plugin built against the older struct is unchanged. */
+    int64_t  kv_host_tokens;
 } RadBuildCtx;
 
 /* The most instances (engine ranks) one process holds at once; every slot is below it. */
@@ -462,6 +489,25 @@ rad_weight rad_decl_weight(RadBuilder* b, const char* name, const RadWeightDecl*
  * answers RAD_E_NOTFOUND, and a weight declared there is read as plain in its declared dtype. */
 int rad_weight_encoding(RadBuilder* b, const char* source, RadEncoding* out, int64_t* shape,
                         uint32_t* rank);
+
+/* Lets weight `name` (as it will be passed to rad_decl_weight) be stored with exactly
+ * `stored_cols` columns, fewer than it is declared with, the loader filling the declared extra
+ * columns of every row with zeros. Called before the weight is declared. Additive export;
+ * RAD_ABI_VERSION does not move.
+ *
+ * It exists for a kernel that needs an aligned K while the checkpoint's is not: DeepSeek-V4.1's
+ * vision patch embedding is [1024, 3*14*14 = 588], and gemm_nt_bias stages K 8-wide, so the tower
+ * declares [1024, 592] and the image processor writes each patch row with four zero columns. A
+ * container that stored the weight padded loads as before; one that stored it as the checkpoint
+ * has it is padded here. Zero weight columns against zero input columns leave the product exact.
+ *
+ * Narrow on purpose. The pad is taken only when the declaration selects one whole, unsharded,
+ * plain plane of single elements a byte or wider, in its own dtype (no widening, narrowing or
+ * kernel relayout), whose rows match the declaration and whose columns are exactly `stored_cols`
+ * and fewer than declared. Any other mismatch, including another stored width, is refused with
+ * the usual shape error. RAD_E_INVAL for a null name or a non-positive width; RAD_E_STATE after
+ * declare finished. */
+int rad_weight_pad_cols(RadBuilder* b, const char* name, int64_t stored_cols);
 
 /* ================================================================== buffers */
 /* Activations are declared too, so the buffer plan can analyse them. Liveness is computed over the
@@ -616,6 +662,24 @@ int rad_weight_shard_span(RadBuilder* b, rad_weight w, int64_t lo, int64_t hi);
  * Additive export. */
 int rad_weight_shard_span_parts(RadBuilder* b, rad_weight w, const int64_t* lo, const int64_t* hi,
                                 const int64_t* total, int n);
+
+/* A whole weight read with its rows in another order: declared row i is the container's row
+ * `order[i]` (element `order[i]` of a vector). `order` is a permutation of [0, n), n the declared
+ * dim 0 (a vector's length). The loader copies the rows, so such a weight is never served from the
+ * container in place (the file and mapped tiers). For a one-plane weight of whole-byte elements (a
+ * bf16 router, an f32 per-expert vector) declared RAD_SHARD_NONE. A plugin that relabels its
+ * routed experts (rad_expert_profile) permutes its router so: a GEMM row and a vector element are
+ * computed independently, so the logits come out permuted exactly. Additive export;
+ * RAD_ABI_VERSION does not move. */
+int rad_weight_row_order(RadBuilder* b, rad_weight w, const int32_t* order, int64_t n);
+
+/* The decode-hot expert ranking the engine was given (--expert-profile): layer `layer`'s share of
+ * the selections, per expert in the model's numbering, into share[0, n), zero for an expert the
+ * profile never saw. RAD_OK, or RAD_E_NOTFOUND when there is no profile or it holds nothing for the
+ * layer (share is then all zero). Every rank sees the same profile, so a plugin may derive its
+ * expert-parallel split from it. A builder with no engine behind it (rad-convert, a test) has none.
+ * Additive export; RAD_ABI_VERSION does not move. */
+int rad_expert_profile(RadBuilder* b, int layer, float* share, int64_t n);
 
 /* This rank keeps no cache for the group. The group is still declared as on every other rank (the
  * scheduler indexes groups by position and one block table serves every rank, so it must exist
@@ -970,7 +1034,6 @@ typedef struct RadEncoderDecl {
      * causally. The core then ends no prefill chunk inside such a run and states each trunk pass's
      * runs (RadBatch::n_bidi). 0 for an audio encoder. */
     int32_t     bidirectional;
-
     /* ---- appended in ABI 44 (typed span rows) */
     /* A span the language model embeds by position type, not contiguously: `span_rows` is the
      * learned row each non-image position takes -- [4, n_embd] bf16, index 0 image_start, 1 unused
@@ -978,6 +1041,12 @@ typedef struct RadEncoderDecl {
      * placeholder id repeated, so the engine needs these rows to build the span's embeddings
      * (Item::types says which row a position takes). Null: the span is embedded contiguously. */
     rad_buf     span_rows;
+
+    /* ---- appended in ABI 46 (auxiliary encoder features)
+     * n_aux extra [max_patches / merge, n_embd] device BF16 outputs. Their rows
+     * follow out exactly. The core retains them before the next encoder pass. */
+    int64_t     n_aux;
+    rad_buf     aux_out[RAD_ENCODER_MAX_AUX];
 } RadEncoderDecl;
 
 int rad_declare_encoder(RadBuilder* b, const RadEncoderDecl* d);
@@ -1837,7 +1906,7 @@ typedef struct RadArchProbe {
      * Zero keeps that step. */
     int32_t ckpt_snap_ok;
 
-    /* ---- Brilliance: appended after ABI 45 (the Hy4-flash port: a chunk planned as layer-sliced sub-steps) */
+    /* ---- Brilliance: appended after ABI 46 (the Hy4-flash port: a chunk planned as layer-sliced sub-steps) */
     /* Nonzero when the plugin honours RadBatch::layer_lo/hi: it runs a step's trunk over that
      * range only, and starts at layer_lo from the state the previous sub-step left (the replicated
      * persistent state declared as RadBuildCtx::layer_slices, plus its transient buffers keyed by

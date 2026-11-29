@@ -194,5 +194,10 @@ int gemm_f32_body(const RadArgs* a, RadStream s) {
  * upper bound, and `N` and `K` are read as the shim's extents, exactly as libr4d's shim reads them. */
 extern "C" int r3d_rad_gemm_nt_f32(const RadArgs* a, RadStream s)
 {
+    // The weight's dtype is the tensor's, f32 or stored bf16; `w_dtype`, when given, must name it.
+    if (const char* wd = r3d_gets(a, "w_dtype"))
+        if (a->n_t < 2 ||
+            std::strcmp(wd, a->t[1].dtype == RAD_BF16 ? "bf16" : "f32") != 0)
+            return R3D_NO(RAD_E_DTYPE);
     return gemm_f32_body(a, s);
 }

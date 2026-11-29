@@ -89,6 +89,66 @@ TEST(cpu_refill_clips_identity_and_converted_writes_without_gpu_copies) {
         }
     }
 }
+/* rad_weight_pad_cols: a weight stored [rows, sc] and declared [rows, dc > sc] is written row by
+ * row, the stored columns as they are and the declared extra columns zero (DeepSeek-V4.1's
+ * vision patch embedding: 588 stored, 592 declared). Every byte of the output is written. A pad
+ * whose geometry does not add up is refused, never written short. */
+TEST(cpu_load_zero_pads_a_weight_stored_narrower_than_declared) {
+    if (!rad::device_is_host()) {
+        radtest::skip("host backend only");
+        return;
+    }
+    constexpr int64_t rows = 5, sc = 13, dc = 16;      /* 13 -> 16, as 588 -> 592 */
+    for (int cut : {0, 1}) {
+        rad::Program program;
+        program.weights.resize(2);
+        auto &weight = program.weights[1];
+        weight.identity = true;
+        weight.pad_cols = true;
+        weight.stored_dtype = RAD_BF16;
+        weight.stored_bytes = rows * dc * 2;
+        weight.n_sel = 1;
+        weight.sel[0] = 0;
+        weight.sel_rows[0] = rows;
+        weight.sel_cols[0] = cut ? dc : sc;   /* cut: a pad that adds nothing is not a pad */
+        weight.enc = rad_enc_plain(RAD_BF16);
+        std::vector<uint8_t> input((size_t)(rows * sc * 2));
+        for (int64_t r = 0; r < rows; ++r)
+            for (int64_t c = 0; c < sc; ++c)
+                rad_store_f32(input.data(), RAD_BF16, r * sc + c, float(1 + r * 16 + c));
+        std::vector<uint8_t> output((size_t)weight.stored_bytes, 0xa5);
+        std::vector<rad::loader_test::StagedWeight> staged(1);
+        auto &item = staged[0];
+        item.prog = &program;
+        item.wi = 1;
+        item.dst = output.data();
+        item.dev = false;
+        rad::loader_test::RelayoutPool pool(staged);
+        copies = 0;
+        int rc = 0;
+        (void)stderr_of([&] {
+            rc = rad::loader_test::LoaderTransferTestAccess::run(pool, item, input.data());
+        });
+        CHECK_EQ(copies.load(), 0);
+        if (cut) {
+            CHECK_EQ(rc, RAD_E_SHAPE);
+            continue;
+        }
+        CHECK_OK(rc);
+        for (int64_t r = 0; r < rows; ++r)
+            for (int64_t c = 0; c < dc; ++c) {
+                const float v = rad_load_f32(output.data(), RAD_BF16, r * dc + c);
+                if (c < sc)
+                    CHECK_EQ(v, float(1 + r * 16 + c));   /* at most 77: exact in bf16 */
+                else
+                    CHECK_EQ(rad_load_f32(output.data(), RAD_BF16, r * dc + c), 0.0f);
+            }
+        /* Zero bits, not merely a value that reads as zero (no -0.0, no leftover fill). */
+        for (int64_t r = 0; r < rows; ++r)
+            for (int64_t b = sc * 2; b < dc * 2; ++b)
+                CHECK_EQ(output[(size_t)(r * dc * 2 + b)], (uint8_t)0);
+    }
+}
 TEST(host_fill_preflight_bounds_all_inputs_and_partial_output_before_mapping) {
     rad::Program program;
     program.weights.resize(2);
