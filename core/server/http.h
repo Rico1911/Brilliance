@@ -49,7 +49,7 @@ struct HttpRequest {
     /* Brilliance: true when the server requires an API key and this request does not carry a valid
      * one. The key gate refuses such a request everywhere but the key-exempt routes (/health,
      * /v1/health, /ping, the dashboard page, /terms), so only those ever see it set; they answer
-     * it the liveness alone, without the detail a key holder reads (docs/GUIDE.md §6.6). False on
+     * it the liveness alone, without the detail a key holder reads (docs/GUIDE-BRILLIANCE.md, "Security"). False on
      * a keyless server and in-process. */
     bool        missing_key = false;
     /* Steady-clock nanoseconds at which the whole body had arrived. The server's own time for

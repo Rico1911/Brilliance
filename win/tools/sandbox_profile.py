@@ -4,13 +4,14 @@
     python -I win/tools/sandbox_profile.py write     regenerate it from the other profiles
     python -I win/tools/sandbox_profile.py check     exit 1 if it no longer matches them
 
-The Sandbox tab of the dashboard (docs/GUIDE.md section 6.1) picks a model from a list and loads it
+The Sandbox tab of the dashboard (upstream's docs/GUIDE.md through 2.4.0, section 6.1) picks a model from a list and loads it
 with POST /admin/models/NAME/load. The page is served by the running radiance process, so it cannot
 restart radiance on another profile; instead one process serves a fleet with one entry per shipped
 profile, named after it, with that profile's model keys and startup warm-up off. A request or
 Sandbox Start can load an entry. Models can stay resident together when they fit. Start holds
 the selected model until Stop. This file is derived from the single-model profiles.
 
+Process-per-card profiles (server: process-per-card: true) get no entry: they need a process a card.
 Process-wide keys cannot differ per entry: memory.gpu-headroom-mib takes the smallest any profile
 sets, scheduler.load-timeout the longest. Reads and writes files only; standard library only.
 """
@@ -38,7 +39,7 @@ HEADER = """\
 # Every entry needs as many cards as its tp. radiance refuses to start a fleet with an entry whose tp
 # exceeds its cards ("tp N needs N cards"), so the launcher (serve.ps1) starts it without those
 # entries and names each one it dropped. The scheduler chooses each entry's cards among the visible
-# ones (docs/MULTIMODEL.md section 8.4).
+# ones (upstream's docs/MULTIMODEL.md through 2.4.0, section 8.4).
 # Speeds and memory are not the same as starting the profile alone: with more than one card visible,
 # HIP virtual memory is off, so a one-card entry's KV cache is sized whole at load, and the pin limit
 # is the one for the visible cards (SUPPORT.md, known issue 3); a load the limit refuses fails with
@@ -68,7 +69,7 @@ def blocks(path):
                 body.append(ln)
             elif m:
                 raise SystemExit("%s: more than one model entry" % path)
-        elif section in ("memory", "scheduler"):
+        elif section in ("memory", "scheduler", "server"):
             m = re.match(r"^  ([a-z-]+):\s*(\S+)", ln)
             if m:
                 top[(section, m.group(1))] = m.group(2)
@@ -92,6 +93,10 @@ def render():
         if not f.endswith(".yaml") or f in SKIP:
             continue
         name, body, top = blocks(os.path.join(PROFILES, f))
+        # A process-per-card profile (server: process-per-card: true) needs a supervisor and a
+        # process a card of its own; one Sandbox process cannot serve it, so it has no entry here.
+        if str(top.get(("server", "process-per-card"), "")).strip().lower() == "true":
+            continue
         tp = next((int(m.group(1)) for b in body for m in [re.match(r"^\s+tp:\s*(\d+)", b)] if m), 1)
         entries.append((tp, f[:-5], name, body))
         if ("memory", "gpu-headroom-mib") in top: headroom.append(int(top[("memory", "gpu-headroom-mib")]))

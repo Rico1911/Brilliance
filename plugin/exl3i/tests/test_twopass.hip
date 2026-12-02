@@ -23,6 +23,7 @@
 //      int8 activations' error
 // The plugin's build id is printed first: a result belongs to that build.
 #include <hip/hip_runtime.h>
+#include "exl3i_no_card.h"  // Brilliance: 77 (skipped) with no card visible
 #include "exl3i.h"
 #include "exl3i_a8.h"
 #include "exl3i_pin.h"
@@ -800,6 +801,7 @@ static void test_mad() {
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: test_twopass EXL3I.so [--quick] [--mad] [--nofuse]\n"); return 2; }
+    if (exl3i_no_card()) return 77;
     bool mad_only = false, nofuse = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--quick")) QUICK = true;

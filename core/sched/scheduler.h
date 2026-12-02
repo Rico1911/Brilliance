@@ -223,6 +223,14 @@ public:
 
     /* The batch the last build produced for one rank; see BatchBuilder::batch_for. */
     const RadBatch* batch_for(int rank) const { return builder_.batch_for(rank); }
+    /* Brilliance, PPC-1 (ppc2-seam): followers make their own uploads (BatchBuilder). */
+    void     defer_followers(bool on) { builder_.set_defer_followers(on); }
+    uint64_t builds() const { return builder_.builds(); }
+    int      upload_follower(int rank, uint64_t build) {
+        return builder_.upload_follower(rank, build);
+    }
+    /* PPC-1 (ppc4-engine): the last build for a follower process; see BatchBuilder::span_record. */
+    int      span_record(std::vector<uint8_t>* out) const { return builder_.span_record(out); }
     /* See BatchBuilder::step_seqs. */
     const std::vector<uint64_t>* step_seqs(const RadBatch* b) const { return builder_.step_seqs(b); }
     /* The advance's view of that build on one rank; see BatchBuilder::advance_args. Also carries

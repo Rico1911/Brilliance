@@ -2,6 +2,7 @@
 #include "place/stager.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace rad {
 
@@ -405,6 +406,25 @@ std::string route_counts_check(const int32_t* c, int64_t n, int64_t n_local, int
     return std::string();
 }
 
+int64_t FileStager::whole_rows_per_expert(const Plan& plan) {
+    if (plan.dynamic) return kWholeRows;
+    bool any = false;
+    for (const MoveUnit& mu : plan.units) {
+        if (mu.tier != Tier::SSD || mu.access != RAD_ACCESS_CONDITIONAL) continue;
+        if (!mu.ram_held) return kWholeRows;
+        any = true;
+    }
+    if (!any) return kWholeRows;
+    if (const char* v = std::getenv("BRILLIANCE_FILE_WHOLE_ROWS"); v && *v) {
+        char* end = nullptr;
+        const long long n = std::strtoll(v, &end, 10);
+        if (end && *end == '\0' && n >= 1 && n <= 1024) return (int64_t)n;
+        RAD_WARN("BRILLIANCE_FILE_WHOLE_ROWS=%s is not a whole number from 1 to 1024; using %lld",
+                 v, (long long)kWholeRows);
+    }
+    return kWholeRows;
+}
+
 int FileStager::init(const Program& prog, const Plan& plan, Mover* mover,
                      RouteCounts routes, void* routes_ud) {
     layers_.clear();
@@ -425,10 +445,9 @@ int FileStager::init(const Program& prog, const Plan& plan, Mover* mover,
     /* A pass's rows each route n_expert_used of the model's n_expert experts, so a pass of
      * kWholeRows * n_expert / n_expert_used rows routes kWholeRows to an expert on average, on
      * every rank: an expert-parallel rank holds fewer experts and gets their share of the rows. */
-    whole_rows_ = routes_ && prog.meta.n_expert_used > 0
-                      ? (kWholeRows * prog.meta.n_expert + prog.meta.n_expert_used - 1) /
-                            prog.meta.n_expert_used
-                      : 0;
+    whole_rows_ = routes_ ? whole_rows_for(whole_rows_per_expert(plan), prog.meta.n_expert,
+                                           prog.meta.n_expert_used)
+                          : 0;
     whole_ = false;
 
     /* The plan's file-tier units, and under a dynamic plan every movable routed unit of a class

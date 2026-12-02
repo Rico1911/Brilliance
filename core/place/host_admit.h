@@ -5,7 +5,8 @@
  * pin limit; ordinary RAM for the experts the RAM store holds; and the transients of loading and
  * relaying them. Bring-up adds them up before any of it is allocated and refuses the plan when the
  * pins would pass the limit, or when the peak would leave less than kHostRamFloor of physical
- * memory available (24 GiB stays free through launch, serving and unload).
+ * memory available (6 GiB stays free through launch, serving and unload; Brilliance lowered it
+ * from upstream's 24 GiB on the owner's word, 2026-11-30).
  *
  * The check is arithmetic on figures the caller measures (os::mem_info, rad_dev_pin_limit,
  * rad_dev_alloc_totals), so a host test can hand it any machine and see the refusal at the floor
@@ -19,7 +20,7 @@
 namespace rad {
 
 /* Physical memory that stays available beside the engine's peak. */
-constexpr int64_t kHostRamFloor = (int64_t)24 << 30;
+constexpr int64_t kHostRamFloor = (int64_t)6 << 30;
 
 /* Loader transients and system slack counted beside the pools and the store: the relayout pool's
  * staged inputs and outputs (Engine::kRefillHost, 4 GiB), the sweep's ring (1 GiB), and what the

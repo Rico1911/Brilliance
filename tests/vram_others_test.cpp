@@ -118,7 +118,7 @@ TEST(no_refusal_unless_the_card_is_short_because_of_the_others) {
     v = vram_settle_verdict(1, "0000:09:00.0", 10 * MiB, 160 * MiB, 250 * MiB, 310, VramHolders{}, VramHolders{});
     CHECK(!v.refuse);
     /* A holding at the budget read is never refused by itself: the plan counted it (a second
-     * engine on the same cards, docs/GUIDE.md section 8). */
+     * engine on the same cards, upstream's docs/GUIDE.md through 2.4.0, section 8). */
     const VramHolder engine{ 777, "radiance.exe", 28 * 1024 * MiB };
     v = vram_settle_verdict(1, "0000:09:00.0", 300 * MiB, 160 * MiB, 0, 160, known({ engine }), known({ engine }));
     CHECK(!v.refuse);

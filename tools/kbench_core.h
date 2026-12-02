@@ -382,7 +382,10 @@ uint64_t fingerprint(const void* p, size_t n);
 /* The identity of the code a library runs: the ELF build-ids of the library at `lib_path` and of
  * every shared object the process has loaded that is not in `exclude` (other kernel plugins) and
  * not the main program, plus the CPU's model and feature flags (libm picks FMA or non-FMA
- * routines at load). 0 when the library has no build-id, which disables caching for it. */
+ * routines at load). 0 when the library has no build-id, which disables caching for it.
+ * Brilliance: on Windows, the library and the closure of its static imports stand in for the
+ * process's whole module list, which the OS grows on its own schedule (kbench_core.cpp,
+ * linked_objects). */
 uint64_t code_identity(const std::string& lib_path, const std::vector<std::string>& exclude);
 
 /* The build-id note of the loaded object at `path`, as hex; "" when it has none. */

@@ -14,12 +14,21 @@
 
   Nothing is force-killed: a server still alive after -WaitS is reported (exit code 3) and left
   for a person to decide about.
+
+  A process-per-card job (core/ppc/supervise.h): give the supervisor's id. Its rank processes share
+  its console, so the one Ctrl-Break reaches them all: the supervisor and the followers ignore it,
+  rank 0 drains and then tells the followers to stop, and the supervisor exits once every rank has.
+  The ranks are listed first and checked again at the end; one still running is reported, never
+  killed.
 .EXAMPLE
   powershell -File win\tools\stop-server.ps1 -ProcessId 1234
 #>
 param([Parameter(Mandatory)][int]$ProcessId, [int]$WaitS = 120)
 $ErrorActionPreference = 'Continue'
 if (-not (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) { "stop: $ProcessId is not running"; exit 0 }
+# A process-per-card supervisor's rank processes: its radiance.exe children.
+$ranks = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$ProcessId AND Name='radiance.exe'" -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessId })
+if ($ranks.Count) { "stop: $ProcessId supervises $($ranks.Count) rank process(es): $($ranks -join ', ')" }
 $helper = @"
 `$cs = @'
 using System; using System.Runtime.InteropServices;
@@ -54,4 +63,9 @@ if (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) {
   exit 3
 }
 "stop: $ProcessId exited in {0:N1} s" -f ((Get-Date) - $t0).TotalSeconds
+$left = @($ranks | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+if ($left.Count) {
+  "stop: rank process(es) $($left -join ', ') still running after their supervisor left. Not killed; ask the user."
+  exit 3
+}
 exit 0

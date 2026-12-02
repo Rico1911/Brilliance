@@ -1727,6 +1727,44 @@ TEST(the_file_stager_reads_a_layer_with_the_counts_its_own_router_wrote) {
     CHECK_OK(wf.init(f.prog, p, &m, &SharedCounts::get, &counts));
     CHECK_EQ(wf.whole_rows(), (int64_t)256);
     CHECK_EQ(fs.whole_rows(), (int64_t)0);            /* top-k unknown: always exact */
+    /* Brilliance: the whole-read threshold stays 64 rows an expert by default, RAM store or not
+     * (8 measured 13% slower on ERNIE, ernie-fixab-034). BRILLIANCE_FILE_WHOLE_ROWS changes it
+     * only for a static plan whose file-tier units are all RAM-held: 8 gives 32 rows here. */
+    unsetenv("BRILLIANCE_FILE_WHOLE_ROWS");
+    CHECK_EQ(FileStager::whole_rows_per_expert(p), FileStager::kWholeRows);
+    {
+        Plan pr = p;
+        for (MoveUnit& mu : pr.units)
+            if (mu.tier == Tier::SSD && mu.access == RAD_ACCESS_CONDITIONAL) mu.ram_held = true;
+        CHECK_EQ(FileStager::whole_rows_per_expert(pr), FileStager::kWholeRows);
+        FileStager rd;
+        CHECK_OK(rd.init(f.prog, pr, &m, &SharedCounts::get, &counts));
+        CHECK_EQ(rd.whole_rows(), (int64_t)256);          /* the default: as main */
+        setenv("BRILLIANCE_FILE_WHOLE_ROWS", "8", 1);
+        CHECK_EQ(FileStager::whole_rows_per_expert(pr), (int64_t)8);
+        FileStager rf;
+        CHECK_OK(rf.init(f.prog, pr, &m, &SharedCounts::get, &counts));
+        CHECK_EQ(rf.whole_rows(), (int64_t)32);
+        CHECK_EQ(FileStager::whole_rows_per_expert(p), FileStager::kWholeRows);   /* not RAM-held */
+        pr.dynamic = true;
+        CHECK_EQ(FileStager::whole_rows_per_expert(pr), FileStager::kWholeRows);
+        pr.dynamic = false;
+        for (MoveUnit& mu : pr.units)
+            if (mu.tier == Tier::SSD && mu.access == RAD_ACCESS_CONDITIONAL) {
+                mu.ram_held = false;
+                break;
+            }
+        CHECK_EQ(FileStager::whole_rows_per_expert(pr), FileStager::kWholeRows);
+        for (MoveUnit& mu : pr.units)
+            if (mu.tier == Tier::SSD && mu.access == RAD_ACCESS_CONDITIONAL) mu.ram_held = true;
+        setenv("BRILLIANCE_FILE_WHOLE_ROWS", "0", 1);    /* out of range: the default, warned */
+        CHECK_EQ(FileStager::whole_rows_per_expert(pr), FileStager::kWholeRows);
+        unsetenv("BRILLIANCE_FILE_WHOLE_ROWS");
+    }
+    /* ERNIE-5.5: 512 experts at top-10. */
+    CHECK_EQ(FileStager::whole_rows_for(FileStager::kWholeRows, 512, 10), (int64_t)3277);
+    CHECK_EQ(FileStager::whole_rows_for(8, 512, 10), (int64_t)410);
+    CHECK_EQ(FileStager::whole_rows_for(8, 512, 0), (int64_t)0);
     counts.route({0, 0, 0, 0});                       /* routes nothing, were it asked */
     const int asked = counts.asked;
     RadBatch big{};
@@ -3247,6 +3285,160 @@ TEST(the_stager_stages_ahead_and_releases_each_layer_when_the_next_starts) {
     /* The copies are the mover stream's, and the region is this test's. */
     CHECK_OK(rad_stream_sync(m.transfer_stream()));
     rad_stream_destroy(compute);
+}
+
+/* Brilliance (ppc-stager): the prefill stager on a static plan (--deterministic, --prefill-stage
+ * on). The plan is the one --deterministic makes, so nothing moves; the ring is set once and never
+ * lent. An armed pass publishes each layer's pooled experts at ring copies holding exactly the pool's
+ * bytes (so a GEMM reads the same weights at another address), and every unit is back at its pool
+ * slot after the pass. A decode-sized pass is not armed and reads in place. */
+TEST(a_static_plan_s_stager_stages_the_same_bytes_and_puts_every_unit_back) {
+    Fixture f;
+    const rad_weight emb = f.weight("token_embd.weight", 1 * MiB, RAD_ACCESS_VOCAB, -1, -1);
+    f.op("embed", {emb}, false);
+    std::vector<rad_weight> l0, l1;
+    for (int l = 0; l < 2; ++l)
+        for (int e = 0; e < 8; ++e) {
+            const rad_weight w = f.weight("blk." + std::to_string(l) + ".ffn_gate_exps." +
+                                          std::to_string(e) + ".weight", 1 * MiB,
+                                          RAD_ACCESS_CONDITIONAL, l, e);
+            (l ? l1 : l0).push_back(w);
+        }
+    f.op("attn0", {}, false);
+    f.op("moe0", l0, false);
+    f.op("attn1", {}, false);
+    f.op("moe1", l1, false);
+    Config cfg = base_config();
+    cfg.placement = "expert_tiered";
+    cfg.vram_weights_mib = 12;
+    cfg.host_pool_mib = 64;
+    cfg.deterministic = true;
+    cfg.prefill_stage_static = true;
+    REQUIRE(prefill_stage_static_on(cfg));
+    REQUIRE(prefill_stage_armed(cfg, /*dynamic=*/false, /*has_levels=*/false));
+    Plan plan;
+    PlannerInput in{&f.prog, &cfg, 0, 1, nullptr, 0};
+    CHECK_OK(Planner(in).plan(&plan));
+    REQUIRE(!plan.dynamic);
+
+    Mover m;
+    MoverConfig mc;
+    CHECK_OK(m.init(f.prog, plan, mc));
+    RadStream compute = nullptr;
+    CHECK_OK(rad_stream_create(&compute, 0));
+    CHECK_OK(m.bind_compute_stream(compute));
+
+    std::vector<rad_weight> pooled;
+    for (const auto* ws : { &l0, &l1 })
+        for (rad_weight w : *ws)
+            if (plan.weight[w].tier == Tier::HostPinned) pooled.push_back(w);
+    REQUIRE(!pooled.empty());
+    /* Each pooled expert's pool bytes, a pattern of its own, and its home address. */
+    std::vector<void*> home(f.prog.weights.size(), nullptr);
+    for (rad_weight w = 1; (size_t)w < f.prog.weights.size(); ++w)
+        home[w] = m.residency()->lookup(w)->ptr;
+    for (rad_weight w : pooled) {
+        unsigned char* p = (unsigned char*)home[w];
+        for (int64_t i = 0; i < 1 * MiB; ++i) p[i] = (unsigned char)(w * 37 + i * 11 + (i >> 9));
+    }
+    auto at_home = [&] {
+        for (rad_weight w : pooled)
+            if (m.residency()->lookup(w)->ptr != home[w]) return false;
+        return true;
+    };
+
+    const int64_t half = align_up(1 * MiB, RAD_ALIGN_UNIT) * 8;
+    std::vector<char> region((size_t)(2 * half));
+    const int64_t min_rows = prefill_stage_static_rows({ 256, 1024 });
+    CHECK_EQ(min_rows, (int64_t)1025);
+    PrefillStager st;
+    CHECK_OK(st.init(f.prog, plan, &m, region.data(), nullptr, 2 * half, min_rows));
+    REQUIRE(st.enabled());
+    CHECK_EQ(st.ring_full(), st.ring_low());          /* no second place on a static plan */
+    st.set_ring(st.ring_full());                      /* once, as the bring-up does */
+
+    RadBatch b{};
+    b.n_tok = 1;                                      /* decode: in place */
+    CHECK(!st.begin_pass(&b));
+    CHECK(at_home());
+    b.n_tok = 1024;                                   /* below the smallest staged pass */
+    CHECK(!st.begin_pass(&b));
+    b.n_tok = 2048;
+    CHECK(st.begin_pass(&b));
+
+    bool resync = false;
+    size_t seen = 0;
+    auto check_copies = [&](const std::vector<rad_weight>& ws) {
+        CHECK_OK(rad_stream_sync(m.transfer_stream()));
+        for (rad_weight w : ws) {
+            if (plan.weight[w].tier != Tier::HostPinned) continue;
+            const char* p = (const char*)m.residency()->lookup(w)->ptr;
+            CHECK(p >= region.data() && p < region.data() + 2 * half);
+            CHECK(std::memcmp(p, home[w], (size_t)(1 * MiB)) == 0);
+            ++seen;
+        }
+    };
+    CHECK_OK(st.before_op(0, compute, &resync));
+    CHECK(resync);
+    CHECK_OK(st.after_op(0, compute));
+    CHECK_OK(st.before_op(1, compute, &resync));
+    CHECK_OK(st.before_op(2, compute, &resync));      /* moe0 reads layer 0 from the ring */
+    check_copies(l0);
+    CHECK_OK(st.after_op(2, compute));
+    CHECK_OK(st.before_op(3, compute, &resync));
+    CHECK_OK(st.before_op(4, compute, &resync));      /* moe1 */
+    check_copies(l1);
+    CHECK_OK(st.after_op(4, compute));
+    CHECK_OK(st.end_pass(compute));
+    CHECK_EQ(seen, pooled.size());
+    CHECK(at_home());
+    /* The ring stays put: the next prompt step is staged again without a set_ring. */
+    CHECK(st.begin_pass(&b));
+    CHECK_OK(st.before_op(0, compute, &resync));
+    CHECK_OK(st.end_pass(compute));
+    CHECK(at_home());
+    CHECK_EQ(m.stats().stage_overflow, (uint64_t)0);
+    CHECK_OK(rad_stream_sync(m.transfer_stream()));
+    rad_stream_destroy(compute);
+}
+
+/* Brilliance (ppc-stager): the policy that sizes and arms the stager. Off (--prefill-stage auto,
+ * the default) it is exactly the old rule: sized and armed on a dynamic plan with arena levels,
+ * never on a static one. On, a static plan with a placement that moves experts gets both; a
+ * placement that keeps every expert where it is gets neither, and a dynamic plan is unchanged. */
+TEST(prefill_stage_on_sizes_and_arms_the_stager_on_a_static_plan_only_when_asked) {
+    Config c = base_config();
+    c.placement = "expert_tiered";
+    for (bool levels : { false, true }) {
+        c.prefill_stage_static = false;
+        c.deterministic = false;
+        CHECK_EQ(prefill_stage_sized(c, levels), levels);
+        CHECK_EQ(prefill_stage_armed(c, true, levels), levels);
+        c.deterministic = true;
+        CHECK(!prefill_stage_static_on(c));
+        CHECK(!prefill_stage_sized(c, levels));
+        CHECK(!prefill_stage_armed(c, false, levels));
+        c.prefill_stage_static = true;
+        CHECK(prefill_stage_static_on(c));
+        CHECK(prefill_stage_sized(c, levels));
+        CHECK(prefill_stage_armed(c, false, levels));
+        /* On, but a dynamic plan: the old rule. */
+        c.deterministic = false;
+        CHECK(!prefill_stage_static_on(c));
+        CHECK_EQ(prefill_stage_sized(c, levels), levels);
+        CHECK_EQ(prefill_stage_armed(c, true, levels), levels);
+    }
+    c.deterministic = true;
+    c.prefill_stage_static = true;
+    for (const char* pl : { "all_vram", "layer_offload" }) {
+        c.placement = pl;
+        CHECK(!prefill_stage_static_on(c));
+        CHECK(!prefill_stage_sized(c, true));
+    }
+    c.placement = "auto";
+    CHECK(prefill_stage_static_on(c));
+    CHECK_EQ(prefill_stage_static_rows({}), (int64_t)256);
+    CHECK_EQ(prefill_stage_static_rows({ 1024, 256 }), (int64_t)1025);
 }
 
 /* The ring over many layers and passes: room for 3.5 layers, six layers per pass, three passes,
@@ -5717,10 +5909,10 @@ TEST(route_counts_are_checked_against_the_ranks_local_experts) {
     std::remove(path.c_str());
 }
 
-/* The host admission (place/host_admit.h): admitted with exactly 24 GiB left, refused a byte
+/* The host admission (place/host_admit.h): admitted with exactly 6 GiB (the floor) left, refused a byte
  * past it, past the pin cap, with availability unreadable or past the commit room -- and, measured
  * on this machine, refused when asked for more RAM than is available. Nothing is allocated. */
-TEST(the_host_admission_keeps_24_gib_free) {
+TEST(the_host_admission_keeps_6_gib_free) {
     const int64_t GiB = (int64_t)1 << 30;
     HostAdmitIn in;
     in.avail = 106 * GiB;
@@ -5757,7 +5949,7 @@ TEST(the_host_admission_keeps_24_gib_free) {
     in.avail = 106 * GiB;
     in.commit_avail = 10 * GiB;
     CHECK(!host_admit(in).ok);
-    CHECK_EQ(kHostRamFloor, 24 * GiB);
+    CHECK_EQ(kHostRamFloor, 6 * GiB);
 
 #if defined(_WIN32)
     /* This machine, now: ask for all the memory available as RAM store. The guard refuses. */
@@ -5825,6 +6017,113 @@ TEST(file_stage_reserve_budgets_zero_region_and_vram_floor_for_non_routed) {
     dense.layer_unit_max = widest;
     dense.routed = false;
     CHECK_EQ(file_stage_vram(dense), 0);
+}
+
+/* Brilliance (ernie-full-034a, scoped by ernie-fixa-stager): under expert_tiered with the
+ * non-routed weights resident and the static prefill stager armed (--prefill-stage on, a static
+ * plan), only routed experts can reach the file tier, so its staging slots are charged at the
+ * widest routed class, not at a wider dense layer unit; the pool room this frees holds experts.
+ * Without the stager (the key off, or a dynamic plan), and when the non-routed weights pass the
+ * VRAM budget (the layer-offload fallthrough), the dense width is charged as upstream. */
+TEST(planner_charges_file_staging_at_the_routed_width_only_with_the_static_prefill_stager) {
+    auto build = [](Fixture& f) {
+        const rad_weight m = f.weight("token_embd.weight", 1 * MiB, RAD_ACCESS_VOCAB, -1, -1);
+        f.op("embed", {m}, false);
+        for (int l = 0; l < 2; ++l) {
+            const std::string b = "blk." + std::to_string(l) + ".";
+            const rad_weight a = f.weight(b + "attn.weight", 8 * MiB, RAD_ACCESS_PER_TOKEN, l, -1);
+            f.op("gemm", {a}, false);
+            std::vector<rad_weight> g;
+            for (int e = 0; e < 8; ++e)
+                g.push_back(f.weight(b + "ffn_gate_up_exps." + std::to_string(e) + ".weight",
+                                     MiB + MiB / 2, RAD_ACCESS_CONDITIONAL, l, e));
+            f.op("moe_gemm", g, false);
+        }
+    };
+    const int64_t dense_reserve = file_stage_reserve(8 * MiB, true);
+    const int64_t routed_reserve = file_stage_reserve(MiB + MiB / 2, true);
+    CHECK(routed_reserve < dense_reserve);
+    auto pooled_experts = [](const Plan& p) {
+        int n = 0;
+        for (const MoveUnit& mu : p.units)
+            if (mu.expert >= 0 && mu.tier == Tier::HostPinned) ++n;
+        return n;
+    };
+
+    Config c = base_config();
+    c.placement = "expert_tiered";
+    c.deterministic = true;
+    c.weights_disk_tier = true;
+    c.prefill_stage_static = true;
+    REQUIRE(prefill_stage_static_on(c));
+    /* 20 MiB of weights: the 17 MiB of non-routed weights and two of the sixteen 1.5 MiB experts,
+     * so the rest must go to the pool or the file tier. */
+    c.vram_weights_mib = 20;
+    /* Under the dense charge this pool holds two experts beside the staging; under the routed
+     * charge it holds the difference too. */
+    c.host_pool_mib = (dense_reserve + 3 * MiB) / MiB;
+
+    /* The stager on: the routed width. */
+    Fixture f;
+    build(f);
+    PlannerInput in{&f.prog, &c, 0, 1, nullptr, 0};
+    Plan p;
+    CHECK_OK(Planner(in).plan(&p));
+    CHECK(p.fits());
+    CHECK_EQ(p.file_stage_reserve, routed_reserve);
+    int dense_vram = 0;
+    for (const MoveUnit& mu : p.units)
+        if (mu.access == RAD_ACCESS_PER_TOKEN && mu.tier == Tier::VRAM) ++dense_vram;
+    const int pooled_on = pooled_experts(p);
+    if (pooled_on <= 2) {
+        int v = 0, s = 0;
+        for (const MoveUnit& mu : p.units)
+            if (mu.expert >= 0) { v += mu.tier == Tier::VRAM; s += mu.tier == Tier::SSD; }
+        fprintf(stderr, "    experts: %d VRAM, %d pool, %d file tier\n", v, pooled_on, s);
+    }
+    CHECK_EQ(dense_vram, 2);
+    CHECK(pooled_on > 2);
+    CHECK(p.host_budget >= c.host_pool_mib * MiB - routed_reserve);
+
+    /* The stager off (the key at auto), on the same static plan: the dense width, as upstream.
+     * At this pool that charge leaves too little room for the plan to fit at all (the room the
+     * routed-width charge gives back), so only the charge is checked. */
+    {
+        Fixture g;
+        build(g);
+        Config d = c;
+        d.prefill_stage_static = false;
+        REQUIRE(!prefill_stage_static_on(d));
+        PlannerInput in2{&g.prog, &d, 0, 1, nullptr, 0};
+        Plan q;
+        (void)Planner(in2).plan(&q);
+        CHECK_EQ(q.file_stage_reserve, dense_reserve);
+        CHECK(pooled_experts(q) < pooled_on);
+    }
+    /* The key on but a dynamic plan, which arms no static stager: the dense width. */
+    {
+        Fixture g;
+        build(g);
+        Config d = c;
+        d.deterministic = false;
+        REQUIRE(!prefill_stage_static_on(d));
+        PlannerInput in2{&g.prog, &d, 0, 1, nullptr, 0};
+        Plan q;
+        (void)Planner(in2).plan(&q);
+        CHECK_EQ(q.file_stage_reserve, dense_reserve);
+    }
+    /* The stager on, but the dense part alone past the budget: it may spill, so the dense width
+     * is charged. */
+    {
+        Fixture g;
+        build(g);
+        Config d = c;
+        d.vram_weights_mib = 10;
+        PlannerInput in2{&g.prog, &d, 0, 1, nullptr, 0};
+        Plan q;
+        (void)Planner(in2).plan(&q);
+        CHECK_EQ(q.file_stage_reserve, dense_reserve);
+    }
 }
 
 RAD_TEST_MAIN()

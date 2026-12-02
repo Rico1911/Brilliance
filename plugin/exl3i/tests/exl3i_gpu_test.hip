@@ -17,6 +17,7 @@
 //      operands of the wrong dtype or shape
 // The plugin's build id (rad_plugin_info) is printed first: a result belongs to that build.
 #include <hip/hip_runtime.h>
+#include "exl3i_no_card.h"  // Brilliance: 77 (skipped) with no card visible
 #include "exl3i_rate.hip.h"
 #include "exl3i.h"
 #include "exl3i_dev.h"
@@ -589,6 +590,7 @@ static void test_refusals() {
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: exl3i_gpu_test EXL3I.so\n"); return 2; }
+    if (exl3i_no_card()) return 77;
     PI = open_plugin(argv[1], EXL3I_OP_NT);
     PIN = (void (*)(int, int64_t))dlsym(PI.h, "exl3i_test_pin");
     if (!PIN) { std::fprintf(stderr, "%s: no exl3i_test_pin\n", argv[1]); return 2; }

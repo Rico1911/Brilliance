@@ -16,6 +16,7 @@
 //      the h_rot 0 pair's y; the decode form == the prefill form on the same rows (EXL3I_MOE_FORM); a launch repeated.
 //   C  refusals at launch.
 #include <hip/hip_runtime.h>
+#include "exl3i_no_card.h"  // Brilliance: 77 (skipped) with no card visible
 #include "moe_fixture.h"
 #include "exl3i_moe_dev.h"
 
@@ -436,6 +437,7 @@ static void bench(int m, int64_t W, int64_t D, int64_t ne, int64_t k) {
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: test_moe EXL3I.so [--bench]\n"); return 2; }
+    if (exl3i_no_card()) return 77;
     open_plugin(argv[1]);
     std::printf("plugin: %s %s -- %s\n", PI.info->name, PI.info->version, PI.info->description);
     if (argc > 2 && !std::strcmp(argv[2], "--bench")) {

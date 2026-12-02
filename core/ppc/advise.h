@@ -1,0 +1,98 @@
+/* advise.h -- the process-per-card advisor's profile half (PPC-1 stage ppc6; audit
+ * artifacts/pm/r034/ppc1/PPC-AUDIT.md, section 8).
+ *
+ * The machine half is supervise.h's machine report (RAM, the cards' shared-memory budgets, what one
+ * process may pin by card count). This half answers, for one profile on this machine: one process
+ * or one process a card, the pool a rank, the job's pins against the job pin limit, and the job's
+ * host peak against the floor.
+ *
+ * How it is fed (win\serve.ps1 <profile> -Advise):
+ *   1. a --plan-only start of the profile in one process (BRILLIANCE_PPC=0), and one as a
+ *      process-per-card job (BRILLIANCE_PPC=1) unless the configuration alone is refused under PPC;
+ *      each process writes its PlanFigures as JSON to `<BRILLIANCE_PLAN_FIGURES>.rank<r>.json`
+ *      (r: the first rank the process holds) -- the planner's own figures, no log parsing;
+ *   2. `radiance --ppc-advise DIR --config FILE [--json]` reads `DIR\plan-one.rank*.json` and
+ *      `DIR\plan-ppc.rank*.json`, the machine (DXGI, no GPU) and the configuration, and prints the
+ *      report (advise_profile, below, is pure and is what tests/ppc_advise_test.cpp holds).
+ *
+ * A plan-only start declares on the cards and loads no weight (a functional card run). */
+#pragma once
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace rad {
+struct Config;
+namespace ppc {
+
+/* The variable that names where a --plan-only start writes its figures (a path prefix). */
+constexpr const char* kEnvPlanFigures = "BRILLIANCE_PLAN_FIGURES";
+
+/* One rank's routed experts by where its plan put them (Plan::expert_tiers), and its pool. */
+struct RankFigures {
+    int     rank = 0;
+    int64_t pool_budget = 0;   /* this rank's pinned host pool (its share of host-pool-mib) */
+    int64_t vram = 0, pool = 0, ram = 0, drive = 0, mapped = 0;   /* routed expert bytes by tier */
+    int64_t units_vram = 0, units_off = 0;                        /* routed expert units */
+    int64_t ram_budget = 0;    /* this rank's share of expert-ram-mib */
+    bool    planned = false;   /* the planner ran for this rank (false: refused before it) */
+    int64_t off_card() const { return pool + ram + drive + mapped; }
+};
+
+/* What one --plan-only process saw. */
+struct PlanFigures {
+    std::string shape;          /* "one" (one process, every card) or "ppc" (one rank process) */
+    int         world = 0;      /* the model's tp */
+    bool        admitted = false;
+    std::string refusal;        /* why the plan was refused, when it was */
+    int64_t     proc_cap = -1;  /* this process's own pin cap; <= 0 unknown */
+    int64_t     avail = -1;     /* Available RAM when the process planned */
+    int64_t     pins = 0;       /* the pools this process pins (every rank it holds) */
+    int64_t     prefix_tier = 0;/* the prefix cache's host tier (prefix-cache-mib) */
+    int64_t     ram_store = 0;  /* the expert RAM store's budget, every rank it holds */
+    /* process-per-card only: the PINS agreement's verdict over every rank (job.h, admit_job) */
+    bool        job_known = false, job_ok = false;
+    int64_t     job_pins = 0, job_peak = 0, job_left = -1, job_limit = -1;
+    std::string job_why;
+    std::vector<RankFigures> ranks;
+};
+
+std::string plan_figures_json(const PlanFigures& f);
+/* False with `err` set on a file that is not a PlanFigures. */
+bool plan_figures_parse(const std::string& text, PlanFigures* out, std::string* err);
+
+/* The advisor's inputs: the machine, the job limit, and the figures of both shapes. */
+struct AdviseIn {
+    std::string profile;
+    int         world = 0;
+    int64_t     avail = -1;            /* Available RAM now */
+    int64_t     floor = 0;             /* the owner's host-RAM floor (job.h ram_floor) */
+    int64_t     one_cap = -1;          /* what one process that sees `world` cards may pin */
+    int64_t     card_cap = -1;         /* what a one-card process may pin */
+    int64_t     job_limit = -1;        /* the resolved job pin limit; <= 0 none */
+    std::string job_limit_source;
+    std::vector<std::string> ppc_refusals;   /* config_refusals: the settings PPC refuses */
+    bool        have_one = false, have_ppc = false;
+    PlanFigures one;                   /* the one-process start (one file, every rank) */
+    std::vector<PlanFigures> ppc;      /* the rank processes, one file each */
+};
+
+enum class Verdict { OneProcess, Ppc, PpcAfterChanges, Neither, Unknown };
+
+struct AdviseOut {
+    Verdict     verdict = Verdict::Unknown;
+    std::string verdict_text;          /* one line */
+    std::vector<std::string> lines;    /* the report, one item a line */
+    int64_t     suggest_pool_mib = 0;  /* host-pool-mib for the whole model (every rank) */
+    int64_t     est_pins = 0, est_peak = 0;   /* PPC's pins and host peak (planned or estimated) */
+};
+AdviseOut advise_profile(const AdviseIn& in);
+const char* verdict_name(Verdict v);
+std::string advise_json(const AdviseIn& in, const AdviseOut& o);
+
+/* `radiance --ppc-advise DIR --config FILE [--json]`. */
+int advise_main(const std::string& dir, const Config& cfg, const std::string& config_path, bool json, FILE* out);
+
+}  /* namespace ppc */
+}  /* namespace rad */

@@ -399,6 +399,17 @@ static int resolve(Config& cfg, const std::vector<VramFacts>& per_rank, VramBudg
                 b.stage = 2 * one;
                 b.kv   -= b.stage;
             }
+        } else if (cfg.deterministic && b.experts - 2 * one < b.expert_floor) {
+            /* Brilliance (ppc-stager): a static plan's ring (--prefill-stage on, the only way a
+             * deterministic plan gets here) is not lent back, and the experts it would displace
+             * have no room in the pinned pool: they would go to the container's mapping or the
+             * drive, every step. No ring. */
+            if (log)
+                RAD_INFO("prefill staging: --prefill-stage on, but the %s ring would push experts "
+                         "past what the pinned host pool holds (the card must keep %s of them, "
+                         "%s with the ring); no ring -- a larger --host-pool-mib makes room",
+                         humanb(2 * one).c_str(), humanb(b.expert_floor).c_str(),
+                         humanb(b.experts - 2 * one).c_str());
         } else if (2 * one < b.experts) {
             b.stage    = 2 * one;
             b.experts -= b.stage;
@@ -517,9 +528,10 @@ static int resolve(Config& cfg, const std::vector<VramFacts>& per_rank, VramBudg
         b.stage > 0
             ? fmt("    prefill staging  %10s   out of the %s: two buffers of one layer's "
                   "non-resident experts,\n"
-                  "                                  at the arena's top and lent back to the "
-                  "slab while steps are small\n", humanb(b.stage).c_str(),
-                  stage_from_experts ? "experts" : "cache").c_str()
+                  "                                  at the arena's top and %s\n",
+                  humanb(b.stage).c_str(), stage_from_experts ? "experts" : "cache",
+                  cfg.deterministic ? "kept for the stager (a static plan lends nothing)"
+                                    : "lent back to the slab while steps are small").c_str()
             : b.stage_per_rank
             ? "    prefill staging    per rank   the ranks differ: each sizes its own ring out of "
               "its own experts\n"

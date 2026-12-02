@@ -917,8 +917,12 @@ std::vector<size_t> Fleet::exclusive_victims(const Model& m) {
     return forced;
 }
 
+/* Brilliance, PPC-1 (ppc4-engine): the cards a model takes in this process -- its tp, or one in a
+ * process-per-card job's rank process, which holds one rank of the job on the one card it sees. */
+static int local_cards(const Config& cfg) { return cfg.ppc_rank >= 0 ? 1 : std::max(cfg.tp, 1); }
+
 bool Fleet::choose_cards(Model& m, const Config& cfg, std::vector<int>* out, std::string* why) {
-    const int tp = std::max(cfg.tp, 1);
+    const int tp = local_cards(cfg);
     const std::vector<int>& may = cards_of(m);
     if (tp > (int)may.size()) {
         *why = "tp " + std::to_string(tp) + " needs " + std::to_string(tp) + " cards; " +
@@ -2248,7 +2252,7 @@ void Fleet::load_op(Model& m) {
     };
     /* Its host pools, and a GiB for the load's staging windows and the small pinned buffers of
      * bring-up. */
-    const int64_t pools = cfg.host_pool_mib * kMiB * std::max(cfg.tp, 1) + ((int64_t)1 << 30);
+    const int64_t pools = cfg.host_pool_mib * kMiB * local_cards(cfg) + ((int64_t)1 << 30);
     struct Unreserve {
         std::atomic<int64_t>* r;
         std::atomic<int64_t>* mine;
@@ -3527,9 +3531,9 @@ int Fleet::run() {
                 return 2;
             }
         const size_t have = e.cards.empty() ? cards_.size() : e.cards.size();
-        if (std::max(e.cfg.tp, 1) > (int)have) {
+        if (local_cards(e.cfg) > (int)have) {
             RAD_ERR("models.%s: tp %d needs %d cards; %zu are available", e.name.c_str(), e.cfg.tp,
-                    e.cfg.tp, have);
+                    local_cards(e.cfg), have);
             return 2;
         }
     }

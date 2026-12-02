@@ -1314,6 +1314,237 @@ TEST(qwen35_two_ranks_agree_with_one_within_rounding) {
         { "RADIANCE_HOST_DEVICES=2" }));
 }
 
+/* ================================================================== PPC-1: the in-process seam */
+
+namespace {
+
+/* What one server answers to a fixed set of requests: greedy and sampled replies, a second prompt
+ * that extends the first (a prefix hit, so a checkpoint restore), logprobs, and two requests in
+ * flight together. Chunked at 64 tokens so linear-state checkpoints are saved inside and at the
+ * end of chunks. */
+/* `tp` ranks; `extra` arguments (ppc4-engine: --process-per-card); `log_out`, when given, the
+ * server's whole output. */
+std::vector<std::string> seam_replies(const std::vector<std::string>& env, int tp = 2,
+                                      const std::vector<std::string>& extra = {},
+                                      std::string* log_out = nullptr,
+                                      const std::string& model = std::string()) {
+    std::vector<std::string> out;
+    Server s;
+    std::vector<std::string> args = { "--tp", std::to_string(tp), "--max-num-seqs", "2",
+                                      "--num-speculative-tokens", "0",
+                                      "--max-num-batched-tokens", "64",
+                                      "--checkpoint-interval", "32" };
+    args.insert(args.end(), extra.begin(), extra.end());
+    if (!s.start(model.empty() ? world().qwen35 : model, args, env)) {
+        if (log_out) *log_out = s.log;
+        return out;
+    }
+    const std::vector<int32_t> p1 = prompt_ids(71, 150);
+    std::vector<int32_t> p2 = p1;
+    const std::vector<int32_t> more = prompt_ids(72, 40);
+    p2.insert(p2.end(), more.begin(), more.end());
+    auto one = [&](const json& body) {
+        const json r = post(s.port, "/completion", body);
+        std::string t = show(tokens_of(r));
+        if (r.is_object() && r.contains("completion_probabilities"))
+            t += "| " + r["completion_probabilities"].dump();
+        out.push_back(t);
+    };
+    one(completion(p1, 24));
+    one(completion(p2, 24));
+    one(completion(p1, 16, 0.8, 1234));
+    one(completion(prompt_ids(73, 30), 8, 0.0, 0, 3));
+    /* Two at once: a batch of two sequences, then each alone. */
+    std::string a, b;
+    std::thread t1([&] { a = show(tokens_of(post(s.port, "/completion",
+                                                 completion(prompt_ids(74, 90), 20)))); });
+    std::thread t2([&] { b = show(tokens_of(post(s.port, "/completion",
+                                                 completion(prompt_ids(75, 60), 20, 0.7, 99)))); });
+    t1.join();
+    t2.join();
+    out.push_back(a);
+    out.push_back(b);
+    (void)s.stop();
+    if (log_out) *log_out = s.log;
+    /* The seam's stop line names what crossed it: the last entry. */
+    const size_t at = s.log.find("process-per-card seam: ");
+    out.push_back(at == std::string::npos ? "threaded"
+                                          : s.log.substr(at, s.log.find('\n', at) - at));
+    return out;
+}
+
+}  /* namespace */
+
+/* BRILLIANCE_PPC_SEAM=1 (ppc2-seam): rank 0 stages every step and its sampler once and the
+ * follower applies step records on its own thread. The replies are the threaded engine's, token
+ * for token and logprob for logprob, with issue-ahead, checkpoints and a prefix hit on the path. */
+TEST(qwen35_two_ranks_reply_the_same_through_the_ppc_seam) {
+    REQUIRE(world().ok);
+    const std::vector<std::string> off = seam_replies({ "RADIANCE_HOST_DEVICES=2" });
+    const std::vector<std::string> on =
+        seam_replies({ "RADIANCE_HOST_DEVICES=2", "BRILLIANCE_PPC_SEAM=1" });
+    REQUIRE_EQ(off.size(), (size_t)7);
+    REQUIRE_EQ(on.size(), (size_t)7);
+    CHECK_EQ(off.back(), std::string("threaded"));
+    /* Every duty the path below carries crossed the seam: uploads, the card-side advance, state
+     * clears, checkpoint saves and a prefix hit's restore, the three release kinds plus POST
+     * (issue-ahead on), and sampler packets. */
+    for (const char* w : { "MODEL", "SAMPLER", "POST", "UPLOAD", "ADVANCE", "CLEARS", "SAVES",
+                           "RESTORES", "KV_MARKS", "sampler packets loaded" })
+        if (!has(on.back(), w)) {
+            fprintf(stderr, "    the seam's stop line names no %s: %s\n", w, on.back().c_str());
+            CHECK(has(on.back(), w));
+        }
+    for (size_t i = 0; i + 1 < off.size(); ++i) {
+        CHECK(!off[i].empty());
+        if (off[i] != on[i])
+            fprintf(stderr, "    reply %zu differs:\n      off %s\n      on  %s\n", i,
+                    off[i].c_str(), on[i].c_str());
+        CHECK_EQ(off[i], on[i]);
+    }
+}
+
+#if defined(_WIN32)
+/* ppc4-engine: a process-per-card job on the host backend (the CPU test loop). The supervisor
+ * starts one rank process a "card" (BRILLIANCE_DEVICE=host, one host device each); the host
+ * collectives meet in the job's section (libref/ref_collective.cpp), the startup reductions are
+ * agreements, the leader writes each follower's step records and sampler packets into its ring
+ * and a follower replicates the build from its SPAN section. Every reply must be the threaded
+ * engine's at the same tp, token for token and logprob for logprob: greedy, sampled, a prefix
+ * hit, checkpoints saved and restored at --checkpoint-interval 32, issue-ahead, two requests in
+ * flight. A media part is refused with a 400 naming process-per-card, and text still serves. */
+namespace {
+void check_ppc_matches_threads(int tp) {
+    REQUIRE(world().ok);
+    /* The shared tiny qwen35 has two linear-attention key heads, which four ranks cannot split;
+     * four ranks get a copy with four. */
+    tiny::TempDir d(tp > 2 ? "e2e_ppc4" : "e2e_ppc2");
+    std::string model;
+    if (tp > 2) {
+        REQUIRE(d.ok());
+        tiny::Qwen35 q;
+        q.lin_k_heads = 4;
+        REQUIRE(tiny::write_qwen35(d.path, q));
+        model = d.path;
+    }
+    const std::vector<std::string> threads =
+        seam_replies({ "RADIANCE_HOST_DEVICES=" + std::to_string(tp) }, tp, {}, nullptr, model);
+    if (threads.size() != 7)
+        fprintf(stderr, "    the threaded tp %d run did not serve\n", tp);
+    const std::string base = radtest::tmp_path("ppc" + std::to_string(tp) + ".log");
+    std::string log;
+    const std::vector<std::string> ppc =
+        seam_replies({ "BRILLIANCE_DEVICE=host", "BRILLIANCE_PPC_LOG=" + base }, tp,
+                     { "--process-per-card" }, &log, model);
+    REQUIRE_EQ(threads.size(), (size_t)7);
+    if (ppc.size() != 7) {
+        fprintf(stderr, "    the job did not serve:\n%s\n", tail(log, 40).c_str());
+        for (int r = 1; r < tp; ++r)
+            fprintf(stderr, "    rank %d:\n%s\n", r,
+                    tail(tiny::read_text(base + ".rank" + std::to_string(r) + ".log"), 30).c_str());
+    }
+    REQUIRE_EQ(ppc.size(), (size_t)7);
+    CHECK_EQ(threads.back(), std::string("threaded"));
+    CHECK(has(ppc.back(), "process-per-card seam: "));
+    for (size_t i = 0; i + 1 < threads.size(); ++i) {
+        CHECK(!threads[i].empty());
+        if (threads[i] != ppc[i])
+            fprintf(stderr, "    reply %zu differs:\n      threads %s\n      ppc     %s\n", i,
+                    threads[i].c_str(), ppc[i].c_str());
+        CHECK_EQ(threads[i], ppc[i]);
+    }
+    /* Every follower applied what the path carries: the build, the advance, clears, saves and a
+     * prefix hit's restore, the three release kinds, and sampler packets; and left on STOP. */
+    for (int r = 1; r < tp; ++r) {
+        const std::string fl = tiny::read_text(base + ".rank" + std::to_string(r) + ".log");
+        for (const char* w : { "MODEL", "SAMPLER", "SPAN", "ADVANCE", "CLEARS", "SAVES", "RESTORES",
+                               "KV_MARKS", "STOP" })
+            if (!has(fl, w)) {
+                fprintf(stderr, "    rank %d's log names no %s:\n%s\n", r, w, tail(fl, 20).c_str());
+                CHECK(has(fl, w));
+            }
+    }
+}
+}  /* namespace */
+
+TEST(qwen35_two_rank_processes_reply_as_two_threaded_ranks) { check_ppc_matches_threads(2); }
+TEST(qwen35_four_rank_processes_reply_as_four_threaded_ranks) { check_ppc_matches_threads(4); }
+
+/* A follower's fault (ppc5's BRILLIANCE_PPC_TEST_FAIL hook) ends the whole job within seconds: the
+ * job's abort breaks the collective every other rank waits in (ppc4-engine's gate watcher; on the
+ * cards, libr4d's r4d_ar_open_gates), so no rank sits out a collective's own timeout (30 s). */
+TEST(a_followers_fault_ends_the_job_within_seconds) {
+    REQUIRE(world().ok);
+    const std::string base = radtest::tmp_path("ppcf.log");
+    Server s;
+    REQUIRE(s.start(world().qwen35, { "--tp", "2", "--max-num-seqs", "2", "--num-speculative-tokens",
+                                      "0", "--process-per-card" },
+                    { "BRILLIANCE_DEVICE=host", "BRILLIANCE_PPC_LOG=" + base,
+                      "BRILLIANCE_PPC_TEST_FAIL=1:3", "BRILLIANCE_PPC_LAST_RESORT=off" }));
+    const auto t0 = std::chrono::steady_clock::now();
+    int status = 0;
+    (void)post(s.port, "/completion", completion(prompt_ids(77, 20), 16), &status);
+    const int rc = s.wait_exit(25);
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const std::string fl = tiny::read_text(base + ".rank1.log");
+    if (rc == 0 || rc == 124 || secs >= 10.0)
+        fprintf(stderr, "    exit %d after %.1f s:\n%s\n    rank 1:\n%s\n", rc, secs,
+                tail(s.output(), 20).c_str(), tail(fl, 10).c_str());
+    CHECK(rc != 0);
+    CHECK(rc != 124);
+    CHECK(secs < 10.0);
+    CHECK(has(s.output(), "rank 1"));
+}
+
+/* A media part is refused per request with a 400 that names process-per-card; text still serves. */
+TEST(a_process_per_card_job_refuses_media_and_serves_text) {
+    REQUIRE(world().ok);
+    const std::string base = radtest::tmp_path("ppcm.log");
+    /* The tiny model has no chat template; the media part is refused while the messages are read,
+     * before any template renders, so a plain one does. */
+    tiny::TempDir d("e2e_ppc_media");
+    REQUIRE(d.ok());
+    const std::string tpl = d.path + "/chat.jinja";
+    REQUIRE(tiny::write_text(tpl, "{% for m in messages %}{{ m['content'] }}{% endfor %}"));
+    Server s;
+    REQUIRE(s.start(world().qwen35, { "--tp", "2", "--max-num-seqs", "2", "--num-speculative-tokens",
+                                      "0", "--process-per-card", "--override-chat-template", tpl },
+                    { "BRILLIANCE_DEVICE=host", "BRILLIANCE_PPC_LOG=" + base }));
+    const json img = {
+        { "messages", json::array({ { { "role", "user" },
+                                      { "content", json::array({
+                                            { { "type", "text" }, { "text", "what is this?" } },
+                                            { { "type", "image_url" },
+                                              { "image_url", { { "url", "data:image/png;base64,iVBORw0KGgo=" } } } } }) } } }) },
+        { "max_tokens", 4 } };
+    int status = 0;
+    const json r = post(s.port, "/v1/chat/completions", img, &status);
+    CHECK_EQ(status, 400);
+    CHECK(has(r.dump(), "process-per-card"));
+    const json t = post(s.port, "/completion", completion(prompt_ids(76, 20), 6), &status);
+    CHECK_EQ(status, 200);
+    CHECK_EQ(tokens_of(t).size(), (size_t)6);
+    CHECK_EQ(s.stop(), 0);
+}
+#endif
+
+/* What the seam does not carry is refused at startup, by name. */
+TEST(the_ppc_seam_refuses_what_it_does_not_carry) {
+    REQUIRE(world().ok);
+    const Ran one = radiance(world().qwen35, { "--host", "127.0.0.1", "--port", "0", "--tp", "1" },
+                             { "BRILLIANCE_PPC_SEAM=1" }, 120);
+    CHECK(one.status != 0);
+    CHECK(has(one.log, "process-per-card (BRILLIANCE_PPC_SEAM=1): it needs two or more cards"));
+    const Ran host = radiance(world().qwen35, { "--host", "127.0.0.1", "--port", "0", "--tp", "2",
+                                                "--num-speculative-tokens", "0",
+                                                "--prefix-cache-mib", "64" },
+                              { "RADIANCE_HOST_DEVICES=2", "BRILLIANCE_PPC_SEAM=1" }, 120);
+    CHECK(host.status != 0);
+    CHECK(has(host.log, "the prefix cache's host tier is not carried yet"));
+    if (host.status == 0 || !has(host.log, "prefix cache's host tier"))
+        fprintf(stderr, "    exited %d:\n%s\n", host.status, tail(host.log, 20).c_str());
+}
+
 /* ================================================================== the stop journal */
 
 namespace {

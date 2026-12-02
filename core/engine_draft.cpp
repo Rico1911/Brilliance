@@ -324,8 +324,29 @@ bool Engine::serial_drafting() const {
  * when given, else all. */
 int Engine::advance_all(int mode, int round, bool from_proposal, int rows) {
     for (size_t i = 0; i < ranks_.size(); ++i) {
-        Rank& rk = *ranks_[i];
-        AdvanceArgs a = sched_.advance_args((int)i);
+        /* Brilliance, PPC-1: a follower advances on its own thread (or in its own process) from
+         * its record (ADVANCE), against the same build. */
+        if (seam_follower(ranks_[i]->index)) continue;
+        RAD_TRY(advance_on(*ranks_[i], mode, round, from_proposal, rows));
+    }
+    if (seam_) {
+        ppc::SecAdvance sa{};
+        sa.mode = mode;
+        sa.round = round;
+        sa.rows = rows;
+        sa.from_proposal = from_proposal ? 1u : 0u;
+        sa.build = sched_.builds();
+        for (size_t g = 1; g < seam_links_.size(); ++g) seam_links_[g]->pending.advance(sa);
+    }
+    return RAD_OK;
+}
+
+/* One rank's advance against the scheduler's latest build. */
+int Engine::advance_on(Rank& rk, int mode, int round, bool from_proposal, int rows) {
+    const size_t i = (size_t)rk.index;
+    {
+        /* PPC-1: a follower process advances against its replica of rank 0's build. */
+        AdvanceArgs a = fbuild_ ? fbuild_->advance_args(0) : sched_.advance_args((int)i);
         if (rows >= 0 && rows < a.n_seq) a.n_seq = rows;
         a.mode  = mode;
         a.round = round;

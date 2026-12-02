@@ -40,6 +40,7 @@
 #include "rad_format.h"     /* RAD_ALIGN_POOL */
 #include "rad_internal.h"
 #include "os/os.h"
+#include "ppc/ctl.h"       /* Brilliance, PPC-1: the job-wide pin ledger */
 
 #include <windows.h>
 #include <io.h>         /* _get_osfhandle: map_file takes a CRT descriptor */
@@ -516,7 +517,17 @@ bool pin_reserve(int64_t bytes) {
                          humanb(kPinPhysReserve).c_str());
         return false;
     }
-    if (g_pins.reserve_engine(bytes, l.limit)) return true;
+    if (g_pins.reserve_engine(bytes, l.limit)) {
+        /* Brilliance, PPC-1: in a process-per-card rank the job's limit binds too (core/ppc/ctl.h,
+         * the ledger in the job's control section); outside a job this is RAD_OK and nothing. */
+        std::string why;
+        if (ppc::job_pin_reserve(bytes, &why) == RAD_OK) return true;
+        g_pins.release_engine(bytes);
+        device_set_error("rad_dev_alloc(%s pinned): process-per-card: %s. Lower --host-pool-mib, or "
+                         "raise ppc-pin-limit-gib (never above what the ranks may pin)",
+                         humanb(bytes).c_str(), why.c_str());
+        return false;
+    }
     device_set_error("rad_dev_alloc(%s pinned): this process already pins %s, and Windows lets a "
                      "process pin about %s for its cards: the %s shared-memory budget divided by "
                      "the %d device(s) it sees, less %s%s. Past that the next GPU operation hangs "
@@ -531,6 +542,7 @@ bool pin_reserve(int64_t bytes) {
 void unpin(int64_t bytes) {
     std::lock_guard<std::mutex> lk(g_pin_mu);
     g_pins.release_engine(bytes);
+    ppc::job_pin_release(bytes);   /* Brilliance, PPC-1: nothing outside a job */
 }
 
 /* ------------------------------------------------------------------ memory
@@ -2350,7 +2362,8 @@ bool vm_enabled() {
      * random). The "wrong bytes from multi-chunk reads" of 2026-11-16 that had it off were refused
      * copies: the commit mapped without granting access, and PAL refuses every copy into such a
      * mapping (n_vmem_commit grants it now). The crash that followed was a copy into an unmapped
-     * range, which vm_backed refuses.
+     * range, which vm_backed refuses. The build toolchain is now ROCm 10.2.0 (HIP 7.17.26434): one
+     * device is NOT yet re-qualified on HIP 7.17; that needs device_test with VMM on one card again.
      *
      * More than one: the first mapping of a reservation commits its whole size as host memory
      * (rocm-systems#13232, open), and a peer access grant crashed in hipMemSetAccess (Brilliance

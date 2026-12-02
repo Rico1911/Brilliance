@@ -1,5 +1,6 @@
 # Brilliance profile: LTX-2.5 distilled IQ8R (video with sound) on one Radeon AI PRO R9700.
-# Runs, not yet qualified. OpenAI's video jobs only: POST /v1/videos queues one (text to video, or
+# Qualified for standalone jobs with Windows Media Foundation H.264 (h264_mf; SUPPORT.md); AMD AMF
+# encoding is not yet qualified. OpenAI's video jobs only: POST /v1/videos queues one (text to video, or
 # image to video with `input_reference` as the first frame). Poll GET /v1/videos/ID for
 # `status: completed` before downloading the MP4 from GET /v1/videos/ID/content (H.264 and AAC,
 # marked AI-generated in its metadata). DELETE /v1/videos/ID removes the job and cancels it if

@@ -6,7 +6,7 @@
 
 .DESCRIPTION
     .\win\package.ps1                         build-win\hip -> dist\Brilliance-<version>-<sha>-win64.zip
-    .\win\package.ps1 -BuildDir build-win\hip -Out D:\releases
+    .\win\package.ps1 -BuildDir build-win\hip -Out artifacts\release
 
   What is in it:
     bin\              radiance.exe, the rad-* tools, the HIP runtime the tree was built against
@@ -70,7 +70,7 @@ $version = 'dev'
 $m = Select-String -Path $cache -Pattern '^BRILLIANCE_VERSION:INTERNAL=(.+)$' | Select-Object -First 1
 if ($m) { $version = $m.Matches[0].Groups[1].Value }
 # The upstream pin, as the binaries report it (win/cmake/RadWindows.cmake, BRILLIANCE_UPSTREAM).
-$upstreamPin = 'v2.4.0 d32d8deccfab14ac5f3549508b14bce4b8866038'
+$upstreamPin = 'v2.4.1 fe12b49a610b6b7f57f747a84369441a258fabe3'
 $m = Select-String -Path $cache -Pattern '^BRILLIANCE_UPSTREAM:INTERNAL=(.+)$' | Select-Object -First 1
 if ($m) { $upstreamPin = $m.Matches[0].Groups[1].Value }
 $sha = (& git -C $repo rev-parse HEAD).Trim()

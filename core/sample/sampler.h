@@ -135,6 +135,14 @@ struct SamplerConfig {
     bool    draft_verify_traversal = false;
 };
 
+/* Brilliance, PPC-1 (core/ppc/wire.h): one rank's slice of the vocabulary, which its mask and
+ * n-gram whitelist rows cover. */
+struct VocabWindow {
+    int64_t off = 0;       /* first global token id */
+    int64_t n_local = 0;   /* columns */
+    int64_t words = 0;     /* grammar_mask_words(n_local) */
+};
+
 /* ================================================================== the driver */
 
 class Sampler {
@@ -203,6 +211,39 @@ public:
      * (core/sample/accept.h); sampling it at the request's temperature would spend the request's
      * RNG stream on tokens that may never be emitted and lower acceptance. */
     int build_greedy(int64_t n);
+
+    /* ---------------------------------------------------------- PPC-1 (ppc2-seam)
+     *
+     * Rank 0 alone keeps request state (grammars, DRY breakers, the reasoning budget) and stages a
+     * step once. Given the followers' vocabulary windows, build_step also cuts every masked row and
+     * every n-gram whitelist row for each follower's window, as that follower's own build would;
+     * write_packet serialises the staging for one follower (core/ppc/wire.h, SampHdr) and the
+     * follower stages exactly that with load_packet. A follower never sees begin_request,
+     * accept_token or end_request. Drafter builds (build_greedy, coupling) are refused under PPC. */
+    VocabWindow window() const;
+    void set_peer_windows(const std::vector<VocabWindow>& peers);
+    int  n_peers() const { return (int)peers_.size(); }
+    /* The largest packet write_packet can produce for peer `peer`. */
+    int64_t packet_bound(int peer) const;
+    /* The packet for peer `peer` (0-based among the windows given), describing the last
+     * build_step; `status` < 0 writes a failed staging, which the follower takes as "skip the
+     * sampler". Returns the bytes written, or a negative status. */
+    int64_t write_packet(int peer, uint8_t* dst, int64_t cap, uint64_t seq, int32_t step,
+                         int status) const;
+    /* Stage a packet. `*skip` is set when rank 0's staging failed. RAD_E_STATE on a damaged,
+     * out-of-sequence or mis-sized packet. */
+    int load_packet(const uint8_t* src, int64_t cap, uint64_t want_seq, bool* skip);
+    /* The rest of what `run` uploads, so a load can be checked against a follower's own build. */
+    const int32_t* staged_hist(int64_t row) const { return hist_stage_ + row * cfg_.max_hist; }
+    const uint8_t* staged_brk(int64_t row) const { return brk_stage_ + row * cfg_.max_hist; }
+    const uint32_t* staged_wl(int64_t row) const { return ngram_wl_stage_ + row * mask_words_; }
+    const DeviceSampleParams* staged_late() const { return any_late_ ? late_stage_ : nullptr; }
+    bool staged_logprobs() const {
+        return (!lp_rows_.empty() || lp_loaded_) && cur_stage_ == params_stage_;
+    }
+    bool staged_any_ngram() const { return any_ngram_; }
+    bool staged_any_wl() const { return any_ngram_wl_; }
+    bool staged_any_brk() const { return any_brk_; }
 
     /* Upload the staging and issue the chain. Rank thread, compute stream, no host sync.
      * `logits` is [n_seq, n_vocab_local]; `out_tokens` receives [n_seq] token ids. Under tensor
@@ -387,7 +428,18 @@ private:
     int64_t build_n_       = 0;
     double  accept_us_     = 0.0;
     int64_t accept_n_      = 0;
-    void shard_mask(uint32_t* dst) const;
+    void shard_mask(uint32_t* dst) const { shard_mask_to(window(), dst); }
+    /* `mask_full_` cut to window `w` (shard_mask for any rank's window). */
+    void shard_mask_to(const VocabWindow& w, uint32_t* dst) const;
+    /* PPC-1: rank 0's copy of each follower's mask and whitelist rows, [rows, w.words] each. */
+    struct Peer {
+        VocabWindow w;
+        std::vector<uint32_t> mask, wl;
+        bool any_wl = false;
+    };
+    std::vector<Peer> peers_;
+    /* A loaded packet asked for the logprobs summary (and its gather, a collective). */
+    bool lp_loaded_ = false;
 
     /* Requests whose grammar died this step. The engine drains and cancels them, so one bad
      * request does not stop the step loop. */

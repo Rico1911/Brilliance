@@ -9,7 +9,7 @@
 #     On one R9700 decode goes from 28.6 to 35.9 t/s and long prompts prefill about 7x faster
 #     (195 t/s at 2820 tokens before, 1355 at 3220 after). A verify step runs several rows through
 #     the experts, so the DSpark drafter only pays on this form: with it, 57.7 t/s on code and
-#     78.6 t/s on reasoning prompts (docs/ARCHITECTURES.md, inkling2).
+#     78.6 t/s on reasoning prompts (upstream's docs/ARCHITECTURES.md through 2.4.0, inkling2).
 #   - Cost: the experts take 23.4 GiB of VRAM instead of about 15, so less is left for the cache.
 #   - Quality against the NVFP4 container (rad's KL mode, full vocabulary, 25218 positions of German,
 #     English and code): mean KL 0.0065 (median 0.0015, p99 0.064), top-1 agreement 97.2 %,

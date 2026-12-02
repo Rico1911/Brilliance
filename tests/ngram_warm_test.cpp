@@ -64,7 +64,7 @@ TEST(exactly_the_table_and_the_floor_is_enough) {
     CHECK(!ngram_warm_plan(f).warm);
 }
 
-TEST(the_floor_is_24_gib) { CHECK_EQ(kNgramWarmFloor, 24 * GiB); }
+TEST(the_floor_is_6_gib) { CHECK_EQ(kNgramWarmFloor, 6 * GiB); }
 
 /* ---- when it does not ------------------------------------------------------------------- */
 
@@ -114,17 +114,17 @@ TEST(a_table_in_its_own_file_is_not_warmed) {
 
 TEST(short_of_the_table_and_the_floor_it_skips_with_the_figures) {
     NgramWarmFacts f = flashnext_2card();
-    f.avail = 60 * GiB;   /* the table fits, the floor beside it does not */
+    f.avail = 52 * GiB;   /* the table fits, the floor beside it does not */
     const NgramWarmPlan p = ngram_warm_plan(f);
     CHECK(!p.warm);
-    CHECK(says(p, "60.00 GiB"));
+    CHECK(says(p, "52.00 GiB"));
     CHECK(says(p, "47.68 GiB"));
-    CHECK(says(p, "24.00 GiB to leave free"));
+    CHECK(says(p, "6.00 GiB to leave free"));
 }
 
 TEST(a_larger_headroom_raises_the_floor) {
     NgramWarmFacts f = flashnext_2card();
-    f.floor = 40 * GiB;   /* --host-headroom-mib above 24 GiB */
+    f.floor = 40 * GiB;   /* --host-headroom-mib above 6 GiB */
     CHECK(!ngram_warm_plan(f).warm);   /* 47.68 + 40 > 80 */
 }
 

@@ -670,7 +670,7 @@ def check_rerank(facts):
         scores[0], scores[1])
 
 
-# Upstream's individual/batched gate for the reranker (docs/ARCHITECTURES.md, nemotron35_embed).
+# Upstream's individual/batched gate for the reranker (upstream's docs/ARCHITECTURES.md through 2.4.0, nemotron35_embed).
 RERANK_TOL = 1e-5
 
 

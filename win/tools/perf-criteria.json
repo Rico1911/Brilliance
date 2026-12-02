@@ -75,8 +75,8 @@
       "wire": "exact",
       "sdma": false
     },
-    "deepseek41-2card": {
-      "config": "profiles/deepseek41-2card.yaml",
+    "deepseek41-2card-oneproc": {
+      "config": "profiles/deepseek41-2card-oneproc.yaml",
       "model": "deepseek_v41",
       "card_set": "tp2",
       "wire": "exact",
@@ -565,7 +565,7 @@
     },
     {
       "id": "deepseek_tp2",
-      "profile": "deepseek41-2card",
+      "profile": "deepseek41-2card-oneproc",
       "protocol": "deepseek_probe",
       "comparison": "previous_release",
       "mode": "screen",

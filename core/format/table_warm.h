@@ -30,7 +30,7 @@ namespace rad {
 /* Host memory --ngram-warm leaves available beside the table it reads: the warm is skipped unless
  * the table and this much more are available. It is the operator's host-RAM floor on the machine
  * the option was made for; the engine raises it to --host-headroom-mib where that is larger. */
-constexpr int64_t kNgramWarmFloor = (int64_t)24 << 30;
+constexpr int64_t kNgramWarmFloor = (int64_t)6 << 30;   /* Brilliance: 24 GiB upstream */
 
 /* What the decision reads. Gathered by Engine::warm_ngram_table after the weight load. */
 struct NgramWarmFacts {

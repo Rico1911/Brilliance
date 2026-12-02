@@ -1081,7 +1081,7 @@ struct Config {
     /* Brilliance: --ngram-warm: when the table resolves to the disk tier and the gather reads it
      * through the container's mapping (off Linux), read it once at load into the OS file cache, so
      * first-seen rows are not page faults served by the drive. Skipped, with the reason, without
-     * the table's size plus 24 GiB of host memory available (format/table_warm.h). Off by default. */
+     * the table's size plus 6 GiB of host memory available (format/table_warm.h). Off by default. */
     bool           ngram_warm = false;
     TablePlacement embedding_resolved  = TablePlacement::Vram;
     TablePlacement ngram_resolved      = TablePlacement::Disk;
@@ -1104,6 +1104,14 @@ struct Config {
     /* The pinned host pool one rank allocates: --host-pool-mib and the tables placed beside it. */
     int64_t host_pool_total_mib() const { return host_pool_mib + embedding_host_mib + tower_host_mib; }
     bool    deterministic = false;
+    /* Brilliance: --prefill-stage auto|on. auto (false) keeps the prefill stager to a dynamic plan,
+     * where the arena's top is lent to the expert slab between prompts. on (true) also sizes the
+     * stager's ring on a static plan (--deterministic) and arms it there: the ring is kept, out of
+     * the experts' VRAM, and a prompt step copies each routed layer's pooled experts onto the card
+     * ahead of the layer instead of the GEMMs reading them across the link in place
+     * (prefill_stage_static_on, core/place/stager.h). Same bytes, same kernels: output is
+     * bit-identical either way. */
+    bool    prefill_stage_static = false;
     /* --control-vector off|on. Without the flag (`disabled`) no vector is loaded: the program
      * declares no projection op, an off request costs the stock model's launches, and a request
      * that asks for one is refused by name. `off` loads the vector found for this container -- the
@@ -1422,6 +1430,14 @@ struct Config {
     /* Brilliance: --terms-file: the file GET /terms serves (server::load_terms_page). Empty serves
      * the built-in template. */
     std::string terms_file;
+    /* Brilliance, PPC-1 (core/ppc/job.h): server.process-per-card serves the model with one process
+     * a card under a supervisor; server.ppc-pin-limit-gib lowers the job's pinned total (with
+     * BRILLIANCE_PPC_PIN_LIMIT_GIB, the lower wins; <= 0 unset). `ppc_rank` is no key: main.cpp sets
+     * it from --ppc-rank in a rank process (-1 everywhere else), and the job id comes from
+     * BRILLIANCE_PPC_JOB. */
+    bool        process_per_card = false;
+    double      ppc_pin_limit_gib = -1;
+    int         ppc_rank = -1;
     /* --served-model-name: the id /v1/models lists, a response names when its request named none,
      * and the metrics carry. Empty takes the container's own name. A request may still name any
      * model: one model is loaded and every request is served by it. */

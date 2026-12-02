@@ -1233,13 +1233,35 @@ int Planner::plan(Plan* out) {
      * in the host pool, or the fill could exhaust it and the mover refuse the plan. Sized from the
      * widest class carrying a layer unit, the only kind either offload strategy spills; this
      * upper-bounds what the mover computes. A model with routed units also reserves the read
-     * windows, since which units reach the file tier is decided only by the fill below. */
+     * windows, since which units reach the file tier is decided only by the fill below.
+     *
+     * Brilliance: under expert_tiered a non-routed unit reaches the file tier only through the
+     * layer-offload fallthrough, taken when the non-routed weights alone pass the VRAM budget
+     * (assign_expert_tiered). When they fit, only routed experts can land there, and the mover
+     * sizes its slots by the widest unit actually on the file tier (Mover::init), so the slots
+     * are charged at the widest routed class: ERNIE-5.5's 292 MiB dense layer units had held
+     * 4 x 292 MiB a rank of the pinned pool that no expert could use.
+     *
+     * Only on a plan that arms the static prefill stager (prefill_stage_static_on: --prefill-stage
+     * on, a static plan, a moving placement). Its ring takes experts off the card, and the room
+     * this frees in the pool keeps them off the drive (ernie-fixa-stager, 2026-12-01: ERNIE-5.5 one
+     * process, prefill +62% at decode level with main). Without the stager the extra pooled
+     * experts are read in place over PCIe at prefill (-6% on ERNIE), so every other plan charges
+     * the dense width, as upstream. */
     if (ssd_) {
+        bool dense_resident = false;
+        if (out->strategy == Strategy::ExpertTiered && prefill_stage_static_on(cfg)) {
+            int64_t fixed = 0;
+            for (const MoveUnit& mu : out->units)
+                if (!mu.preplaced() && mu.access != RAD_ACCESS_CONDITIONAL) fixed += mu.slot_bytes;
+            dense_resident = out->vram_budget <= 0 || fixed <= out->vram_budget;
+        }
         int64_t widest = 0;
         bool routed = false;
         for (const MoveUnit& mu : out->units) {
             if (mu.access == RAD_ACCESS_CONDITIONAL && mu.layer >= 0) routed = true;
             if (mu.layer < 0 || mu.slab_class < 0) continue;
+            if (dense_resident && mu.access != RAD_ACCESS_CONDITIONAL) continue;
             widest = std::max(widest, out->classes[(size_t)mu.slab_class].stride);
         }
         const int64_t windows = routed ? (int64_t)RAD_PLACE_FILE_WINDOWS *
@@ -1350,22 +1372,33 @@ int Planner::assign(Plan* p) {
     }
 }
 
-std::string Plan::tier_line() const {
-    int64_t n[4] = {0}, b[4] = {0};   /* VRAM, pinned pool, RAM store, drive */
+Plan::ExpertTiers Plan::expert_tiers() const {
+    ExpertTiers t;
     for (const MoveUnit& mu : units) {
         if (mu.access != RAD_ACCESS_CONDITIONAL || mu.expert < 0) continue;
-        const int t = mu.tier == Tier::VRAM ? 0
+        const int k = mu.tier == Tier::VRAM ? 0
                     : mu.tier == Tier::HostPinned ? 1
-                    : mu.tier == Tier::SSD ? (mu.ram_held ? 2 : 3) : -1;
-        if (t < 0) continue;
-        ++n[t];
-        b[t] += mu.bytes;
+                    : mu.tier == Tier::SSD ? (mu.ram_held ? 2 : 3)
+                    : mu.tier == Tier::Mapped ? 4 : -1;
+        if (k < 0) continue;
+        ++t.n[k];
+        t.b[k] += mu.bytes;
     }
+    return t;
+}
+
+std::string Plan::tier_line() const {
+    const ExpertTiers t = expert_tiers();
+    const int64_t* n = t.n;
+    const int64_t* b = t.b;   /* VRAM, pinned pool, RAM store, drive, mapping */
+    /* The mapping is named only when it holds a routed expert (a plan without the file tier). */
+    const std::string mapped = n[4] > 0 ? fmt(", mapped %s (%lld)", humanb(b[4]).c_str(), (long long)n[4])
+                                        : std::string();
     return fmt("tiers: rank %d routed experts: VRAM %s (%lld), pinned pool %s (%lld), RAM store "
-               "%s (%lld of a %s budget), drive %s (%lld); file tier: %s pinned windows, %s VRAM "
+               "%s (%lld of a %s budget), drive %s (%lld)%s; file tier: %s pinned windows, %s VRAM "
                "layer buffers", rank, humanb(b[0]).c_str(), (long long)n[0], humanb(b[1]).c_str(),
                (long long)n[1], humanb(b[2]).c_str(), (long long)n[2], humanb(ram_budget).c_str(),
-               humanb(b[3]).c_str(), (long long)n[3], humanb(file_windows).c_str(),
+               humanb(b[3]).c_str(), (long long)n[3], mapped.c_str(), humanb(file_windows).c_str(),
                humanb(file_stage_vram).c_str());
 }
 

@@ -191,6 +191,10 @@ int Engine::run_encodes() {
                         enc_name.c_str());
                 return RAD_E_STATE;
             }
+            /* Brilliance, PPC-1: the followers' record of the pass (its arena level and stage);
+             * the encoder rows themselves were staged on every rank by build_encoder, which a
+             * process-per-card job cannot do (see Engine::seam_init). */
+            if (seam_) RAD_TRY(seam_write(ppc::kCmdModel, b));
             /* kIssueModel: the pass only, with no sampler and no tiering tick. */
             issue_what_.store(kIssueModel, std::memory_order_release);
             step_batch_.store(b, std::memory_order_release);

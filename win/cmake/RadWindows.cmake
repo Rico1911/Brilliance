@@ -12,10 +12,10 @@ include_guard(GLOBAL)
 
 # Brilliance's own release: what the package name carries. The project() version stays radiance's,
 # the release this tree was taken from.
-set(BRILLIANCE_VERSION "0.3.3" CACHE INTERNAL "Brilliance's release")
+set(BRILLIANCE_VERSION "0.3.4" CACHE INTERNAL "Brilliance's release")
 # The upstream revision the port is on, as `git describe --tags` names it, and its commit; an upstream
 # merge moves it. Since the merge of upstream's main at 855c1b07 (2026-11-28) it is past v2.3.0.
-set(BRILLIANCE_UPSTREAM "v2.4.0 d32d8deccfab14ac5f3549508b14bce4b8866038" CACHE INTERNAL
+set(BRILLIANCE_UPSTREAM "v2.4.1 fe12b49a610b6b7f57f747a84369441a258fabe3" CACHE INTERNAL
     "the upstream tag and commit Brilliance is pinned to")
 
 # An install goes to Program Files\Brilliance unless the configure named a prefix; CMake's own

@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -3841,6 +3842,141 @@ TEST(accept_tree_invalid_args_and_accept_cut_at_eog_boundaries) {
     CHECK_EQ(accept_cut_at_eog(e2, 3, is_eog), 2);
     CHECK_EQ(accept_cut_at_eog(e3, 3, is_eog), 3);
     CHECK_EQ(accept_cut_at_eog(en, 3, is_eog), 3);
+}
+
+/* ================================================================== PPC-1 (ppc2-seam) */
+
+/* Rank 0 stages a step once and a follower loads its packet (Sampler::write_packet / load_packet,
+ * core/ppc/wire.h): what the follower then uploads must be exactly what its own build_step would
+ * have staged -- params, late rows, history, DRY marks, the n-gram pair and whitelist, and every
+ * masked row, cut for its own vocabulary window. At two ranks over an unaligned split (vocab_off
+ * 35) and at four (aligned), with penalties, DRY, the n-gram ban with a whitelist on another
+ * rank's columns, suppressed tokens on several ranks, temperature-last and logprobs. A damaged or
+ * out-of-sequence packet is refused. (After the first Brilliance's split-mode sampler test.) */
+TEST(a_follower_loading_rank_0s_packet_stages_what_its_own_build_would) {
+    Registry reg;
+    (void)reg.load_plugin(home() + "/kernels/libref.so", 0);
+    struct World { int ranks; int64_t n_vocab; };
+    for (const World w : { World{ 2, 70 }, World{ 4, 128 } }) {
+        const int W = w.ranks;
+        const int64_t base = (w.n_vocab + W - 1) / W;
+        auto window = [&](int r, int64_t* off, int64_t* local) {
+            *off = base * r;
+            *local = std::min<int64_t>(base, w.n_vocab - *off);
+        };
+        std::vector<std::unique_ptr<Builder>> builders;
+        auto declare = [&](Sampler& s, int r) -> int {
+            RadModelMeta meta{};
+            meta.arch_id = "sampler_ppc";
+            meta.name = "sampler_ppc";
+            RadBuildCtx bc{};
+            bc.world_size = W;
+            bc.max_seqs = 3;
+            bc.max_tok = 3;
+            bc.max_ctx = 64;
+            bc.scope = "";
+            builders.push_back(std::make_unique<Builder>(reg, meta, bc));
+            SamplerConfig cfg;
+            cfg.n_vocab = w.n_vocab;
+            window(r, &cfg.vocab_off, &cfg.n_vocab_local);
+            cfg.max_seqs = 3;
+            cfg.world_size = W;
+            cfg.rank = r;
+            cfg.max_hist = 16;
+            cfg.max_candidates = 8;
+            return s.declare(builders.back().get(), cfg);
+        };
+        std::vector<std::unique_ptr<Sampler>> own(W), loaded(W);
+        for (int r = 0; r < W; ++r) {
+            own[r] = std::make_unique<Sampler>();
+            REQUIRE_OK(declare(*own[r], r));
+            loaded[r] = std::make_unique<Sampler>();
+            REQUIRE_OK(declare(*loaded[r], r));
+        }
+        std::vector<VocabWindow> peers;
+        for (int r = 1; r < W; ++r) peers.push_back(own[r]->window());
+        own[0]->set_peer_windows(peers);
+
+        SamplingParams a = greedy_params();
+        a.rep_penalty = 1.3f;
+        a.penalty_last_n = 8;
+        a.suppress_tokens = { 1, (int32_t)(w.n_vocab - 2), (int32_t)base + 1 };
+        a.n_probs = 3;
+        SamplingParams b;
+        b.temp = 0.7f;
+        b.temp_last = true;
+        b.top_k = 5;
+        b.dry_multiplier = 0.8f;
+        b.ngram_ban_n = 2;
+        b.ngram_window = 8;
+        b.ngram_whitelist = { 4, (int32_t)(w.n_vocab - 1) };
+        b.seed = 99;
+        SamplingParams c;
+        c.temp = 1.0f;
+        c.seed = 7;
+        Request ra = make_req(1, { 3, 4, 3, 4, 3 }, a);
+        Request rb = make_req(2, { 4, 9, 4, 9, 4, 9 }, b);
+        Request rc = make_req(3, { 2 }, c);
+        const std::vector<Request*> reqs = { &ra, &rb, &rc };
+        for (int r = 0; r < W; ++r)
+            for (Request* q : reqs) {
+                std::string err;
+                REQUIRE_OK(own[r]->begin_request(q->id, q->sp, &err));
+            }
+        for (int r = 0; r < W; ++r) REQUIRE_OK(own[r]->build_step(reqs, 5));
+
+        for (int r = 1; r < W; ++r) {
+            Sampler& f = *own[r];
+            Sampler& l = *loaded[r];
+            std::vector<uint8_t> sec((size_t)own[0]->packet_bound(r - 1));
+            const int64_t n = own[0]->write_packet(r - 1, sec.data(), (int64_t)sec.size(), 1, 5, RAD_OK);
+            REQUIRE(n > 0);
+            bool skip = true;
+            REQUIRE_OK(l.load_packet(sec.data(), n, 1, &skip));
+            CHECK(!skip);
+            int64_t nf = 0, nl = 0;
+            const DeviceSampleParams* pf = f.staged_params(&nf);
+            const DeviceSampleParams* pl = l.staged_params(&nl);
+            REQUIRE_EQ(nf, nl);
+            CHECK(std::memcmp(pf, pl, (size_t)nf * sizeof *pf) == 0);
+            CHECK_EQ(f.staged_late() != nullptr, l.staged_late() != nullptr);
+            if (f.staged_late() && l.staged_late())
+                CHECK(std::memcmp(f.staged_late(), l.staged_late(), (size_t)nf * sizeof *pf) == 0);
+            CHECK_EQ(f.staged_logprobs(), l.staged_logprobs());
+            CHECK_EQ(f.staged_any_ngram(), l.staged_any_ngram());
+            CHECK_EQ(f.staged_any_wl(), l.staged_any_wl());
+            CHECK_EQ(f.staged_any_brk(), l.staged_any_brk());
+            int masked = 0;
+            for (int64_t i = 0; i < nf; ++i) {
+                const int64_t h = pf[i].hist_len;
+                CHECK(std::memcmp(f.staged_hist(i), l.staged_hist(i), (size_t)h * 4) == 0);
+                if (f.staged_any_brk())
+                    CHECK(std::memcmp(f.staged_brk(i), l.staged_brk(i), (size_t)h) == 0);
+                if (f.staged_any_ngram()) {
+                    CHECK(std::memcmp(f.staged_ngram(i), l.staged_ngram(i), 8) == 0);
+                    if (i == 1 && f.staged_any_wl())
+                        CHECK(std::memcmp(f.staged_wl(i), l.staged_wl(i),
+                                          (size_t)f.mask_words() * 4) == 0);
+                }
+                if (pf[i].flags & RAD_SP_MASK) {
+                    ++masked;
+                    CHECK(std::memcmp(f.staged_mask(i), l.staged_mask(i),
+                                      (size_t)f.mask_words() * 4) == 0);
+                }
+            }
+            CHECK(masked > 0);
+
+            /* Out of sequence, damaged, and a failed staging. */
+            CHECK_EQ(l.load_packet(sec.data(), n, 2, &skip), RAD_E_STATE);
+            sec[(size_t)n - 1] ^= 0x40;
+            CHECK_EQ(l.load_packet(sec.data(), n, 1, &skip), RAD_E_STATE);
+            const int64_t nfail = own[0]->write_packet(r - 1, sec.data(), (int64_t)sec.size(), 2, 6,
+                                                       RAD_E_STATE);
+            REQUIRE(nfail > 0);
+            CHECK_OK(l.load_packet(sec.data(), nfail, 2, &skip));
+            CHECK(skip);
+        }
+    }
 }
 
 RAD_TEST_MAIN()

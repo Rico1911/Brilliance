@@ -29,6 +29,7 @@
 #include "r4d_ar_wide_x.h"  /* the wide host flags layout (R4D_ARW_*), W1 */
 #include "r4d_ihc.h"         // ar_rmsnorm_ihc_junction's operands
 #include "r4d_chain.h"
+#include "r4d_mbsec.h"     /* Brilliance, ppc3-mailbox: host mailboxes in named sections */
 
 #include <atomic>
 #include <condition_variable>
@@ -217,6 +218,18 @@ struct ArInst {
     int  rank = 0, world = 0;
     long long group = 0;      /* the tensor-parallel group it rendezvoused in (rv_for) */
     long long my_scratch = 0, my_flags = 0, my_seq = 0, locpack = 0;
+    /* Brilliance, ppc3-mailbox: the CPU's addresses of this rank's slots and flags. The kernels take
+     * the card addresses above; every host-side read or write of the mailbox (the fault record, the
+     * park, the counters, the stall dumps) goes through these. With hipHostMalloc both are the same
+     * address; a registered section's card address differs from its CPU address (ppc0-probe). */
+    long long my_scratch_h = 0, my_flags_h = 0;
+    /* A section mailbox (BRILLIANCE_MAILBOX_SECTIONS, r4d_mbsec.h): this rank's view, its two
+     * registrations, and the section's layout. 0 / null for a hipHostMalloc or P2P instance. */
+    int  sec = 0;
+    void* sec_handle = nullptr;
+    char* sec_view = nullptr;
+    long long sec_dctl = 0, sec_dslots = 0;   /* the card addresses of the two registrations */
+    r4d_mbsec::Layout sec_L;
     /* A host-mailbox instance's VRAM mirror of its slots (r4d_ar_seq.h): every two-rank one, and a
      * four-rank one on Windows (`wide_x`); 0 otherwise. */
     long long my_stage = 0;
@@ -360,6 +373,12 @@ long long ar8_pieces_for(const ArInst* in, long long numel, long long asked) {
     return asked > 0 ? asked : r4d_ar8_auto_pieces(numel);
 }
 
+/* Brilliance, PPC-1 (ppc4-engine): the settles' exchange across processes, when the mailboxes live
+ * in sections (defined below, after mbsec_on). 1 when it ran (`rc` its status), 0 when the
+ * in-process rendezvous is the place (one process holds every rank). */
+static int settle_meet(long long group, int rank, int world, const void* mine, int bytes, void* all,
+                       int* rc);
+
 /* The eight-rank two-shot's settings, fixed before anything is sized: each rank publishes its own
  * card's link, and after one barrier every rank derives the same weights from the same eight
  * entries. */
@@ -369,14 +388,33 @@ int ar8_settle(ArInst* in, int rank, int world) {
     const R4DAr8Settings set = ar8_settings();
     R4DArLink own;
     if (set.weights == R4D_AR8_WEIGHTS_AUTO && !ar8_own_link(&own)) own = R4DArLink();
-    {
-        std::lock_guard<std::mutex> lk(rv.m);
-        rv.ar8_link[rank] = own;
+    /* PPC-1: across processes the links cross as plain records. */
+    struct LinkRec { double gts; int32_t width; char bdf[52]; };
+    LinkRec mine{};
+    mine.gts = own.gts;
+    mine.width = own.width;
+    std::snprintf(mine.bdf, sizeof mine.bdf, "%s", own.bdf.c_str());
+    LinkRec recs[R4D_MAX_RANKS] = {};
+    R4DArLink xall[R4D_MAX_RANKS];
+    int xrc = RAD_OK;
+    const bool crossed = settle_meet(in->group, rank, world, &mine, (int)sizeof mine, recs, &xrc) != 0;
+    if (crossed) {
+        if (xrc != RAD_OK) return xrc;
+        for (int r = 0; r < world; ++r) {
+            xall[r].gts = recs[r].gts;
+            xall[r].width = recs[r].width;
+            xall[r].bdf = recs[r].bdf;
+        }
+    } else {
+        {
+            std::lock_guard<std::mutex> lk(rv.m);
+            rv.ar8_link[rank] = own;
+        }
+        const int rc = rv_barrier(rv, world);
+        if (rc != RAD_OK) return rc;
     }
-    const int rc = rv_barrier(rv, world);
-    if (rc != RAD_OK) return rc;
 
-    const R4DArLink* all = rv.ar8_link;
+    const R4DArLink* all = crossed ? xall : rv.ar8_link;
     in->pieces = set.pieces;
     in->weights_min = set.weights_min;
     in->pieces_min = set.pieces_min;
@@ -588,6 +626,429 @@ static long long mailbox2_alloc(long long size, const char* what, bool slots, lo
     return (long long)p;
 }
 
+/* ---- Brilliance, ppc3-mailbox: host mailboxes in named sections (r4d_mbsec.h) ------------------
+ *
+ * BRILLIANCE_MAILBOX_SECTIONS=1 (or on) puts every host-mailbox instance's slots and flags, every
+ * rank's, into one pagefile-backed section a rank maps and registers for its own card, at fixed
+ * offsets; peers are this rank's own card address plus an offset, so no pointer is published and the
+ * ranks may live in separate processes (PPC-1, ppc4-procs). Unset, 0 or off (the default), nothing
+ * here runs and the mailboxes are today's hipHostMalloc buffers. Any world, any model: the shapes
+ * are the instance's own.
+ *
+ * The memory types follow BRILLIANCE_MAILBOX_MEM exactly as the hipHostMalloc path does: the data
+ * slots non-coherent where today's are NonCoherent (two and four ranks by default), coherent where
+ * today's are coherent (eight ranks, BRILLIANCE_MAILBOX_MEM=default or coherent); the flags always
+ * coherent. wc and uncached have no section form and are refused. The rules from ppc0-probe
+ * (artifacts/pm/results/2026-11-30-1554-ppc0-probe.md), which this follows:
+ *   1. the slot pages are registered hipHostRegisterMapped | hipExtHostRegisterCoarseGrained (0xA):
+ *      a plain registration of a section is coherent, the type that hung on the TP2 fast trigger;
+ *   2. the header and flag pages apart, hipHostRegisterMapped (0x2), coherent as today's flags;
+ *   3. every card address from hipHostGetDevicePointer (it differs from the CPU address); the
+ *      readback through hipPointerGetAttributes (hipHostGetFlags fails on registered memory);
+ *   4. a startup check: the card re-reads the slot pages (agent scope, 64 MiB first, 2-5 ms over a
+ *      link; when cached, grown until one launch takes a few milliseconds, timed on the card's own
+ *      clock: ppc-cohfix, r4d_mbsec::chk_measure) and the section is refused if they re-read under
+ *      kMbsecCachedGbs, i.e. at link speed, coherent;
+ *   5. the pages are touched before they are registered. */
+static std::atomic<int> g_mbsec{ -2 };   /* -2 not read yet, 0 off, 1 on */
+static int mbsec_on() {
+    int m = g_mbsec.load(std::memory_order_relaxed);
+    if (m != -2) return m;
+    const char* v = std::getenv("BRILLIANCE_MAILBOX_SECTIONS");
+    int s = r4d_mbsec::parse_switch(v);
+#if !defined(_WIN32)
+    if (s == 1) s = -2;
+#endif
+    int want = -2;
+    if (g_mbsec.compare_exchange_strong(want, s == 1 ? 1 : 0)) {
+        if (s == -1)
+            r4d_log(1, "r4d: BRILLIANCE_MAILBOX_SECTIONS=%s is not 0, off, 1 or on; ignored, the host "
+                    "mailboxes stay in hipHostMalloc memory", v);
+        else if (s == -2)
+            r4d_log(1, "r4d: BRILLIANCE_MAILBOX_SECTIONS: section mailboxes are Windows only; off");
+        else if (s == 1)
+            r4d_log(2, "r4d: BRILLIANCE_MAILBOX_SECTIONS=%s: every host mailbox lives in a named "
+                    "section (slots registered non-coherent where today's are, flags coherent)", v);
+    }
+    return g_mbsec.load(std::memory_order_relaxed);
+}
+
+/* The coherence check's kernel: every thread re-reads its words `reps` times with agent-scope loads,
+ * which L2 serves when it may keep the line (non-coherent) and the link serves every time when it
+ * may not (coherent). ppc0-probe's k_reread, mode 1, over a virtual window of `nv16` 16-byte words
+ * folded onto the region's `n16` (i mod n16), so every launch keeps the whole grid busy whatever the
+ * region's size: a 16 KiB region read word for word kept 4 of 256 blocks busy and measured latency
+ * (49 GB/s on 0xA pages, ppc3's first selftest), not the memory type.
+ * ppc-cohfix: with `tspan`, the launch times itself on the card's constant clock (wall_clock64):
+ * tspan[0] the earliest block's start, tspan[1] the latest block's end, stamped after every thread's
+ * loads have returned (their sum is folded through LDS first), so a launch that ran reads more than
+ * 0 and one that did not leaves tspan[1] at 0. */
+__global__ __launch_bounds__(256) void r4d_mbsec_reread_kernel(const uint4* buf, long long n16,
+                                                               long long nv16, int reps,
+                                                               unsigned int* sink,
+                                                               unsigned long long* tspan) {
+    __shared__ unsigned int lds_acc;
+    if (threadIdx.x == 0) {
+        lds_acc = 0u;
+        if (tspan) atomicMin(&tspan[0], (unsigned long long)wall_clock64());
+    }
+    __syncthreads();
+    unsigned int acc = 0;
+    const long long stride = (long long)gridDim.x * blockDim.x;
+    for (int r = 0; r < reps; ++r) {
+        for (long long v = (long long)blockIdx.x * blockDim.x + threadIdx.x; v < nv16; v += stride) {
+            const long long i = v < n16 ? v : v % n16;
+            const unsigned int* w = (const unsigned int*)(buf + i);
+            acc ^= __hip_atomic_load(w, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+            acc ^= __hip_atomic_load(w + 3, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+        }
+        __asm__ volatile("" ::: "memory");
+        acc = acc * 3u + (unsigned)r;
+    }
+    atomicXor(&lds_acc, acc);   /* needs every load's value: the loads have returned */
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        if (tspan) atomicMax(&tspan[1], (unsigned long long)wall_clock64());
+        if (lds_acc == 0x9E3779B1u && sink) sink[0] = lds_acc;
+    }
+}
+
+/* Above this the slot pages were served from the card's L2 (ppc0-probe: non-coherent re-reads at
+ * 369-680 GB/s on the test machine's links); a coherent buffer re-reads at link speed (13-27 GB/s
+ * there, and no PCIe link reaches 100 GB/s). */
+static constexpr double kMbsecCachedGbs = r4d_mbsec::kChkCachedGbs;
+
+/* The current card's agent-scope re-read rate of [d, d + bytes) (up to 2 MiB of it): the fixed 2 MiB
+ * window folded onto the region, timed by the kernel itself and grown until one launch takes a few
+ * milliseconds (r4d_mbsec::chk_measure, r4d_mbsec.h, which also says why: ppc-cohfix). One untimed
+ * warm launch first. Each timed launch: a stamp reset, the launch between two events (logged, not
+ * used), hipStreamSynchronize (which submits the work), the stamps read back. `res->gbs` is -1 with
+ * `res->err` on a HIP error or when no reading counted. */
+__global__ void r4d_mbsec_stamp_reset(unsigned long long* t) { t[0] = ~0ull; t[1] = 0ull; }
+
+static void mbsec_reread(const void* d, long long bytes, unsigned int* dsink, r4d_mbsec::ChkResult* res) {
+    *res = r4d_mbsec::ChkResult();
+    long long b = bytes < r4d_mbsec::kChkWindow ? bytes : r4d_mbsec::kChkWindow;
+    b &= ~4095LL;
+    if (b <= 0) { res->err = "the slot pages are smaller than a page"; return; }
+    const long long n16 = b / 16;
+    const long long nv16 = r4d_mbsec::kChkWindow / 16;
+    int dev = 0, khz = 0;
+    if (hipGetDevice(&dev) != hipSuccess ||
+        hipDeviceGetAttribute(&khz, hipDeviceAttributeWallClockRate, dev) != hipSuccess || khz <= 0) {
+        (void)hipGetLastError();
+        khz = 100000;   /* the RDNA constant clock, 100 MHz, as r4d_ar_seq.h assumes */
+    }
+    hipStream_t s = nullptr;
+    hipEvent_t e0 = nullptr, e1 = nullptr;
+    unsigned long long* ts = nullptr;
+    hipError_t rc = hipStreamCreateWithFlags(&s, hipStreamNonBlocking);
+    if (rc == hipSuccess) rc = hipEventCreate(&e0);
+    if (rc == hipSuccess) rc = hipEventCreate(&e1);
+    if (rc == hipSuccess) rc = hipMalloc((void**)&ts, 2 * sizeof(unsigned long long));
+    if (rc == hipSuccess) {
+        r4d_mbsec_reread_kernel<<<256, 256, 0, s>>>((const uint4*)d, n16, nv16,
+                                                    r4d_mbsec::kChkStartPasses, dsink, nullptr);
+        rc = hipGetLastError();
+    }
+    if (rc == hipSuccess) rc = hipStreamSynchronize(s);
+    if (rc != hipSuccess) {
+        res->err = std::string("the coherence check's launch: ") + hipGetErrorString(rc);
+        (void)hipGetLastError();
+    } else {
+        *res = r4d_mbsec::chk_measure([&](int passes, r4d_mbsec::ChkReading* r, std::string* err) {
+            hipError_t e = hipSuccess;
+            const auto h0 = std::chrono::steady_clock::now();
+            r4d_mbsec_stamp_reset<<<1, 1, 0, s>>>(ts);
+            e = hipGetLastError();
+            if (e == hipSuccess) e = hipEventRecord(e0, s);
+            if (e == hipSuccess) {
+                r4d_mbsec_reread_kernel<<<256, 256, 0, s>>>((const uint4*)d, n16, nv16, passes, dsink, ts);
+                e = hipGetLastError();
+            }
+            if (e == hipSuccess) e = hipEventRecord(e1, s);
+            if (e == hipSuccess) e = hipStreamSynchronize(s);
+            const auto h1 = std::chrono::steady_clock::now();
+            unsigned long long t[2] = { ~0ull, 0ull };
+            if (e == hipSuccess) e = hipMemcpyAsync(t, ts, sizeof t, hipMemcpyDeviceToHost, s);
+            if (e == hipSuccess) e = hipStreamSynchronize(s);
+            if (e != hipSuccess) {
+                *err = std::string("the coherence check's launch: ") + hipGetErrorString(e);
+                (void)hipGetLastError();
+                return false;
+            }
+            r->host_ms = std::chrono::duration<double, std::milli>(h1 - h0).count();
+            r->dev_ms = (t[1] > t[0] && t[0] != ~0ull) ? (double)(t[1] - t[0]) / (double)khz : 0.0;
+            float ms = 0.0f;
+            if (hipEventElapsedTime(&ms, e0, e1) == hipSuccess) r->ev_ms = ms;
+            else (void)hipGetLastError();
+            return true;
+        });
+    }
+    if (s) (void)hipStreamSynchronize(s);
+    if (ts) (void)hipFree(ts);
+    if (e0) (void)hipEventDestroy(e0);
+    if (e1) (void)hipEventDestroy(e1);
+    if (s) (void)hipStreamDestroy(s);
+    (void)hipGetLastError();
+}
+
+#if defined(_WIN32)
+/* The job, from BRILLIANCE_PPC_JOB (the PPC supervisor sets it for every rank), else this process. */
+static const std::string& mbsec_job() {
+    static const std::string job = [] {
+        const char* e = std::getenv("BRILLIANCE_PPC_JOB");
+        if (e && *e) {
+            if (r4d_mbsec::job_ok(e)) return std::string(e);
+            r4d_log(1, "r4d: BRILLIANCE_PPC_JOB=%s is not 1-64 of [A-Za-z0-9_.-]; the section "
+                    "mailboxes are named for this process instead", e);
+        }
+        return "p" + std::to_string((unsigned long)GetCurrentProcessId());
+    }();
+    return job;
+}
+
+/* The next instance ordinal of (group, world, rank): the k-th host instance a rank builds there
+ * meets every other rank's k-th. */
+static std::mutex g_mbsec_mu;
+static std::map<std::string, long long> g_mbsec_ord;
+
+/* Brilliance, PPC-1 (ppc4-engine): the link settle's exchange when a job's ranks are separate
+ * processes (ppc3's report: ar4_settle / ar8_settle still met in process). Each settle of a
+ * (group, world) has its ordinal here, which every process reaches in the same order (the
+ * collectives are declared in the same order, CO8); its records meet in
+ * `Local\Brilliance-<job>-g<group>-w<world>-settle-<n>`: a mailbox header (arrival counter and
+ * abort word), then one 64-byte record a rank. The view is closed once every rank has read. */
+static int settle_meet(long long group, int rank, int world, const void* mine, int bytes, void* all,
+                       int* rc) {
+#if defined(_WIN32)
+    if (!mbsec_on()) return 0;
+    if (bytes <= 0 || bytes > 64 || world < 2 || world > R4D_MAX_RANKS) { *rc = RAD_E_INVAL; return 1; }
+    long long n = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_mbsec_mu);
+        n = g_mbsec_ord["settle/" + std::to_string(group) + "/" + std::to_string(world) + "/" +
+                        std::to_string(rank)]++;
+    }
+    const std::string nm = "Local\\Brilliance-" + mbsec_job() + "-g" + std::to_string(group) + "-w" +
+                           std::to_string(world) + "-settle-" + std::to_string(n);
+    const long long total = r4d_mbsec::kHdrBytes + (long long)R4D_MAX_RANKS * 64;
+    r4d_mbsec::View v;
+    std::string e = r4d_mbsec::open_view(&v, nm, total);
+    if (!e.empty()) {
+        r4d_log(0, "r4d: the link settle's section %s, rank %d: %s", nm.c_str(), rank, e.c_str());
+        *rc = RAD_E_NOMEM;
+        return 1;
+    }
+    r4d_mbsec::Hdr* h = (r4d_mbsec::Hdr*)v.v;
+    char* recs = v.v + r4d_mbsec::kHdrBytes;
+    std::memcpy(recs + (long long)rank * 64, mine, (size_t)bytes);
+    e = r4d_mbsec::barrier(h, world, 1, 60000);
+    if (e.empty()) {
+        for (int r = 0; r < world; ++r)
+            std::memcpy((char*)all + (long long)r * bytes, recs + (long long)r * 64, (size_t)bytes);
+        /* Nobody unmaps before every rank has read (a late opener would make a fresh section). */
+        e = r4d_mbsec::barrier(h, world, 2, 60000);
+    }
+    if (!e.empty()) {
+        uint32_t z = 0;
+        (void)h->abort.compare_exchange_strong(z, (uint32_t)rank + 1u);
+        r4d_log(0, "r4d: the link settle's section %s, rank %d of %d: %s", nm.c_str(), rank, world,
+                e.c_str());
+        *rc = RAD_E_DEVICE;
+    } else {
+        *rc = RAD_OK;
+    }
+    r4d_mbsec::close_view(&v);
+    return 1;
+#else
+    (void)group; (void)rank; (void)world; (void)mine; (void)bytes; (void)all; (void)rc;
+    return 0;
+#endif
+}
+
+static void mbsec_unmap(ArInst* in) {
+    if (!in->sec_view) return;
+    if (in->sec_dctl) (void)hipHostUnregister(in->sec_view);
+    if (in->sec_dslots) (void)hipHostUnregister(in->sec_view + in->sec_L.ctl_bytes);
+    (void)hipGetLastError();
+    UnmapViewOfFile(in->sec_view);
+    if (in->sec_handle) CloseHandle((HANDLE)in->sec_handle);
+    in->sec_view = nullptr;
+    in->sec_handle = nullptr;
+    in->sec_dctl = in->sec_dslots = 0;
+}
+
+/* Refuse: name the section and why, tell the peers (the abort word) and let go of the view. */
+static int mbsec_fail(ArInst* in, int rank, const std::string& nm, const std::string& why, int rc) {
+    r4d_log(0, "r4d: section mailbox %s, rank %d of %d: %s", nm.c_str(), rank, in->world, why.c_str());
+    if (in->sec_view) {
+        r4d_mbsec::Hdr* h = (r4d_mbsec::Hdr*)in->sec_view;
+        uint32_t z = 0;
+        (void)h->abort.compare_exchange_strong(z, (uint32_t)rank + 1u);
+    }
+    mbsec_unmap(in);
+    in->sec = 0;
+    return rc;
+}
+
+/* Map this rank's view of the instance's section, check the layout, touch and register it for the
+ * current card, run the coherence check, and set this rank's card and CPU addresses (*sc, *fl). The
+ * barrier and the peers' addresses come after the caller has written this rank's start words
+ * (mbsec_join). */
+static int mbsec_map(ArInst* in, long long group, int rank, int world, int nslots, long long fl_bytes,
+                     int maxb, bool wide_x, bool slots_nc, int dev, long long* sc, long long* fl) {
+    r4d_mbsec::Layout L;
+    if (!r4d_mbsec::make_layout(&L, world, nslots, in->slot_bytes, fl_bytes, maxb, wide_x ? 1 : 0,
+                                slots_nc ? r4d_mbsec::kSlotsNonCoherent : r4d_mbsec::kSlotsCoherent)) {
+        r4d_log(0, "r4d: section mailbox: no layout for world %d, %d slots of %lld bytes, %lld flag "
+                "bytes", world, nslots, in->slot_bytes, fl_bytes);
+        return RAD_E_SHAPE;
+    }
+    long long k = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_mbsec_mu);
+        k = g_mbsec_ord[std::to_string(group) + "/" + std::to_string(world) + "/" + std::to_string(rank)]++;
+    }
+    const std::string nm = r4d_mbsec::name(mbsec_job(), group, world, k);
+    in->sec = 1;
+    in->sec_L = L;
+    r4d_mbsec::View v;
+    std::string e = r4d_mbsec::open_view(&v, nm, L.total);
+    if (!e.empty()) return mbsec_fail(in, rank, nm, e, RAD_E_NOMEM);
+    in->sec_handle = v.h;
+    in->sec_view = v.v;
+    r4d_mbsec::Hdr* h = (r4d_mbsec::Hdr*)v.v;
+    e = r4d_mbsec::claim(h, L);
+    if (!e.empty()) return mbsec_fail(in, rank, nm, e, RAD_E_STATE);
+    h->pid[rank].store((uint32_t)GetCurrentProcessId());
+    h->dev[rank].store(dev);
+    r4d_mbsec::pretouch(v.v, L.total);
+
+    const unsigned ctl_reg = hipHostRegisterMapped;
+    const unsigned slot_reg = slots_nc ? (hipHostRegisterMapped | hipExtHostRegisterCoarseGrained)
+                                       : hipHostRegisterMapped;
+    hipError_t rc = hipHostRegister(v.v, (size_t)L.ctl_bytes, ctl_reg);
+    if (rc != hipSuccess) {
+        (void)hipGetLastError();
+        return mbsec_fail(in, rank, nm, std::string("hipHostRegister of the header and flag pages: ") +
+                          hipGetErrorString(rc), RAD_E_NOMEM);
+    }
+    void* dc = nullptr;
+    rc = hipHostGetDevicePointer(&dc, v.v, 0);
+    if (rc != hipSuccess || !dc) {
+        (void)hipGetLastError();
+        (void)hipHostUnregister(v.v);
+        return mbsec_fail(in, rank, nm, std::string("no card address for the flag pages: ") +
+                          hipGetErrorString(rc), RAD_E_DEVICE);
+    }
+    in->sec_dctl = (long long)dc;
+    rc = hipHostRegister(v.v + L.ctl_bytes, (size_t)(L.total - L.ctl_bytes), slot_reg);
+    if (rc != hipSuccess) {
+        (void)hipGetLastError();
+        return mbsec_fail(in, rank, nm, std::string("hipHostRegister of the slot pages: ") +
+                          hipGetErrorString(rc), RAD_E_NOMEM);
+    }
+    void* ds = nullptr;
+    rc = hipHostGetDevicePointer(&ds, v.v + L.ctl_bytes, 0);
+    if (rc != hipSuccess || !ds) {
+        (void)hipGetLastError();
+        (void)hipHostUnregister(v.v + L.ctl_bytes);
+        return mbsec_fail(in, rank, nm, std::string("no card address for the slot pages: ") +
+                          hipGetErrorString(rc), RAD_E_DEVICE);
+    }
+    in->sec_dslots = (long long)ds;
+
+    /* The readback (hipHostGetFlags fails on registered memory). */
+    hipPointerAttribute_t ac{}, as{};
+    const bool ac_ok = hipPointerGetAttributes(&ac, v.v) == hipSuccess;
+    const bool as_ok = hipPointerGetAttributes(&as, v.v + L.ctl_bytes) == hipSuccess;
+    if (!ac_ok || !as_ok) (void)hipGetLastError();
+
+    /* The coherence check: only where non-coherent slots were asked for. */
+    double gbs = -1.0;
+    if (slots_nc) {
+        /* ppc-cohfix: the kernel times itself and the work grows until one launch takes a few
+         * milliseconds; a zero or implausible reading is measured again, never a verdict
+         * (r4d_mbsec::chk_measure). Until then two events around one 64 MiB launch timed it, and
+         * now and then read 0 ms three times in a row (bus 6, 2026-11-30 8:09 PM CT; bus 32,
+         * 2026-12-01 1:29 AM CT), ending a valid start. Every check is logged with its rate. */
+        r4d_mbsec::ChkResult cr;
+        mbsec_reread(ds, L.total - L.ctl_bytes, (unsigned int*)((char*)dc + 2048), &cr);
+        gbs = cr.gbs;
+        if (gbs < 0)
+            return mbsec_fail(in, rank, nm, cr.err.empty() ? std::string("the coherence check timed nothing") : cr.err,
+                              RAD_E_DEVICE);
+        r4d_log(2, "r4d: section mailbox %s, rank %d of %d: coherence check %.0f GB/s (%s): %.2f GiB, %d "
+                "passes of the 2 MiB window, %.3f ms on the card's clock (events %.3f ms); %d timed "
+                "launch(es), %d re-measured [%s]",
+                nm.c_str(), rank, world, gbs, gbs >= kMbsecCachedGbs ? "cached, accepted" : "link speed, refused",
+                (double)cr.bytes / (double)(1LL << 30), cr.passes, cr.ms, cr.ev_ms, cr.launches, cr.bad,
+                cr.trail.c_str());
+        if (gbs < kMbsecCachedGbs) {
+            char b[400];
+            std::snprintf(b, sizeof b, "REFUSED: the slot pages were registered non-coherent (0x%x) but "
+                          "re-read on the card at %.1f GB/s, link speed: the card is not caching them, so "
+                          "they are coherent, the memory type the TP2 hang mitigation forbids for the "
+                          "slots (needs %.0f GB/s or more). Turn BRILLIANCE_MAILBOX_SECTIONS off",
+                          slot_reg, gbs, kMbsecCachedGbs);
+            return mbsec_fail(in, rank, nm, b, RAD_E_DEVICE);
+        }
+    }
+    *sc = in->sec_dslots + (L.sc_off(rank) - L.ctl_bytes);
+    *fl = in->sec_dctl + L.fl_off(rank);
+    in->my_scratch_h = (long long)(v.v + L.sc_off(rank));
+    in->my_flags_h   = (long long)(v.v + L.fl_off(rank));
+
+    /* One line for the first section of each slot type, and again for any whose readback differs. */
+    static std::mutex mu;
+    static bool said[2] = { false, false };
+    static unsigned said_f[2] = { 0, 0 };
+    const int t = slots_nc ? 1 : 0;
+    const unsigned sf = as_ok ? as.allocationFlags : 0xffffffffu;
+    std::lock_guard<std::mutex> lk(mu);
+    if (!said[t] || said_f[t] != sf) {
+        const std::string chk = gbs >= 0
+            ? std::to_string((long long)(gbs + 0.5)) + " GB/s (cached: non-coherent, accepted)"
+            : std::string("not checked (coherent slots asked for)");
+        r4d_log(2, "r4d: section mailbox %s (%s): rank %d of %d on card %d, %lld bytes (%d slots of %lld "
+                "bytes a rank, %lld flag bytes a rank), layout 0x%016llx; flag pages registered 0x%x "
+                "(readback %s 0x%x), slot pages 0x%x (readback %s 0x%x, %s); card addresses %s the "
+                "CPU's; slot re-read %s",
+                nm.c_str(), v.created ? "created" : "opened", rank, world, dev, L.total, nslots,
+                in->slot_bytes, fl_bytes, (unsigned long long)L.sig, ctl_reg, ac_ok ? "reads" : "FAILED",
+                ac_ok ? ac.allocationFlags : 0u, slot_reg, as_ok ? "reads" : "FAILED", sf,
+                slots_nc ? "non-coherent" : "coherent",
+                ((long long)dc != (long long)v.v) ? "differ from" : "equal", chk.c_str());
+        said[t] = true;
+        said_f[t] = sf;
+    }
+    return RAD_OK;
+}
+
+/* Every rank registered (the barrier in the header), then the peers' card addresses from offsets. */
+static int mbsec_join(ArInst* in, int rank, int world) {
+    r4d_mbsec::Hdr* h = (r4d_mbsec::Hdr*)in->sec_view;
+    const std::string e = r4d_mbsec::barrier(h, world, 1, 60000);
+    if (!e.empty()) {
+        r4d_log(0, "r4d: section mailbox (rank %d of %d): the ranks did not all register: %s", rank,
+                world, e.c_str());
+        uint32_t z = 0;
+        (void)h->abort.compare_exchange_strong(z, (uint32_t)rank + 1u);
+        return RAD_E_STATE;
+    }
+    const r4d_mbsec::Layout& L = in->sec_L;
+    int j = 0;
+    for (int r = 0; r < world; ++r) {
+        if (r == rank) continue;
+        in->peer_scratch[j] = in->sec_dslots + (L.sc_off(r) - L.ctl_bytes);
+        in->peer_flags[j]   = in->sec_dctl + L.fl_off(r);
+        ++j;
+    }
+    return RAD_OK;
+}
+#endif
+
 /* ---- tp4-link-weight: the four-rank two-shot's shard weights (r4d_ar4_weights.h) ----------------
  *
  * On Windows every four-rank collective crosses host memory, each card over its own link, and the
@@ -702,16 +1163,24 @@ int ar4_settle(ArInst* in, int rank, int world) {
     Rendezvous& rv = rv_for(in->group);
     const int bus = ar4_own_bus();
     const double gbs = spec.kind == R4D_AR4_SPEC_AUTO ? ar4_probe_gbs() : 0.0;
-    {
-        std::lock_guard<std::mutex> lk(rv.m);
-        rv.ar4_gbs[rank] = gbs;
-        rv.ar4_bus[rank] = bus;
-    }
-    const int rc = rv_barrier(rv, world);
-    if (rc != RAD_OK) return rc;
     double all_gbs[R4D_AR4_WS];
     int all_bus[R4D_AR4_WS];
-    {
+    /* PPC-1 (ppc4-engine): across processes the four records meet in a section of their own. */
+    struct BusRec { double gbs; int32_t bus; int32_t rsv; };
+    BusRec mine{ gbs, bus, 0 };
+    BusRec recs[R4D_MAX_RANKS] = {};
+    int xrc = RAD_OK;
+    if (settle_meet(in->group, rank, world, &mine, (int)sizeof mine, recs, &xrc)) {
+        if (xrc != RAD_OK) return xrc;
+        for (int r = 0; r < R4D_AR4_WS; ++r) { all_gbs[r] = recs[r].gbs; all_bus[r] = recs[r].bus; }
+    } else {
+        {
+            std::lock_guard<std::mutex> lk(rv.m);
+            rv.ar4_gbs[rank] = gbs;
+            rv.ar4_bus[rank] = bus;
+        }
+        const int rc = rv_barrier(rv, world);
+        if (rc != RAD_OK) return rc;
         std::lock_guard<std::mutex> lk(rv.m);
         for (int r = 0; r < R4D_AR4_WS; ++r) { all_gbs[r] = rv.ar4_gbs[r]; all_bus[r] = rv.ar4_bus[r]; }
     }
@@ -945,9 +1414,41 @@ int build(ArInst* in, long long group, int rank, int world, long long max_numel,
      * reads them, and coarse-grained: only this rank's kernels touch them, with device- and
      * agent-scope atomics, which then complete in L2 rather than past it -- the first returning
      * atomic of every launch (r4d_ar_seq_take) is on the push's path. */
+    /* The host flags' size (see the note on fl below). */
+    const long long host_fl_bytes = world == 2
+        ? (long long)R4D_AR2_FLAG_WORDS(maxb) * 4
+        : wide_x ? (long long)R4D_ARW_FLAG_WORDS(world, (unsigned)maxb) * 4
+                 : (flag_words + 4LL * maxb) * 4;
+    /* Brilliance, ppc3-mailbox: BRILLIANCE_MAILBOX_SECTIONS puts this instance's slots and flags in
+     * a named section (mbsec_map), with the memory types the hipHostMalloc path below would give. */
+    bool use_sec = false;
+#if defined(_WIN32)
+    if (host && mbsec_on()) {
+        if (hipGetDevice(&dev) != hipSuccess) return RAD_E_DEVICE;
+        bool nc = false;
+        if (world == 2) {
+            bool automatic = false;
+            const int mode = mailbox2_mode(group, &automatic);
+            if (mode == 2 || mode == 4) {
+                r4d_log(0, "r4d: BRILLIANCE_MAILBOX_MEM=%s has no section form; unset it or turn "
+                        "BRILLIANCE_MAILBOX_SECTIONS off", kMbMemName[mode]);
+                return RAD_E_INVAL;
+            }
+            nc = mode == 3 || mode == kMbNcSlots;
+        } else if (world == 4) {
+            nc = mailbox4_nc_slots();
+        }
+        const int ms = mbsec_map(in, group, rank, world, nslots, host_fl_bytes, maxb, wide_x, nc, dev,
+                                 &sc, &fl);
+        if (ms != RAD_OK) return ms;
+        use_sec = true;
+    }
+#endif
     R4D_TRY("ar_ipc_alloc",
         if (hipGetDevice(&dev) != hipSuccess) return RAD_E_DEVICE;
-        if (host) {
+        if (use_sec) {
+            /* the section's addresses, set by mbsec_map above */
+        } else if (host) {
             /* Two ranks: noncoherent-slots by default, or BRILLIANCE_MAILBOX_MEM's type
              * (mailbox2_alloc). Four ranks: noncoherent-slots by default or set, else coherent,
              * and only for the data slots (mailbox4_nc_slots). */
@@ -963,10 +1464,7 @@ int build(ArInst* in, long long group, int rank, int world, long long max_numel,
              * reserved, the counters per source and per collective, the fault record, about 31 KiB.
              * The flags stay coherent in every BRILLIANCE_MAILBOX_MEM mode (mailbox_mem_flags): the
              * engine's CPU reads the fault record from them after every step. */
-            const long long fl_bytes = world == 2
-                ? (long long)R4D_AR2_FLAG_WORDS(maxb) * 4
-                : wide_x ? (long long)R4D_ARW_FLAG_WORDS(world, (unsigned)maxb) * 4
-                         : (flag_words + 4LL * maxb) * 4;
+            const long long fl_bytes = host_fl_bytes;
             fl = (world == 2) ? mailbox2_alloc(fl_bytes, "flags", false, group) : r4d_ar_host_alloc(fl_bytes);
         } else {
             sc = r4d_ar_ipc_alloc((long long)nslots * in->slot_bytes, 1, handle, &hlen);
@@ -1027,13 +1525,18 @@ int build(ArInst* in, long long group, int rank, int world, long long max_numel,
 
     in->my_scratch = sc;
     in->my_flags   = fl;
+    if (!use_sec) {   /* hipHostMalloc and P2P: the CPU uses the same address (mbsec_map set them) */
+        in->my_scratch_h = sc;
+        in->my_flags_h   = fl;
+    }
+    const long long flh = in->my_flags_h;
     in->my_seq     = sq;
     in->flag_nbw   = maxb;
 #if defined(_WIN32)
     /* The park (r4d_ar_fault_park, r4d_ar_seq.h): with the stall capture on, a block that gives up
      * waits for the capture before its reduce. The words are zero from the allocation. */
     if (host && world == 2 && cap_on())
-        ((volatile unsigned int*)fl)[R4D_AR2_CTL_OFF(maxb) + R4D_AR2_CTL_PARK] = 1u;
+        ((volatile unsigned int*)flh)[R4D_AR2_CTL_OFF(maxb) + R4D_AR2_CTL_PARK] = 1u;
 #endif
     /* The exchange's request limit (fix C1 stage 2, r4d_archk_exchange): BRILLIANCE_AR_RESEND_MAX
      * requests for one block of one launch before it gives up (1-64; the kernel's default, 8, when
@@ -1041,7 +1544,7 @@ int build(ArInst* in, long long group, int rank, int world, long long max_numel,
     if (host && world == 2) {
         if (const char* e = std::getenv("BRILLIANCE_AR_RESEND_MAX")) {
             const int m = std::atoi(e);
-            if (m >= 1 && m <= 64) ((volatile unsigned int*)fl)[R4D_AR2_CTL_OFF(maxb) + R4D_AR2_CTL_RQMAX] = (unsigned)m;
+            if (m >= 1 && m <= 64) ((volatile unsigned int*)flh)[R4D_AR2_CTL_OFF(maxb) + R4D_AR2_CTL_RQMAX] = (unsigned)m;
         }
     }
     /* The same limit for the four-rank exchange (W2/W3, r4d_arw_exchange). */
@@ -1049,7 +1552,7 @@ int build(ArInst* in, long long group, int rank, int world, long long max_numel,
         if (const char* e = std::getenv("BRILLIANCE_AR_RESEND_MAX")) {
             const int m = std::atoi(e);
             if (m >= 1 && m <= 64)
-                ((volatile unsigned int*)fl)[R4D_ARW_CTL_OFF(world, (unsigned)maxb) + R4D_ARW_CTL_RQMAX] = (unsigned)m;
+                ((volatile unsigned int*)flh)[R4D_ARW_CTL_OFF(world, (unsigned)maxb) + R4D_ARW_CTL_RQMAX] = (unsigned)m;
         }
     }
     in->wide_x     = wide_x ? 1 : 0;
@@ -1058,6 +1561,11 @@ int build(ArInst* in, long long group, int rank, int world, long long max_numel,
     in->jparts     = jsp;
     in->gate_ctr   = sq + 2LL * maxb * 4;   /* the word after the sequence counters (r4d_ar_seq.h) */
 
+#if defined(_WIN32)
+    /* A section: every rank's addresses are offsets, so nothing is published; the barrier is the
+     * section's own, which works across processes as within one. */
+    if (use_sec) return mbsec_join(in, rank, world);
+#endif
     Rendezvous& rv = rv_for(group);
     {
         std::lock_guard<std::mutex> lk(rv.m);
@@ -1138,7 +1646,15 @@ int acquire(const CacheKey& k, ArInst** out) {
     ArInst* in = new (std::nothrow) ArInst();
     if (!in) return RAD_E_NOMEM;
     int rc = build(in, k.group, k.rank, k.world, k.numel, k.dtype, k.host);
-    if (rc != RAD_OK) { delete in; return rc; }
+    if (rc != RAD_OK) {
+#if defined(_WIN32)
+        /* A section mapped before a later step failed: tell the peers, let go of it. */
+        if (in->sec) (void)mbsec_fail(in, k.rank, "(this instance)", "its build failed after the "
+                                      "section was registered", rc);
+#endif
+        delete in;
+        return rc;
+    }
     {
         std::lock_guard<std::mutex> lk(g_cache_mu);
         g_cache.push_back(CacheSlot{ k, in, 1 });
@@ -1172,8 +1688,13 @@ void release(ArInst* in) {
             break;
         }
     }
-    /* Free only this rank's own allocations; peer pointers belong to the peer. */
-    if (in->host) {
+    /* Free only this rank's own allocations; peer pointers belong to the peer. A section: this
+     * rank's view and registrations (the section itself goes with its last handle). */
+    if (in->sec) {
+#if defined(_WIN32)
+        mbsec_unmap(in);
+#endif
+    } else if (in->host) {
         r4d_ar_host_free(in->my_scratch);
         r4d_ar_host_free(in->my_flags);
     } else {
@@ -1188,6 +1709,60 @@ void release(ArInst* in) {
 }
 
 }  /* namespace */
+
+/* Brilliance, ppc3-mailbox: the coherence check alone, on the current card, over a private section
+ * of `bytes` registered with `slot_flags` (hipHostRegister flags), for a test that must see it refuse
+ * a default registration (0x2) and accept 0xA. Returns 1 accepted (cached, non-coherent), 0 refused
+ * (link speed), negative on an error; `gbs_out` gets the rate. Windows only (-2 elsewhere). */
+static int mbsec_check_impl(long long bytes, unsigned int slot_flags, double* gbs_out, double* detail,
+                            int ndetail, char* trail, int ntrail) {
+    if (gbs_out) *gbs_out = -1.0;
+    if (trail && ntrail > 0) trail[0] = 0;
+#if defined(_WIN32)
+    if (bytes < 4096) return -1;
+    static std::atomic<int> n{ 0 };
+    const std::string nm = "Local\\Brilliance-" + mbsec_job() + "-check-" + std::to_string(n.fetch_add(1));
+    r4d_mbsec::View v;
+    if (!r4d_mbsec::open_view(&v, nm, bytes).empty()) return -3;
+    r4d_mbsec::pretouch(v.v, bytes);
+    int out = -4;
+    if (hipHostRegister(v.v, (size_t)bytes, slot_flags) == hipSuccess) {
+        void* d = nullptr;
+        if (hipHostGetDevicePointer(&d, v.v, 0) == hipSuccess && d) {
+            r4d_mbsec::ChkResult cr;
+            mbsec_reread(d, bytes, nullptr, &cr);
+            const double g = cr.gbs;
+            if (gbs_out) *gbs_out = g;
+            if (detail && ndetail > 0) {
+                const double dv[] = { g, cr.ms, cr.ev_ms, (double)cr.bytes, (double)cr.passes,
+                                      (double)cr.launches, (double)cr.bad };
+                for (int k = 0; k < ndetail && k < (int)(sizeof dv / sizeof dv[0]); ++k) detail[k] = dv[k];
+            }
+            if (trail && ntrail > 0) std::snprintf(trail, (size_t)ntrail, "%s",
+                                                   (cr.err.empty() ? cr.trail : cr.err).c_str());
+            out = g < 0 ? -5 : (g >= kMbsecCachedGbs ? 1 : 0);
+        }
+        (void)hipHostUnregister(v.v);
+    }
+    (void)hipGetLastError();
+    r4d_mbsec::close_view(&v);
+    return out;
+#else
+    (void)bytes; (void)slot_flags; (void)detail; (void)ndetail; (void)trail; (void)ntrail;
+    return -2;
+#endif
+}
+extern "C" int r4d_mbsec_check(long long bytes, unsigned int slot_flags, double* gbs_out) {
+    return mbsec_check_impl(bytes, slot_flags, gbs_out, nullptr, 0, nullptr, 0);
+}
+
+/* ppc-cohfix: the same check with its measurement: detail[0..6] = GB/s, the deciding launch's ms on
+ * the card's clock, its event ms (-1 if none), its bytes, its passes over the 2 MiB window, the timed
+ * launches, the readings measured again; `trail` gets every launch (or the error). */
+extern "C" int r4d_mbsec_check_ex(long long bytes, unsigned int slot_flags, double* detail, int ndetail,
+                                  char* trail, int ntrail) {
+    return mbsec_check_impl(bytes, slot_flags, nullptr, detail, ndetail, trail, ntrail);
+}
 
 /* ------------------------------------------------------------------ init / fini */
 
@@ -2402,7 +2977,7 @@ static void ar_park_release_all() {
     for (const CacheSlot& s : g_cache) {
         const ArInst* in = s.in;
         if (!in || !in->host || in->world != 2 || !in->my_flags || in->flag_nbw <= 0) continue;
-        volatile unsigned int* const c = (volatile unsigned int*)in->my_flags +
+        volatile unsigned int* const c = (volatile unsigned int*)in->my_flags_h +
                                          R4D_AR2_CTL_OFF((unsigned)in->flag_nbw) + R4D_AR2_CTL_RELEASE;
         *c = *c + 1u;
     }
@@ -2421,18 +2996,18 @@ static std::string mb_bad(const ArInst* in, const ArInst* peer, const MbGeo& g, 
     j.slot16 = in->slot16;
     j.peer_stage = peer ? peer->my_stage : 0;
     {
-        const volatile unsigned int* f = (const volatile unsigned int*)in->my_flags;
+        const volatile unsigned int* f = (const volatile unsigned int*)in->my_flags_h;
         const int nbw = in->max_blocks;
         j.flag = f[blk];
         j.want = f[nbw + slot * nbw + blk];
     }
     const size_t bytes = (size_t)(end - start) * 16;
-    j.Haddr = (const unsigned char*)(in->my_scratch + ((long long)slot * in->slot16 + start) * 16);
-    const unsigned char* O = (const unsigned char*)(in->my_scratch + ((long long)(slot ^ 1) * in->slot16 + start) * 16);
+    j.Haddr = (const unsigned char*)(in->my_scratch_h + ((long long)slot * in->slot16 + start) * 16);
+    const unsigned char* O = (const unsigned char*)(in->my_scratch_h + ((long long)(slot ^ 1) * in->slot16 + start) * 16);
     j.h.assign(j.Haddr, j.Haddr + bytes);
     j.o.assign(O, O + bytes);
     if (peer) {
-        const unsigned char* P = (const unsigned char*)(peer->my_scratch + ((long long)slot * peer->slot16 + start) * 16);
+        const unsigned char* P = (const unsigned char*)(peer->my_scratch_h + ((long long)slot * peer->slot16 + start) * 16);
         j.p.assign(P, P + bytes);
     }
     {
@@ -2471,11 +3046,11 @@ static std::string mb_bad(const ArInst* in, const ArInst* peer, const MbGeo& g, 
             for (int sl = 0; sl < 2; ++sl) {
                 std::snprintf(lb, sizeof lb, "rank %d's mailbox (instance %p, numel %lld), slot %d", x->rank,
                               (const void*)x, x->max_numel, sl);
-                if (x->my_scratch)
-                    j.boxes.push_back(CapRange{ x->my_scratch + (long long)sl * x->slot16 * 16, x->slot16 * 16, lb });
+                if (x->my_scratch_h)
+                    j.boxes.push_back(CapRange{ x->my_scratch_h + (long long)sl * x->slot16 * 16, x->slot16 * 16, lb });
             }
             std::snprintf(lb, sizeof lb, "rank %d's mailbox flags (instance %p)", x->rank, (const void*)x);
-            if (x->my_flags) j.boxes.push_back(CapRange{ x->my_flags, (long long)R4D_AR2_FLAG_WORDS(x->flag_nbw) * 4, lb });
+            if (x->my_flags_h) j.boxes.push_back(CapRange{ x->my_flags_h, (long long)R4D_AR2_FLAG_WORDS(x->flag_nbw) * 4, lb });
         }
         std::thread([](MbJob jj) {
             cap_run(jj);
@@ -2510,7 +3085,7 @@ static std::string mb_check(const ArInst* in, const ArInst* peer) {
         if (it != g_mbgeo.end()) geos = it->second;
     }
     if (geos.empty() || !in->my_scratch || in->slot16 <= 0) return "";
-    const volatile unsigned int* f = (const volatile unsigned int*)in->my_flags;
+    const volatile unsigned int* f = (const volatile unsigned int*)in->my_flags_h;
     const int nbw = in->max_blocks;
     std::string out = "\n        host-side push check (bytes in pinned host memory against the peer's check words):";
     char b[160];
@@ -2518,7 +3093,7 @@ static std::string mb_check(const ArInst* in, const ArInst* peer) {
         if (g.nb <= 0 || g.nb > nbw || g.w16 <= 0 || g.w16 > in->slot16) continue;
         for (int slot = 0; slot < 2; ++slot) {
             const volatile unsigned int* base =
-                (const volatile unsigned int*)(in->my_scratch + (long long)slot * in->slot16 * 16);
+                (const volatile unsigned int*)(in->my_scratch_h + (long long)slot * in->slot16 * 16);
             const long long w = (g.w16 + g.nb - 1) / g.nb;
             int cur = 0, prev = 0, none = 0;
             std::string bad;
@@ -2599,7 +3174,7 @@ extern "C" int r4d_win_mailbox_dump(char* buf, int cap) {
         if (in && in->wide_x && in->my_flags && in->flag_nbw > 0) {
             /* W1's four-rank host instances: each source's flag per block (the design count), the
              * fault record, and the give-ups and late passes by source rank. */
-            const volatile unsigned int* f = (const volatile unsigned int*)in->my_flags;
+            const volatile unsigned int* f = (const volatile unsigned int*)in->my_flags_h;
             const unsigned int nbw = (unsigned int)in->flag_nbw, ws = (unsigned int)in->world;
             const int nb = in->nb_cap < (int)nbw ? in->nb_cap : (int)nbw;
             char b[160];
@@ -2653,7 +3228,7 @@ extern "C" int r4d_win_mailbox_dump(char* buf, int cap) {
             continue;
         }
         if (!in || !in->host || in->world != 2 || !in->my_flags) continue;
-        const volatile unsigned int* f = (const volatile unsigned int*)in->my_flags;
+        const volatile unsigned int* f = (const volatile unsigned int*)in->my_flags_h;
         const int nbw = in->max_blocks, nb = in->nb_cap < nbw ? in->nb_cap : nbw;
         char b[96];
         std::snprintf(b, sizeof b, "\n    rank %d inst %p numel %lld: peer's flags", in->rank,
@@ -2782,8 +3357,8 @@ static bool arf_whole(const unsigned int* w) {
 static bool arf_describe(const ArInst* in, std::string* out) {
     unsigned int rec_off = 0, ctl_off = 0, fw = 0;
     if (!arf_where(in, &rec_off, &ctl_off, &fw)) return false;
-    const volatile unsigned int* const rec = (const volatile unsigned int*)in->my_flags + rec_off;
-    const volatile unsigned int* const ctl = (const volatile unsigned int*)in->my_flags + ctl_off;
+    const volatile unsigned int* const rec = (const volatile unsigned int*)in->my_flags_h + rec_off;
+    const volatile unsigned int* const ctl = (const volatile unsigned int*)in->my_flags_h + ctl_off;
     /* A lost store takes a whole 64-byte line (SUPPORT.md, issue 1), and each copy and the count
      * are lines of their own, so a written record shows in one of these five words. */
     const unsigned int count = ctl[fw];
@@ -2857,17 +3432,75 @@ static bool arf_describe(const ArInst* in, std::string* out) {
  * "; "-separated entry per instance with a fault); returns how many instances have one, 0 when
  * none has. Read-only, and safe at any time: the records are pinned host memory. The engine calls
  * it after every step (win/device/hipnative.cpp, n_coll_fault_poll). */
+/* Brilliance, PPC-1 (ppc4-engine): THE GATES. In a process-per-card job every handshake a host
+ * mailbox's kernel spins on is a flag word in its instance's named section, which every rank's
+ * process maps. When the job aborts (a rank's error, a death, the supervisor), the ranks still
+ * inside a collective would otherwise wait for a peer that will never write, until the W1 bound
+ * (R4D_AR_FLAG_DEADLINE, 30 s) records a fault. r4d_ar_open_gates writes every flag word of every
+ * rank of every section instance this process holds to 0x7fffffff, which no handshake value
+ * reaches: each waiting block's `(int)(flag - want) < 0` turns false at once, the push checks fail
+ * fast (the region's records now read as a fault, so r4d_arw_faulted shortens their deadline to
+ * R4D_AR_FAULT_FAST), and the pass ends with garbage instead of never. It also sets each section's
+ * abort word. The first Brilliance's split mode did the same (a025c11c). Returns the words written
+ * (0 outside sections). The engine calls it from the job's abort, repeatedly, since a peer still
+ * running can write a flag back down. Instances leave g_cache under its lock before their views
+ * are unmapped (release), so a view seen here is mapped. */
+extern "C" int r4d_ar_open_gates(void) {
+#if defined(_WIN32)
+    long long n = 0;
+    std::lock_guard<std::mutex> lk(g_cache_mu);
+    for (const CacheSlot& s : g_cache) {
+        const ArInst* in = s.in;
+        if (!in || !in->sec || !in->sec_view) continue;
+        const long long words = (in->sec_L.ctl_bytes - r4d_mbsec::kHdrBytes) / 4;
+        volatile unsigned int* w = (volatile unsigned int*)(in->sec_view + r4d_mbsec::kHdrBytes);
+        for (long long i = 0; i < words; ++i) w[i] = 0x7fffffffu;
+        r4d_mbsec::Hdr* h = (r4d_mbsec::Hdr*)in->sec_view;
+        uint32_t z = 0;
+        (void)h->abort.compare_exchange_strong(z, (uint32_t)in->rank + 1u);
+        n += words;
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return n > 0x7fffffffLL ? 0x7fffffff : (int)n;
+#else
+    return 0;
+#endif
+}
+
 extern "C" int r4d_ar_fault_poll(char* buf, int cap) {
     if (buf && cap > 0) buf[0] = '\0';
     int n = 0;
     std::string out;
     std::lock_guard<std::mutex> lk(g_cache_mu);
+    /* Brilliance, PPC-1 (ppc4-engine): in a job's rank process (BRILLIANCE_PPC_RANK set) the peers'
+     * instances are in other processes, but their records sit at fixed offsets of the same section
+     * (ppc3: fl_off(r)), so this process reads every rank's through its own view; the leader's poll
+     * then stops on a fault any rank's kernel recorded, as one process does (audit S19 / R4). */
+    static const bool rank_process = [] {
+        const char* r = std::getenv("BRILLIANCE_PPC_RANK");
+        return r && *r;
+    }();
     for (const CacheSlot& s : g_cache) {
-        if (!arf_describe(s.in, nullptr)) continue;
-        std::string one;
-        (void)arf_describe(s.in, &one);
-        if (n++) out += "; ";
-        out += one;
+        if (arf_describe(s.in, nullptr)) {
+            std::string one;
+            (void)arf_describe(s.in, &one);
+            if (n++) out += "; ";
+            out += one;
+        }
+#if defined(_WIN32)
+        if (!rank_process || !s.in->sec || !s.in->sec_view) continue;
+        for (int r = 0; r < s.in->world; ++r) {
+            if (r == s.in->rank) continue;
+            ArInst peer = *s.in;
+            peer.rank = r;
+            peer.my_flags_h = (long long)(s.in->sec_view + s.in->sec_L.fl_off(r));
+            if (!arf_describe(&peer, nullptr)) continue;
+            std::string one;
+            (void)arf_describe(&peer, &one);
+            if (n++) out += "; ";
+            out += "(read from the section) " + one;
+        }
+#endif
     }
     if (n && buf && cap > 0) std::snprintf(buf, (size_t)cap, "%s", out.c_str());
     return n;
@@ -2910,7 +3543,7 @@ extern "C" int r4d_ar_mailbox_counters(long long* out, int n) {
             if (in && in->wide_x && in->my_flags && in->flag_nbw > 0) {
                 /* W1's four-rank host instances (R4D_ARW_*): out[31] on, described above. */
                 const unsigned int nbw = (unsigned int)in->flag_nbw, ws = (unsigned int)in->world;
-                const volatile unsigned int* const f = (const volatile unsigned int*)in->my_flags;
+                const volatile unsigned int* const f = (const volatile unsigned int*)in->my_flags_h;
                 ++v[31];
                 const unsigned int c = f[R4D_ARW_CTL_OFF(ws, nbw) + R4D_ARW_CTL_FAULTS];
                 v[32] += c ? (long long)c : (arf_describe(in, nullptr) ? 1 : 0);
@@ -2957,7 +3590,7 @@ extern "C" int r4d_ar_mailbox_counters(long long* out, int n) {
             }
             if (!in || !in->host || in->world != 2 || !in->my_flags || in->flag_nbw <= 0) continue;
             const unsigned int nbw = (unsigned int)in->flag_nbw;
-            const volatile unsigned int* const f = (const volatile unsigned int*)in->my_flags;
+            const volatile unsigned int* const f = (const volatile unsigned int*)in->my_flags_h;
             ++v[0];
             const unsigned int c = f[R4D_AR2_CTL_OFF(nbw) + R4D_AR2_CTL_FAULTS];
             /* A record whose count store was lost still counts once. */
@@ -3015,14 +3648,21 @@ extern "C" int r4d_win_mailbox_default(long long group, int spill, long long n_v
     for (int world : { 2, 4 }) {
         /* The distinct readbacks over this rank count's instances, slots and flags. */
         std::map<unsigned, int> got_sc, got_fl;
-        int n = 0;
+        int n = 0, n_sec = 0;
         for (const CacheSlot& s : g_cache) {
             if (!s.in || s.key.group != group || s.key.world != world || !s.key.host) continue;
             ++n;
+            if (s.in->sec) ++n_sec;
             for (int k = 0; k < 2; ++k) {
                 unsigned f = 0;
-                const long long a = k == 0 ? s.in->my_scratch : s.in->my_flags;
-                if (hipHostGetFlags(&f, (void*)a) != hipSuccess) {
+                const long long a = k == 0 ? s.in->my_scratch_h : s.in->my_flags_h;
+                /* ppc3-mailbox: hipHostGetFlags fails on registered memory; a section's
+                 * registration flags read back through hipPointerGetAttributes. */
+                if (s.in->sec) {
+                    hipPointerAttribute_t at{};
+                    if (hipPointerGetAttributes(&at, (void*)a) == hipSuccess) f = at.allocationFlags;
+                    else { (void)hipGetLastError(); f = 0xffffffffu; }
+                } else if (hipHostGetFlags(&f, (void*)a) != hipSuccess) {
                     (void)hipGetLastError();
                     f = 0xffffffffu;
                 }
@@ -3047,9 +3687,11 @@ extern "C" int r4d_win_mailbox_default(long long group, int spill, long long n_v
         if (env < 0) reason = "the default at two and four ranks";
         else reason = std::string("BRILLIANCE_MAILBOX_MEM=") + kMbMemName[env] +
                       " overrides the default noncoherent-slots";
-        std::fprintf(stderr, "I mailbox: %s-rank host mailboxes %s (%s; %s)%s [%d instance(s): slots %s; "
+        std::fprintf(stderr, "I mailbox: %s-rank host mailboxes %s (%s; %s)%s [%d instance(s)%s: slots %s; "
                      "flags %s]\n", world == 2 ? "two" : "four", mode, reason.c_str(), why.c_str(),
                      env < 0 ? "; set BRILLIANCE_MAILBOX_MEM to override" : "", n,
+                     n_sec ? (n_sec == n ? ", in named sections (hipHostRegister flags)"
+                                         : ", some in named sections (hipHostRegister flags)") : "",
                      list(got_sc).c_str(), list(got_fl).c_str());
     }
     std::fflush(stderr);
@@ -3606,6 +4248,7 @@ extern "C" int r4d_ar_inject_pin(const char* spec) {
  * by a test) stays. */
 extern "C" void r4d_ar_env_read(void) {
     (void)mailbox_mem_mode();
+    (void)mbsec_on();
     (void)ar_resend_on();
     if (g_inj_state.load(std::memory_order_acquire) < 0) (void)ar_inj_set(nullptr, true);
 }
@@ -3615,6 +4258,7 @@ extern "C" void r4d_ar_env_read(void) {
  * collective is built. */
 extern "C" void r4d_ar_env_unread(void) {
     g_mb_mem.store(-2);
+    g_mbsec.store(-2);
     g_resend.store(-1);
     std::lock_guard<std::mutex> lk(g_inj_cfg_mu);
     g_inj_count.clear();
@@ -3633,7 +4277,7 @@ extern "C" void r4d_ar_fault_clear() {
         const ArInst* in = cs.in;
         if (in && in->wide_x && in->my_flags && in->flag_nbw > 0) {
             /* W1: the record, the control line's count and injections, every counter. */
-            volatile unsigned int* const f = (volatile unsigned int*)in->my_flags;
+            volatile unsigned int* const f = (volatile unsigned int*)in->my_flags_h;
             const unsigned int nbw = (unsigned int)in->flag_nbw, ws = (unsigned int)in->world;
             for (unsigned int i = R4D_ARW_SRC_OFF(ws, nbw); i < R4D_ARW_REC_OFF(ws, nbw) + 2u * R4D_ARF_WORDS; ++i)
                 f[i] = 0u;
@@ -3643,7 +4287,7 @@ extern "C" void r4d_ar_fault_clear() {
             continue;
         }
         if (!in || !in->host || in->world != 2 || !in->my_flags || in->flag_nbw <= 0) continue;
-        volatile unsigned int* const f = (volatile unsigned int*)in->my_flags;
+        volatile unsigned int* const f = (volatile unsigned int*)in->my_flags_h;
         const unsigned int nbw = (unsigned int)in->flag_nbw;
         for (unsigned int i = 0; i < 2u * R4D_ARF_WORDS; ++i) f[R4D_AR2_REC_OFF(nbw) + i] = 0u;
         f[R4D_AR2_CTL_OFF(nbw) + R4D_AR2_CTL_FAULTS] = 0u;

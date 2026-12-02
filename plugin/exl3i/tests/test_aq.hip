@@ -11,6 +11,7 @@
 // Residual (version 5): libr4d's add_rmsnorm row then the plain actq against actq pre rmsnorm with res (test_res).
 // Usage: test_aq EXL3I.so [LIBR4D.so]. Last line PASS / FAIL.
 #include <hip/hip_runtime.h>
+#include "exl3i_no_card.h"  // Brilliance: 77 (skipped) with no card visible
 #include "exl3i.h"
 #include "exl3i_decode.h"
 #include "exl3i_twopass_ref.h"
@@ -381,6 +382,7 @@ static int test_xb() {
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: test_aq EXL3I.so [LIBR4D.so]\n"); return 2; }
+    if (exl3i_no_card()) return 77;
     void* h = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!h) { std::fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
     auto inf = (const RadPluginInfo* (*)())dlsym(h, "rad_plugin_info");

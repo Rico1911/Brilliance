@@ -5,6 +5,7 @@
 #include "gbnf.h"
 #include "../sched/draft.h"   /* RAD_SCHED_MAX_SPEC */
 #include "../util/simd.h"
+#include "../ppc/wire.h"
 
 #include <algorithm>
 #include <chrono>
@@ -77,12 +78,22 @@ static const char* const kLazyNoTrigger =
 /* Copy this rank's window out of a whole-vocabulary bitmask. The engine splits the head on a
  * multiple of 32, so `vocab_off` is normally word-aligned; the bitwise path covers any other
  * shard boundary, where a misaligned copy would admit the wrong tokens. */
-void Sampler::shard_mask(uint32_t* dst) const {
+VocabWindow Sampler::window() const {
+    VocabWindow w;
+    w.off = cfg_.vocab_off;
+    w.n_local = cfg_.n_vocab_local;
+    w.words = mask_words_;
+    return w;
+}
+
+void Sampler::shard_mask_to(const VocabWindow& win, uint32_t* dst) const {
     const int64_t full = (int64_t)mask_full_.size();
-    std::memset(dst, 0, (size_t)mask_words_ * 4);
-    if ((cfg_.vocab_off & 31) == 0) {
-        const int64_t w0 = cfg_.vocab_off >> 5;
-        const int64_t n  = std::min(mask_words_, full - w0);
+    const int64_t mask_words = win.words;
+    const int64_t vocab_off = win.off;
+    std::memset(dst, 0, (size_t)mask_words * 4);
+    if ((vocab_off & 31) == 0) {
+        const int64_t w0 = vocab_off >> 5;
+        const int64_t n  = std::min(mask_words, full - w0);
         if (n > 0) std::memcpy(dst, mask_full_.data() + w0, (size_t)n * 4);
         return;
     }
@@ -92,16 +103,16 @@ void Sampler::shard_mask(uint32_t* dst) const {
      * Bits at or past the last global token this shard may name are cleared after, as the loop's
      * `g >= n_vocab` break cleared them: the shift can pull in bits past n_vocab that
      * mask_full_'s tail word happens to hold. */
-    const int64_t w0 = cfg_.vocab_off >> 5;
-    const unsigned sh = (unsigned)(cfg_.vocab_off & 31);
+    const int64_t w0 = vocab_off >> 5;
+    const unsigned sh = (unsigned)(vocab_off & 31);
     const int64_t have = full - w0;   /* source words at and after w0 */
-    const int64_t local = std::min<int64_t>(cfg_.n_vocab_local, cfg_.n_vocab - cfg_.vocab_off);
+    const int64_t local = std::min<int64_t>(win.n_local, cfg_.n_vocab - vocab_off);
     if (have <= 0 || local <= 0) return;
     /* bitstream_shr pairs word i with i+1 and reads one past its count as zero. Given words-1, it
      * reads source word words-1 as zero for dst[words-2], so that word's high bits are added
      * after; the last word -- whose high half is a real source word when the shard is narrower
      * than the source -- is finished by hand. */
-    const int64_t words = std::min<int64_t>(mask_words_, have);
+    const int64_t words = std::min<int64_t>(mask_words, have);
     if (words > 1) {
         simd::bitstream_shr(dst, mask_full_.data() + w0, (size_t)(words - 1), sh);
         dst[words - 2] |= mask_full_[(size_t)(w0 + words - 1)] << (32 - sh);
@@ -706,6 +717,8 @@ int Sampler::build_step(const std::vector<Request*>& reqs, int64_t step) {
     any_couple_ = false;
     cur_stage_ = params_stage_;
     lp_rows_.clear();
+    lp_loaded_ = false;
+    for (Peer& pe : peers_) pe.any_wl = false;
     /* The evidence snapshot this build owns; build_greedy never touches it. */
     couple_build_.step = step;
     couple_build_.rows = 0;
@@ -931,6 +944,17 @@ int Sampler::build_step(const std::vector<Request*>& reqs, int64_t step) {
                     w[at >> 5] |= 1u << (uint32_t)(at & 31);
                     any_ngram_wl_ = true;
                 }
+                /* PPC-1: each follower's window of the same row (write_packet). */
+                for (Peer& pe : peers_) {
+                    uint32_t* pw = pe.wl.data() + row * pe.w.words;
+                    std::memset(pw, 0, (size_t)pe.w.words * 4);
+                    for (int32_t id : sp.ngram_whitelist) {
+                        const int64_t at = (int64_t)id - pe.w.off;
+                        if (at < 0 || at >= pe.w.n_local) continue;
+                        pw[at >> 5] |= 1u << (uint32_t)(at & 31);
+                        pe.any_wl = true;
+                    }
+                }
             }
 
             /* Greedy over a split vocabulary is a top-1 chain row, not an argmax: sample_argmax
@@ -1016,6 +1040,16 @@ int Sampler::build_step(const std::vector<Request*>& reqs, int64_t step) {
                     s = st->grammar->fill_mask(mask_full_.data(), (int64_t)mask_full_.size());
                     if (s >= 0) shard_mask(dst);
                 }
+                /* PPC-1: each follower's window of the same mask (write_packet). A replicated
+                 * head gives every rank the whole vocabulary, so the row is copied. */
+                if (s >= 0)
+                    for (Peer& pe : peers_) {
+                        uint32_t* pd = pe.mask.data() + row * pe.w.words;
+                        if (!vocab_parallel())
+                            std::memcpy(pd, dst, (size_t)std::min(pe.w.words, mask_words_) * 4);
+                        else
+                            shard_mask_to(pe.w, pd);
+                    }
                 if (inst) {
                     const double us = std::chrono::duration<double, std::micro>(
                                           std::chrono::steady_clock::now() - t0).count();
@@ -1126,11 +1160,19 @@ void Sampler::force_close(DeviceSampleParams& p, int64_t row, int32_t close) {
     if (local) dst[at >> 5] |= 1u << (uint32_t)(at & 31);
     p.mask_row = (int32_t)row;
     p.flags |= RAD_SP_MASK;
+    /* PPC-1: the same in each follower's window. */
+    for (Peer& pe : peers_) {
+        uint32_t* pd = pe.mask.data() + row * pe.w.words;
+        std::memset(pd, 0, (size_t)pe.w.words * 4);
+        const int64_t pat = (int64_t)close - pe.w.off;
+        if (pat >= 0 && pat < pe.w.n_local) pd[pat >> 5] |= 1u << (uint32_t)(pat & 31);
+    }
 }
 
 void Sampler::suppress(DeviceSampleParams& p, int64_t row, const std::vector<int32_t>& ids) {
     uint32_t* dst = mask_stage_ + row * mask_words_;
-    if (!(p.flags & RAD_SP_MASK)) {
+    const bool fresh = !(p.flags & RAD_SP_MASK);
+    if (fresh) {
         std::memset(dst, 0xff, (size_t)mask_words_ * 4);
         p.mask_row = (int32_t)row;
         p.flags |= RAD_SP_MASK;
@@ -1138,6 +1180,15 @@ void Sampler::suppress(DeviceSampleParams& p, int64_t row, const std::vector<int
     for (int32_t id : ids) {
         const int64_t at = (int64_t)id - cfg_.vocab_off;
         if (at >= 0 && at < cfg_.n_vocab_local) dst[at >> 5] &= ~(1u << (uint32_t)(at & 31));
+    }
+    /* PPC-1: the same in each follower's window. */
+    for (Peer& pe : peers_) {
+        uint32_t* pd = pe.mask.data() + row * pe.w.words;
+        if (fresh) std::memset(pd, 0xff, (size_t)pe.w.words * 4);
+        for (int32_t id : ids) {
+            const int64_t at = (int64_t)id - pe.w.off;
+            if (at >= 0 && at < pe.w.n_local) pd[at >> 5] &= ~(1u << (uint32_t)(at & 31));
+        }
     }
 }
 
@@ -1156,6 +1207,7 @@ int Sampler::build_greedy(int64_t n) {
     any_ngram_ = false;
     any_ngram_wl_ = false;
     any_couple_ = false;
+    lp_loaded_ = false;
     cur_stage_ = greedy_stage_;
     /* Nothing a step's build staged is written here: a drafter's pass is built right after the
      * step's chain was issued, whose uploads read the pinned staging only when the stream reaches
@@ -1288,7 +1340,8 @@ int Sampler::run(RadCtx* c, rad_buf logits, rad_buf out_tokens) {
     /* The logprobs summary reads the raw logits, before any stage writes them in place. Only for
      * a build_step build with logprobs rows: a draft pass must not overwrite the summary rank 0
      * is about to copy back. */
-    const bool lp = !lp_rows_.empty() && cur_stage_ == params_stage_ && op_logprobs_;
+    const bool lp = (!lp_rows_.empty() || lp_loaded_) && cur_stage_ == params_stage_ &&
+                    op_logprobs_;
     const RadOperand o_lp = opd_rows(buf_lp_, n_seq_);
     if (lp) {
         RAD_TRY(issue(op_logprobs_, { o_logits, o_params, o_lp }));
@@ -1519,4 +1572,156 @@ int Sampler::logprobs_for(int64_t row, int32_t token, TokenLogprobs* out) const 
     return RAD_OK;
 }
 
+/* ================================================================== PPC-1 (ppc2-seam) */
+
+void Sampler::set_peer_windows(const std::vector<VocabWindow>& peers) {
+    peers_.clear();
+    const int64_t rows = rows_for(cfg_);
+    for (const VocabWindow& w : peers) {
+        Peer pe;
+        pe.w = w;
+        pe.mask.assign((size_t)(rows * w.words), 0u);
+        pe.wl.assign((size_t)(rows * w.words), 0u);
+        peers_.push_back(std::move(pe));
+    }
+}
+
+int64_t Sampler::packet_bound(int peer) const {
+    if (peer < 0 || peer >= (int)peers_.size()) return 0;
+    const int64_t rows = rows_for(cfg_);
+    const int64_t words = peers_[(size_t)peer].w.words;
+    return (int64_t)sizeof(ppc::SampHdr) +
+           rows * (2 * (int64_t)sizeof(DeviceSampleParams) + cfg_.max_hist * 5 + 8 + 2 * words * 4);
+}
+
+/* The packet's planes, in wire.h's order. */
+int64_t Sampler::write_packet(int peer, uint8_t* dst, int64_t cap, uint64_t seq, int32_t step,
+                              int status) const {
+    if (!declared_ || peer < 0 || peer >= (int)peers_.size() || !dst) return RAD_E_STATE;
+    const Peer& pe = peers_[(size_t)peer];
+    ppc::SampHdr h{};
+    h.magic = ppc::kSampMagic;
+    h.version = ppc::kWireVersion;
+    h.seq = seq;
+    h.step = step;
+    h.max_hist = cfg_.max_hist;
+    h.mask_words = pe.w.words;
+    if (status < 0) {
+        h.status = -1;
+        h.checksum = ppc::fnv1a(nullptr, 0);
+        if (cap < (int64_t)sizeof h) return RAD_E_FULL;
+        std::memcpy(dst, &h, sizeof h);
+        return (int64_t)sizeof h;
+    }
+    /* Drafter builds are refused under PPC; a packet never describes one. */
+    if (cur_stage_ != params_stage_ || any_couple_) {
+        RAD_ERR("sampler: a drafter's build cannot be sent to a follower (process-per-card "
+                "serves no drafter)");
+        return RAD_E_UNSUPPORTED;
+    }
+    const int64_t n = n_seq_;
+    bool any_hist = any_ngram_;
+    for (int64_t i = 0; i < n; ++i)
+        any_hist |= (cur_stage_[i].flags & (RAD_SP_PENALTY | RAD_SP_DRY)) != 0;
+    const bool any_wl = any_ngram_ && pe.any_wl;
+    h.n_seq = (int32_t)n;
+    h.any_late = any_late_;
+    h.any_hist = any_hist;
+    h.any_brk = any_brk_;
+    h.any_ngram = any_ngram_;
+    h.any_wl = any_wl;
+    h.logprobs = staged_logprobs();
+    h.greedy = 0;
+    uint8_t* const body = dst + sizeof h;
+    int64_t at = 0;
+    auto put = [&](const void* src, int64_t bytes) -> bool {
+        if ((int64_t)sizeof h + at + bytes > cap) return false;
+        if (bytes > 0) std::memcpy(body + at, src, (size_t)bytes);
+        at += bytes;
+        return true;
+    };
+    bool ok = put(cur_stage_, n * (int64_t)sizeof(DeviceSampleParams));
+    if (ok && any_late_) ok = put(late_stage_, n * (int64_t)sizeof(DeviceSampleParams));
+    if (ok && any_hist) ok = put(hist_stage_, n * cfg_.max_hist * 4);
+    if (ok && any_brk_) ok = put(brk_stage_, n * cfg_.max_hist);
+    if (ok && any_ngram_) ok = put(ngram_stage_, n * 2 * 4);
+    if (ok && any_wl) ok = put(pe.wl.data(), n * pe.w.words * 4);
+    uint32_t masked = 0;
+    for (int64_t i = 0; ok && i < n; ++i)
+        if (cur_stage_[i].flags & RAD_SP_MASK) {
+            ok = put(pe.mask.data() + i * pe.w.words, pe.w.words * 4);
+            ++masked;
+        }
+    if (!ok) {
+        RAD_ERR("sampler: the packet for follower window at %lld does not fit its %lld-byte "
+                "section", (long long)pe.w.off, (long long)cap);
+        return RAD_E_FULL;
+    }
+    h.n_masked = masked;
+    h.payload_bytes = (uint32_t)at;
+    h.checksum = ppc::fnv1a(body, (size_t)at);
+    std::memcpy(dst, &h, sizeof h);
+    return (int64_t)sizeof h + at;
+}
+
+int Sampler::load_packet(const uint8_t* src, int64_t cap, uint64_t want_seq, bool* skip) {
+    if (skip) *skip = false;
+    if (!declared_) return RAD_E_STATE;
+    ppc::SampHdr h{};
+    const char* why = nullptr;
+    if (ppc::check_samp(src, cap, want_seq, &h, &why) < 0) {
+        RAD_ERR("sampler: rank %d refused a sampler packet (seq %llu wanted): %s", cfg_.rank,
+                (unsigned long long)want_seq, why ? why : "?");
+        return RAD_E_STATE;
+    }
+    if (h.status < 0) {
+        if (skip) *skip = true;
+        return RAD_OK;
+    }
+    const int64_t n = h.n_seq;
+    if (n < 0 || n > rows_for(cfg_) || h.max_hist != cfg_.max_hist || h.mask_words != mask_words_ ||
+        h.greedy) {
+        RAD_ERR("sampler: rank %d cannot load a packet of %lld rows (history %lld, mask %lld "
+                "words) against its %lld rows (history %lld, mask %lld words)", cfg_.rank,
+                (long long)n, (long long)h.max_hist, (long long)h.mask_words,
+                (long long)rows_for(cfg_), (long long)cfg_.max_hist, (long long)mask_words_);
+        return RAD_E_STATE;
+    }
+    const uint8_t* const body = src + sizeof h;
+    int64_t at = 0;
+    auto take = [&](void* dst, int64_t bytes) -> bool {
+        if (at + bytes > (int64_t)h.payload_bytes) return false;
+        if (bytes > 0) std::memcpy(dst, body + at, (size_t)bytes);
+        at += bytes;
+        return true;
+    };
+    bool ok = take(params_stage_, n * (int64_t)sizeof(DeviceSampleParams));
+    if (ok && h.any_late) ok = take(late_stage_, n * (int64_t)sizeof(DeviceSampleParams));
+    if (ok && h.any_hist) ok = take(hist_stage_, n * cfg_.max_hist * 4);
+    if (ok && h.any_brk) ok = take(brk_stage_, n * cfg_.max_hist);
+    if (ok && h.any_ngram) ok = take(ngram_stage_, n * 2 * 4);
+    if (ok && h.any_wl) ok = take(ngram_wl_stage_, n * mask_words_ * 4);
+    uint32_t masked = 0;
+    for (int64_t i = 0; ok && i < n; ++i)
+        if (params_stage_[i].flags & RAD_SP_MASK) {
+            ok = take(mask_stage_ + i * mask_words_, mask_words_ * 4);
+            ++masked;
+        }
+    if (!ok || at != (int64_t)h.payload_bytes || masked != h.n_masked) {
+        RAD_ERR("sampler: rank %d: a sampler packet's planes do not match its header", cfg_.rank);
+        return RAD_E_STATE;
+    }
+    n_seq_ = n;
+    any_late_ = h.any_late != 0;
+    any_brk_ = h.any_brk != 0;
+    any_ngram_ = h.any_ngram != 0;
+    any_ngram_wl_ = h.any_wl != 0;
+    any_couple_ = false;
+    cur_stage_ = params_stage_;
+    lp_rows_.clear();
+    lp_loaded_ = h.logprobs != 0;
+    return RAD_OK;
+}
+
 }  /* namespace rad */
+

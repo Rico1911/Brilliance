@@ -86,12 +86,52 @@
 #include "mover.h"
 #include "planner.h"
 
+#include <algorithm>
 #include <deque>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace rad {
+
+/* ---- Brilliance (ppc-stager): the stager on a static plan ------------------------------------
+ *
+ * Under --deterministic the plan is static: nothing moves, the arena lends nothing, and before
+ * --prefill-stage on no ring was sized and the stager never armed, so a prompt step's routed GEMMs
+ * read every pooled expert across the link in place. That is right at decode (a step reads a few
+ * experts) and slow at prefill (a 2,048-token chunk reads nearly all of them, re-reading weight
+ * tiles per row tile): on ERNIE-5.5-Flash process-per-card, every off-card expert pinned, prefill
+ * ran 25% below one process.
+ *
+ * With --prefill-stage on, a static plan is given the same ring (two layers' share of the experts
+ * the card leaves off, at the arena's top, out of the experts' VRAM) and the stager arms on it.
+ * The ring is never lent, since a static plan never runs below the full arena plan, so it is set
+ * once at bring-up. Only the published addresses change while a layer runs, so the plan, the
+ * residency at decode, the kernels and the bytes they read are the same: output is bit-identical
+ * with the key on or off. Not carried: staging the next chunk's first layers at a pass's end
+ * (set_next_prefill), which rides the arena level switch a static plan does not run. */
+
+/* prefill_stage_static_on (whether a static plan runs the stager) is in planner.h: the planner
+ * reads it too. */
+/* Whether a rank's facts carry its routed layers' size, which sizes the ring
+ * (vram_budget_resolve): a dynamic plan with arena levels to lend it back, or a static one that
+ * opted in. */
+inline bool prefill_stage_sized(const Config& c, bool has_levels) {
+    return (has_levels && !c.deterministic) || prefill_stage_static_on(c);
+}
+/* Whether the stager is armed on a rank whose plan has a ring: on a dynamic plan with levels, as
+ * before, or on a static plan that opted in. */
+inline bool prefill_stage_armed(const Config& c, bool dynamic, bool has_levels) {
+    return dynamic ? has_levels : prefill_stage_static_on(c);
+}
+/* A static plan's smallest staged pass: one past the largest arena level (the step sizes a dynamic
+ * plan stages above), or 256 tokens where the plugin declares no smaller level. Decode steps and a
+ * prompt's short tail read in place, as they do on a dynamic plan. */
+inline int64_t prefill_stage_static_rows(const std::vector<int64_t>& level_rows) {
+    int64_t top = 0;
+    for (int64_t r : level_rows) top = std::max(top, r);
+    return top > 0 ? top + 1 : 256;
+}
 
 /* One routed layer a stager serves: its units and the span of ops that read them. */
 struct StagedLayer {
@@ -334,6 +374,17 @@ public:
      * or 0 when every pass is read exactly (no routing source, or the model's top-k unknown). */
     int64_t whole_rows() const { return whole_rows_; }
     static constexpr int64_t kWholeRows = 64;
+    /* The smallest whole-read pass for `n_expert` experts at top-`top_k` and `per_expert` rows an
+     * expert, or 0 when top-k is unknown. */
+    static int64_t whole_rows_for(int64_t per_expert, int64_t n_expert, int64_t top_k) {
+        return top_k > 0 && n_expert > 0 ? (per_expert * n_expert + top_k - 1) / top_k : 0;
+    }
+    /* Brilliance: rows an expert for a plan. kWholeRows, unless the plan is static, every
+     * file-tier unit is held in the RAM store, and BRILLIANCE_FILE_WHOLE_ROWS (1-1024) is set: a
+     * developer A/B knob. Measured on ERNIE-5.5 at four cards (ernie-fixab-034, 2026-12-01): 8
+     * rows (whole and ahead from 410 rows, so every 2,048-row prefill step) made prefill 13%
+     * slower than the exact read, with the same bytes, so the default stays 64. */
+    static int64_t whole_rows_per_expert(const Plan& plan);
     /* Brilliance: reads that took the layer whole because its counts failed route_counts_check. */
     int64_t route_fallbacks() const { return route_fallbacks_; }
 

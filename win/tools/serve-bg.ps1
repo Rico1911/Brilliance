@@ -9,6 +9,9 @@
   The log ends with "radiance exit status N".
   Prints the server's process id. HIP_VISIBLE_DEVICES, RADIANCE_HOME and the rest come from the
   caller's environment, or -Devices / -RadianceHome.
+  -Ppc (or server.process-per-card: true in the profile) starts a process-per-card job: the process
+  id printed is its supervisor's, rank 0 logs to -Log and rank r to <Log without .log>.rank<r>.log,
+  and stop-server.ps1 with that id stops the whole job.
 .EXAMPLE
   powershell -File tools\serve-bg.ps1 -Bin bin -Config profiles\qwen27-preview.yaml -Log logs\serve.log -Devices 2
 #>
@@ -19,7 +22,9 @@ param(
   [string]$Devices = '',
   [string]$RadianceHome = '',
   # Add to the log rather than start it afresh (serve.ps1 writes its own lines at its head first).
-  [switch]$Append
+  [switch]$Append,
+  # One process a card under a supervisor (BRILLIANCE_PPC=1; core/ppc/supervise.h).
+  [switch]$Ppc
 )
 $ErrorActionPreference = 'Stop'
 $Bin = (Resolve-Path $Bin).Path
@@ -32,6 +37,7 @@ New-Item -ItemType Directory -Force ([IO.Path]::GetDirectoryName($Log)) | Out-Nu
 # package, radiance_home in a build tree.
 if ($RadianceHome) { $env:RADIANCE_HOME = $RadianceHome }
 if ($Devices) { $env:HIP_VISIBLE_DEVICES = $Devices }
+if ($Ppc) { $env:BRILLIANCE_PPC = '1' }
 # cmd owns the new console and the redirection; radiance shares that console, so the Ctrl-Break
 # stop-server.ps1 sends to it reaches the engine. cmd appends radiance's exit status to the log
 # (delayed expansion, /v:on: %errorlevel% would be read before radiance ran). The console window is

@@ -764,8 +764,11 @@ static const RadParamSpec pMlaProjectKv[] = {
     P_INT("M"), P_INT("heads"), P_INT("k_dim"), P_INT("v_dim"), P_INT("latent_dim"),
     P_STR("mode"), P_STR("dtype"),
 };
+/* a, b, y: docs/OPS.md's names, which libref and libavx declare (gemm's operands). The Hy4 port
+ * named them x, w, y; rad-schemas' sync check (tests/kernel_schema_sync.sh) holds every library to
+ * one schema per op, so libr4d follows the contract. */
 static const RadOperandSpec oMlaProjectKv[] = {
-    {"x", RAD_OPD_IN, 0}, {"w", RAD_OPD_WEIGHT, 0}, {"y", RAD_OPD_OUT, 0},
+    {"a", RAD_OPD_IN, 0}, {"b", RAD_OPD_WEIGHT, 0}, {"y", RAD_OPD_OUT, 0},
 };
 /* mla_expand_gate: mla_project_kv's expand with gate_mul folded into its store (libr4d only). */
 static const RadParamSpec pMlaExpandGate[] = {

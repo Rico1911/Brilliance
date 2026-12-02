@@ -159,6 +159,27 @@ public:
      * round, slot state and inputs (advance.h). */
     AdvanceArgs advance_args(int rank) const;
 
+    /* Brilliance, PPC-1 (ppc2-seam, core/ppc/wire.h): with followers deferred, build() uploads
+     * rank 0's staging only, and each follower makes its own upload of the build on its own
+     * thread (upload_follower), as a follower process will: the span and its changed block-table
+     * ranges, the derived rows, then the flight's event on that rank. `builds()` counts the
+     * builds made, so a follower names the build it uploads. A build with a follower's upload
+     * still pending is refused: the ring could otherwise reuse a span no upload has read. */
+    void     set_defer_followers(bool on) { defer_followers_ = on; }
+    bool     defer_followers() const { return defer_followers_; }
+    uint64_t builds() const { return builds_; }
+    int      upload_follower(int rank, uint64_t build);
+    /* Brilliance, PPC-1 stage ppc4-engine: the same upload for a follower in ANOTHER process. The
+     * leader serialises its last build (span_record): the span's bytes as staged (the fixed
+     * prefix, the changed block-table payload and its ranges), each derivation's row count, and
+     * rank 0's batch view with its pointers as they are in the leader. A follower's own builder,
+     * initialised like the leader's on the follower's one rank (same carve, same ring), copies the
+     * span to the same ring offset, uploads it to its slab with the same ranges and derived rows,
+     * and rebases every pointer of the view onto its own slab and ring (apply_span): a pointer it
+     * cannot place is refused by name, never passed on. advance_args then reads the replica. */
+    int             span_record(std::vector<uint8_t>* out) const;
+    const RadBatch* apply_span(const uint8_t* rec, int64_t bytes, uint64_t* build, std::string* why);
+
     /* The sequences of `b`, a batch build() returned that is still valid (any rank's), in row
      * order; null for another batch (an encoder pass). What a streamed group's prefill stage
      * copies is read from their tables (kvstream/stage.h, "Volume"). */
@@ -340,6 +361,20 @@ private:
     Out  out_[kOut];
     int  out_next_ = 0;
     int  out_last_ = -1;    /* the Out build() just filled */
+    /* PPC-1: a follower's upload of the last build, left to its own thread. */
+    bool     defer_followers_ = false;
+    uint64_t builds_ = 0;
+    struct Pending {
+        const char*         src = nullptr;     /* the span, [0, bytes) mirrored to the slab */
+        int64_t             bytes = 0;
+        const RadCopyRange* rng = nullptr;     /* changed block-table entries, in the span */
+        int                 n_rng = 0;
+        const char*         derived = nullptr; /* the build's derivation staging */
+        int                 ev = -1;           /* the flight's event index */
+        uint64_t            build = 0;
+        bool                live = false;
+    };
+    std::vector<Pending> pending_;             /* [rank]; rank 0's is never used */
     /* Per group, this build's block-table pitch: sized before the span is reserved. */
     std::vector<int64_t> pitch_;
 
@@ -364,6 +399,9 @@ private:
     std::vector<RadCopyRange> ranges_;
     int64_t pay_words_ = 0;   /* payload build_groups wrote, in int32 words */
     void forget_tables();
+    /* PPC-1: where the last build's span sits in the ring (span_record). */
+    int64_t last_off_ = 0, last_need_ = 0, last_used_ = 0, last_bt_base_ = 0, last_rng_at_ = 0;
+    int     last_n_rng_ = 0;
     int64_t last_n_seq_ = 0;
     bool    last_tree_  = false;   /* the last build staged spec_parent (advance_args' parent_off) */
 

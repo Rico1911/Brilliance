@@ -204,6 +204,12 @@ if(EXL3I_HIP AND EXL3I_TESTS)
   if(EXL3I_LIBM)
     target_link_libraries(exl3i_gpu_test ${EXL3I_LIBM})
   endif()
+  if(WIN32)
+    # Brilliance: radiance::abi, as its siblings below link it. Against an installed radiance it is
+    # what brings win/compat (dlfcn.h, dlopen) to a plugin's targets; the tree's own build has those
+    # directories globally, so only the out-of-tree build (tests/oot_plugins.sh) failed without it.
+    target_link_libraries(exl3i_gpu_test radiance::abi)
+  endif()
   add_test(NAME exl3i_gpu_test COMMAND exl3i_gpu_test $<TARGET_FILE:exl3i>)
   set_tests_properties(exl3i_gpu_test PROPERTIES LABELS "gpu" RESOURCE_LOCK card)
 
@@ -284,6 +290,10 @@ if(EXL3I_HIP AND EXL3I_TESTS)
   endif()
   add_test(NAME embed_exl3i_gpu_test COMMAND embed_exl3i_gpu_test)
   set_tests_properties(embed_exl3i_gpu_test PROPERTIES LABELS "gpu" RESOURCE_LOCK card)
+  # Brilliance: with no card visible each device test returns 77 (tests/exl3i_no_card.h), which ctest
+  # reports as skipped, as the tree's *_card device tests do; with a card the tests run as before.
+  set_tests_properties(exl3i_gpu_test exl3i_twopass exl3i_twopass_nofuse exl3i_ks exl3i_r16 exl3i_aq
+                       exl3i_rerank exl3i_moe embed_exl3i_gpu_test PROPERTIES SKIP_RETURN_CODE 77)
   # The device tests are gfx12 code like the library (the mad GEMV's sudot4 has no form on most
   # other targets), so they are compiled for the library's targets, not for every target of a tree
   # that also builds for other cards.

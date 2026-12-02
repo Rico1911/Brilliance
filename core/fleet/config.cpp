@@ -42,6 +42,8 @@ const char* const kServerKeys[] = {
     "read-timeout", "write-timeout", "keep-alive-timeout", "max-body-mib", "retry-after", "no-cors",
     "live", "radiance-home", "kernels", "download-dir", "proceed-with-incompatible-configuration",
     "debug-accept-reference-kernels", "terms-file",
+    /* Brilliance, PPC-1 (core/ppc/job.h): process-wide by nature, so server-level. */
+    "process-per-card", "ppc-pin-limit-gib",
 };
 
 /* The memory level's options: the per-card pair (gpu-memory-mib, gpu-headroom-mib) and the host
@@ -405,7 +407,9 @@ int Reader::read_server(const Item& sec, FleetConfig* out) {
  *                               (serve.ps1 -Cpu: the host kernels cannot run every drafter).
  *   BRILLIANCE_MODEL_PATH       the model: of the file's one model, or of BRILLIANCE_MODEL_NAME's
  *                               when it names several (serve.ps1 -Model, -Fetch); its
- *                               model-revision goes with it. */
+ *                               model-revision goes with it.
+ *   BRILLIANCE_MODEL_PLAN_ONLY  1: every model with plan-only: true (serve.ps1 -Advise plans the
+ *                               profile as it is, with no copy of it). */
 int Reader::server_overrides() {
     auto drop = [this](const char* flag) {
         for (size_t i = 0; i < shared_args_.size();) {
@@ -515,6 +519,11 @@ void Reader::model_overrides(const std::string& name, std::vector<std::string>* 
     if (env_text("BRILLIANCE_MODEL_SPECULATION") == "off") {
         drop("--spec-ngram");
         set("--num-speculative-tokens", "0", "BRILLIANCE_MODEL_SPECULATION");
+    }
+    if (env_text("BRILLIANCE_MODEL_PLAN_ONLY") == "1") {
+        drop("--plan-only");
+        args->push_back("--plan-only");
+        (*given)["--plan-only"] = "environment (BRILLIANCE_MODEL_PLAN_ONLY)";
     }
     if (!model_path_for_.empty() && name == model_path_for_) {
         drop("--model-revision");
@@ -1057,13 +1066,36 @@ int parse(const std::string& text, const std::string& origin, FleetConfig* out) 
     return RAD_OK;
 }
 
+/* Brilliance: a relative `expert-profile:` names a file beside the configuration, so a profile
+ * shipped with its expert profile (win\profiles) finds it from any working directory. An absolute
+ * path, or a configuration with no folder part, is left as it is. The flag list (`args`) carries
+ * the resolved path too, so the engine and a reload see the same file. */
+void resolve_beside(const std::string& path, FleetConfig* fc) {
+    const size_t cut = path.find_last_of("/\\");
+    if (cut == std::string::npos) return;
+    const std::string dir = path.substr(0, cut + 1);
+    auto relative = [](const std::string& p) {
+        if (p.empty() || p[0] == '/' || p[0] == '\\') return false;
+        return !(p.size() >= 2 && p[1] == ':');
+    };
+    for (ModelEntry& m : fc->models) {
+        if (!relative(m.cfg.expert_profile)) continue;
+        const std::string was = m.cfg.expert_profile;
+        m.cfg.expert_profile = dir + was;
+        for (size_t i = 0; i + 1 < m.args.size(); ++i)
+            if (m.args[i] == "--expert-profile" && m.args[i + 1] == was) m.args[i + 1] = m.cfg.expert_profile;
+    }
+}
+
 int load(const std::string& path, FleetConfig* out) {
     std::string text;
     if (!read_file_bytes(path, &text)) {
         RAD_ERR("%s: cannot read the configuration: %s", path.c_str(), std::strerror(errno));
         return RAD_E_INVAL;
     }
-    return parse(text, path, out);
+    RAD_TRY(parse(text, path, out));
+    resolve_beside(path, out);
+    return RAD_OK;
 }
 
 /* ------------------------------------------------------------------ the key reference */

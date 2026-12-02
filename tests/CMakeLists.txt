@@ -49,7 +49,7 @@ set(RAD_TESTS_WITH_LEGACY chatparse_test chatparse_gemma4_test chatparse_inkling
 # r4d_ar_links_test checks libr4d's header-only link reader, so it needs only the include path.
 # relayout_iqr_test holds the IQR relayout to the stored form r4d_iqr.h describes, so it also
 # compiles r4d_iqr_layout.cpp.
-set(RAD_TESTS_WITH_R4D_HOST relayout_parity_test r4d_ar_links_test relayout_iqr_test
+set(RAD_TESTS_WITH_R4D_HOST relayout_parity_test r4d_ar_links_test relayout_iqr_test r4d_mbsec_test
     r4d_ar4_weights_test)
 add_executable(r3d_moe_iqr_host r3d_moe_iqr_host.cpp ../libr3d/r3dh_moe_iqr_layout.cpp)
 target_link_libraries(r3d_moe_iqr_host PRIVATE radiance::abi)
@@ -1322,8 +1322,33 @@ if(RAD_HIP_FOUND AND (TARGET libr4d OR TARGET libr3d OR TARGET libhalo OR TARGET
   set(RAD_OOT_COMPILER "${CMAKE_HIP_COMPILER}")
   set(RAD_OOT_TARGETS "${RAD_OOT_ALL_ARCH}")
 endif()
+if(WIN32)
+  # Brilliance: the PATH above cannot be built that way here. A Windows PATH is a ;-list, so in a
+  # test's ENVIRONMENT (itself a ;-list) the entry ended at the configure shell's first folder, and
+  # the ROCm folders were joined with `:`, which Windows does not split on: the script's `sh` saw no
+  # usable PATH and found no `uname` or `rm`, whatever the shell running ctest had. So: `sh` by its
+  # full path (BRL_SH, Git for Windows' usr\bin, as vendor_sums below), and the test's own PATH with
+  # that folder and then the ROCm root's tools put first. Git's tools must come before System32,
+  # whose sort.exe and find.exe are other programs. Without BRL_SH the test is not registered: the
+  # tree has no other POSIX shell.
+  set(RAD_OOT_ENV "")
+  set(RAD_OOT_PATH "")
+  if(BRL_SH)
+    get_filename_component(_brl_sh_dir "${BRL_SH}" DIRECTORY)
+    list(APPEND RAD_OOT_PATH "PATH=path_list_prepend:${_brl_sh_dir}")
+  endif()
+  if(RAD_HIP_FOUND AND RAD_HIP_RUNTIME)
+    set(RAD_OOT_ENV "ROCM_PATH=${RAD_OOT_ROCM}" "HIP_PATH=${RAD_OOT_ROCM}")
+    list(APPEND RAD_OOT_PATH "PATH=path_list_prepend:${RAD_OOT_ROCM}/lib/llvm/bin"
+                             "PATH=path_list_prepend:${RAD_OOT_ROCM}/bin")
+  endif()
+  set(RAD_OOT_SH "${BRL_SH}")
+else()
+  set(RAD_OOT_SH sh)
+endif()
+if(RAD_OOT_SH)
 add_test(NAME oot_plugins
-         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/oot_plugins.sh
+         COMMAND ${RAD_OOT_SH} ${CMAKE_CURRENT_SOURCE_DIR}/oot_plugins.sh
                  ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR}/oot "${RAD_OOT_COMPILER}" "${RAD_OOT_TARGETS}"
                  "${RAD_HIP_VOPD_REPEATABLE}" "${CMAKE_CXX_COMPILER}" "${CMAKE_BUILD_TYPE}")
 # TIMEOUT 7200: a cold rebuild of the 51 plugins plus the kbench replay took 59 min on the 48-thread build host while it was busy (measured, hy4-close);
@@ -1334,6 +1359,10 @@ set_tests_properties(oot_plugins PROPERTIES
   TIMEOUT 7200
   RESOURCE_LOCK kbench_memory
   ENVIRONMENT "CMAKE_GENERATOR=${CMAKE_GENERATOR};${RAD_TEST_OMP_ENV};${RAD_OOT_ENV}")
+if(WIN32)
+  set_tests_properties(oot_plugins PROPERTIES ENVIRONMENT_MODIFICATION "${RAD_OOT_PATH}")
+endif()
+endif()
 
 # ================================================================== the kernel library, as a test
 #
@@ -1433,6 +1462,9 @@ foreach(cost IN ITEMS kbench_ref:500 r4d_selftest:350 r4d_emu_attn_sweep:80 kben
 endforeach()
 
 # Model-local device kernels are checked on the actual engine queue against libref.
+# Brilliance: the three *_card entries below take SKIP_RETURN_CODE 77 like sconv_device_test_card:
+# with no card visible every case guards itself out and rad_test.h returns 77, which is a skip, not a
+# failure. With a card visible the cases run and the code is the test's own.
 if(TARGET nemotron35_device_test)
   set_target_properties(nemotron35_device_test PROPERTIES ENABLE_EXPORTS ON)
   add_dependencies(nemotron35_device_test libref)
@@ -1440,7 +1472,8 @@ if(TARGET nemotron35_device_test)
     add_dependencies(nemotron35_device_test libr4d)
     add_test(NAME nemotron35_device_test_card COMMAND nemotron35_device_test)
     set_tests_properties(nemotron35_device_test_card PROPERTIES LABELS "gpu" RUN_SERIAL TRUE
-      ENVIRONMENT "RADIANCE_HOME=${RAD_PLUGIN_OUT};RAD_TEST_CPU_BUDGET=0" TIMEOUT 180)
+      ENVIRONMENT "RADIANCE_HOME=${RAD_PLUGIN_OUT};RAD_TEST_CPU_BUDGET=0" TIMEOUT 180
+      SKIP_RETURN_CODE 77)
   endif()
 endif()
 
@@ -1452,7 +1485,8 @@ if(TARGET r4d_ggml_wmma_device_test)
     add_dependencies(r4d_ggml_wmma_device_test libr4d)
     add_test(NAME r4d_ggml_wmma_device_test_card COMMAND r4d_ggml_wmma_device_test)
     set_tests_properties(r4d_ggml_wmma_device_test_card PROPERTIES LABELS "gpu" RUN_SERIAL TRUE
-      ENVIRONMENT "RADIANCE_HOME=${RAD_PLUGIN_OUT};RAD_TEST_CPU_BUDGET=0" TIMEOUT 600)
+      ENVIRONMENT "RADIANCE_HOME=${RAD_PLUGIN_OUT};RAD_TEST_CPU_BUDGET=0" TIMEOUT 600
+      SKIP_RETURN_CODE 77)
   endif()
 endif()
 
@@ -1463,7 +1497,8 @@ if(TARGET r4d_bf16_capacity_test)
     add_dependencies(r4d_bf16_capacity_test libr4d)
     add_test(NAME r4d_bf16_capacity_test_card COMMAND r4d_bf16_capacity_test)
     set_tests_properties(r4d_bf16_capacity_test_card PROPERTIES LABELS "gpu" RUN_SERIAL TRUE
-      ENVIRONMENT "RADIANCE_HOME=${RAD_PLUGIN_OUT};RAD_TEST_CPU_BUDGET=0" TIMEOUT 300)
+      ENVIRONMENT "RADIANCE_HOME=${RAD_PLUGIN_OUT};RAD_TEST_CPU_BUDGET=0" TIMEOUT 300
+      SKIP_RETURN_CODE 77)
   endif()
 endif()
 

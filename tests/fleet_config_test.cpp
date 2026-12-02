@@ -932,4 +932,24 @@ TEST(scheduler_max_in_flight_is_parsed_and_bounded) {
         "    model: /tmp/m.gguf\n"));
 }
 
+/* Brilliance: a relative expert-profile names a file beside the configuration; an absolute one,
+ * or a configuration with no folder part, is left alone. Both the Config and the flag list. */
+TEST(fleet_expert_profile_is_taken_beside_the_configuration) {
+    fleet::FleetConfig fc;
+    CHECK_EQ(yload("models:\n  a:\n    model: /m/a.rad\n    expert-profile: a-profile.json\n"
+                   "  b:\n    model: /m/b.rad\n    expert-profile: D:/p/b.json\n", &fc), RAD_OK);
+    fleet::resolve_beside("C:\\pkg\\profiles\\x.yaml", &fc);
+    const std::string want = "C:\\pkg\\profiles\\a-profile.json";
+    CHECK_EQ(fc.models[0].cfg.expert_profile, want);
+    bool in_args = false;
+    for (size_t i = 0; i + 1 < fc.models[0].args.size(); ++i)
+        if (fc.models[0].args[i] == "--expert-profile") in_args = fc.models[0].args[i + 1] == want;
+    CHECK(in_args);
+    CHECK_EQ(fc.models[1].cfg.expert_profile, std::string("D:/p/b.json"));
+    fleet::FleetConfig fd;
+    CHECK_EQ(yload("models:\n  a:\n    model: /m/a.rad\n    expert-profile: a-profile.json\n", &fd), RAD_OK);
+    fleet::resolve_beside("x.yaml", &fd);
+    CHECK_EQ(fd.models[0].cfg.expert_profile, std::string("a-profile.json"));
+}
+
 RAD_TEST_MAIN()

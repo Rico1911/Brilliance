@@ -6,8 +6,9 @@
  * the 4 GiB --host-headroom-mib to spare; the next GPU call hung after the pin. The cases:
  *
  *   - with the 4 GiB headroom alone (the rule before) the copy fit, which is what auto chose;
- *   - with the floor (max of 24 GiB and the headroom) it does not, so auto reads the file, and
- *     not on a freshly booted, idle test machine either;
+ *   - with the floor (max of 6 GiB and the headroom; 24 GiB before 2026-11-30, then 10) it
+ *     still fits, by 0.16 GiB, so the floor alone no longer sends the table to the file; the
+ *     quarter-of-RAM rule below does, on the 11-22 figures and on an idle test machine;
  *   - the pin limit did not refuse it on one card (96.67 GiB) and does on two (46.83 GiB);
  *   - on Windows a table larger than a quarter of RAM is read from the file even where it fits,
  *     a small table is still pinned, and Linux keeps the copy;
@@ -59,11 +60,11 @@ NgramAutoIn red_one_card(bool room) {
 
 }  /* namespace */
 
-TEST(the_floor_is_24_gib_or_the_headroom_if_larger) {
-    CHECK_EQ(ngram_auto_margin(kHeadroom), 24 * kGiB);
-    CHECK_EQ(ngram_auto_margin(0), 24 * kGiB);
+TEST(the_floor_is_6_gib_or_the_headroom_if_larger) {
+    CHECK_EQ(ngram_auto_margin(kHeadroom), 6 * kGiB);
+    CHECK_EQ(ngram_auto_margin(0), 6 * kGiB);
     CHECK_EQ(ngram_auto_margin(32 * kGiB), 32 * kGiB);
-    CHECK_EQ(kHostRamFloor, 24 * kGiB);
+    CHECK_EQ(kHostRamFloor, 6 * kGiB);
 }
 
 TEST(on_11_22_the_headroom_alone_let_the_copy_fit) {
@@ -72,16 +73,22 @@ TEST(on_11_22_the_headroom_alone_let_the_copy_fit) {
     CHECK(!host_mem_short(kAvailAtPlan, kStill, kHeadroom, aligned(kTable)));
 }
 
-TEST(on_11_22_the_floor_sends_the_table_to_the_file) {
+TEST(on_11_22_windows_reads_the_table_from_the_file) {
     const int64_t m = ngram_auto_margin(kHeadroom);
-    /* 99.79 - 45.94 - 24 = 29.85 GiB, short of 47.69. */
-    CHECK(host_mem_short(kAvailAtPlan, kStill, m, aligned(kTable)));
+    /* 99.79 - 45.94 - 6 = 47.85 GiB, just above 47.69: the 6 GiB floor alone would admit the copy
+     * (the 24 GiB floor did not: 29.85 GiB). The quarter-of-RAM rule reads the file either way. */
+    CHECK(!host_mem_short(kAvailAtPlan, kStill, m, aligned(kTable)));
+    CHECK(host_mem_short(kAvailAtPlan, kStill, 24 * kGiB, aligned(kTable)));
+    CHECK(ngram_auto_choose(red_one_card(true)) == NgramAutoTier::Disk);
     CHECK(ngram_auto_choose(red_one_card(false)) == NgramAutoTier::Disk);
 }
 
-TEST(an_idle_red_cannot_pin_it_on_one_card_either) {
-    /* 111.7 - 45.94 - 24 = 41.76 GiB, still short: one-card Flash-Next never pins its table. */
-    CHECK(host_mem_short(kAvailIdle, kStill, ngram_auto_margin(kHeadroom), aligned(kTable)));
+TEST(an_idle_red_has_the_room_and_still_reads_the_file_on_windows) {
+    /* 111.7 - 45.94 - 6 = 59.76 GiB: the 6 GiB floor alone would let the copy fit (the 24 GiB
+     * floor before 2026-11-30 did not), so the quarter-of-RAM rule is what keeps one-card
+     * Flash-Next from pinning its table on Windows. */
+    CHECK(!host_mem_short(kAvailIdle, kStill, ngram_auto_margin(kHeadroom), aligned(kTable)));
+    CHECK(ngram_auto_choose(red_one_card(true)) == NgramAutoTier::Disk);
 }
 
 TEST(the_pin_limit_allowed_it_on_one_card_and_refuses_it_on_two) {
@@ -139,7 +146,7 @@ TEST(the_card_comes_first) {
 }
 
 TEST(unreadable_memory_is_not_short) {
-    CHECK(!host_mem_short(-1, kStill, 24 * kGiB, aligned(kTable)));
+    CHECK(!host_mem_short(-1, kStill, 6 * kGiB, aligned(kTable)));
 }
 
 TEST(the_load_time_recheck_on_11_22_figures) {

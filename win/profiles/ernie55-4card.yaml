@@ -5,12 +5,13 @@
 # cards: the routed experts that do not fit sit in a pinned host pool and then in ordinary RAM;
 # none is read from the file while serving. Preview: it loads, serves chat (thinking on and off),
 # raw completions, tools and streaming, gives the same greedy text twice, and stops cleanly on
-# Ctrl-Break; no soak, stop-under-load or concurrency checks have run on it. It is slow: every step
-# waits for experts copied from host memory.
+# Ctrl-Break; no soak, stop-under-load or concurrency checks have run on it. The experts a decode
+# step routes to most are kept on the cards (expert-profile); a step still waits for the rest,
+# copied from host memory.
 #
 # Why four cards and not three (0.3.3): on three cards (upstream's measured split 204,204,104, the
 # third rank experts-only) the start warned twice. About 7.3 GiB of experts a rank were read from
-# the drive at every step that routed to them: the pin cap and the 24 GiB RAM floor left no room to
+# the drive at every step that routed to them: the pin cap and the 24 GiB RAM floor of then left no room to
 # hold them, because the RAM store is split evenly and the experts-only rank used almost none of its
 # share. And the experts-only rank keeps no KV cache, so the prefix cache's host tiers were off for
 # every rank. On four cards each rank runs attention and keeps its KV, every routed expert is held on
@@ -18,16 +19,22 @@
 #
 # What the settings do:
 #   tp: 4                         attention and experts on every rank, the even default split.
-#   placement: expert_tiered      each rank's experts go to its card first (about 19 GiB a card),
+#   placement: expert_tiered      each rank's experts go to its card first (about 18 GiB a card),
+#   expert-profile:               hottest first, by ernie55-expert-profile.json (beside this file; a
+#     ernie55-expert-profile.json relative path is read from the profile's folder): the decode
+#                                 routing counts of 40 chat, code, maths, Chinese and tool prompts
+#                                 (12,108 decode tokens) recorded with expert-stats on this layout.
+#                                 The hottest 57% of experts took 90% of those routes. Placement
+#                                 only: greedy output is bit-identical to index order.
 #   host-pool-mib: 18432          then to its share of the 18 GiB pinned host pool (read by the cards
 #                                 in place). One process seeing four cards may pin about 21.9 GiB in
 #                                 all; the pool, the prefix cache's host tier and the read windows fit
 #                                 under it.
 #   weights-disk-tier: true       the RAM store reads its experts through the file tier at load. A
 #   expert-ram-mib: 49152         routed expert that fits neither the card nor the pool is held in
-#                                 ordinary RAM (12 GiB a rank, 11.24 GiB used, read and relaid once
-#                                 at load, not pinned) and copied to the card when a step routes to
-#                                 it. Nothing is left on the drive: the startup report's tiers line
+#                                 ordinary RAM (12 GiB a rank, about 11.1 GiB used, read and relaid
+#                                 once at load, not pinned) and copied to the card when a step
+#                                 routes to it. Nothing is left on the drive: the startup report's tiers line
 #                                 shows "drive 0 B" on every rank. A larger store is pointless and a
 #                                 smaller one puts experts back on the drive (a weights-from-disk
 #                                 warning).
@@ -40,6 +47,15 @@
 #                                 8 GiB, which would push experts back onto the drive within the RAM
 #                                 floor.
 #   deterministic: true           placement is fixed at load.
+#   prefill-stage: on             runs the prefill stager on this fixed placement: a 679 MiB ring a
+#                                 card (two layers' share of the pooled experts, taken from the
+#                                 experts' VRAM), into which a prompt step of more than 1,024
+#                                 tokens copies each layer's pooled experts ahead of the layer
+#                                 instead of reading them in place over PCIe. With it on, the file
+#                                 tier's staging is charged at the experts' width, so the pool holds
+#                                 the experts the ring displaces (697 a rank against 518) and none
+#                                 goes to the drive. Greedy text and log-probabilities are
+#                                 bit-identical with it on or off.
 #   tp-wire: exact, p2p: off      the collectives carry exact bf16 through pinned host memory (no
 #                                 peer-to-peer on Windows).
 #   override-chat-template        the container carries no chat template; the repository's
@@ -49,10 +65,16 @@
 #
 # On the test machine (2026-11-29, each R9700 at -20% power / -50 mV / VRAM 2518 MHz; buses 6, 3, 9
 # and 32): each card held about 30.6 GiB; available host memory fell from about 110 GiB to about
-# 42 GiB while it served (the 18 GiB pool, 44.95 GiB of RAM store); the start needs about 80 GiB
-# available and refuses before allocating anything if its peak would leave less than 24 GiB. The
+# 40 GiB while it served (the 18 GiB pool, about 46 GiB of RAM store); the start needs about 80 GiB
+# available and refuses before allocating anything if its peak would leave less than 6 GiB. The
 # load took about 32 s from a warm file cache. Indications from the server's own timings, not
-# benchmarks: about 9-9.5 tok/s decode, about 440-450 tok/s prefill at 2K and 8K prompts.
+# benchmarks (2026-11-30, 8 greedy prompts not in the profile's set): about 18.6 tok/s decode (9.5
+# in index order), about 460-470 tok/s prefill at 2K, 8K and 16K prompts. With prefill-stage on
+# (2026-12-01, one boot, three runs each, alternated with the profile without it): prefill about
+# 753 tok/s at 2K and 761 at 8K (464 and 468 without), decode about the same, 18.45-18.53 tok/s
+# (18.31-18.63 without); greedy text and log-probabilities bit-identical on the 8 prompts; each card
+# held 18.1 GiB of experts, the pool 4.3 GiB a rank and the RAM store 11.1 GiB a rank, drive 0 B;
+# available host memory fell to about 37-42 GiB at its lowest.
 #
 #   .\serve.ps1 ernie55-4card
 #   .\serve.ps1 ernie55-4card -Fetch    fetch the repository if it is not whole, then serve
@@ -93,5 +115,7 @@ models:
     override-chat-template: D:/models/hf/gostar77/ernie-5.5-flash-iq8r-dspark-radiance/ernie55-chat-template.jinja
     num-speculative-tokens: 0
     deterministic: true
+    prefill-stage: on
+    expert-profile: ernie55-expert-profile.json
     # weight-prefetch off: the setting this profile was checked with, as the other host-tiered profiles; not measured for this model.
     weight-prefetch: off

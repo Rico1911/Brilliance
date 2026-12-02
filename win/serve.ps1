@@ -11,6 +11,7 @@
     .\serve.ps1 qwen27-preview -Listen 0.0.0.0 -ApiKey off     the local network, no key
     .\serve.ps1 qwen27-preview -ApiKey env:RADIANCE_API_KEY    a key read from that variable
     .\serve.ps1 qwen27-preview -Check                   validate the YAML and show the resolved listener
+    .\serve.ps1 ernie55-4card-ppc -Advise              one process or one a card: plan it both ways, print
     .\serve.ps1 qwen27-preview -Env GPU_X=1,HIP_Y=2     also set these for the server (ENVIRONMENT below)
     .\serve.ps1 qwen27-preview -WhatIf                  print what a start would set and run; start nothing
     .\serve.ps1 qwen27-preview -Background -Log srv.log start it in a console of its own (Ctrl-Break
@@ -57,6 +58,25 @@
   -Cpu takes neither -Bus nor -Device. It works the same from the GPU package and the CPU package.
   NEVER UNASKED: without -Cpu, a start that would leave radiance no card (HIP shows none, or the
   mask hides them all) is refused, so a card that has failed does not quietly become a CPU server.
+
+  PROCESS PER CARD (-Ppc, or server.process-per-card: true in the profile): radiance becomes a
+  supervisor that never loads HIP and starts one process a card (the cards -Bus chose, in order),
+  each seeing only its own card, so each may pin up to that card's shared-memory budget less 2 GiB
+  instead of the budget divided by the cards one process sees (win\MEMORY-MANAGEMENT.md). Rank 0
+  serves and logs to -Log; rank r logs to <log without .log>.rank<r>.log. server.ppc-pin-limit-gib
+  and BRILLIANCE_PPC_PIN_LIMIT_GIB lower the job's pinned total (the lower wins). Stop it as any
+  server (tools\stop-server.ps1 with the supervisor's pid): Ctrl-Break drains rank 0, which stops the
+  others. -Check also prints the machine report (radiance --machine-report): RAM, the cards, their
+  shared-memory budgets, what one process may pin by card count, and one process or per card.
+  -Advise answers it for the profile: it plans the profile twice on the cards -Bus chose (each a
+  --plan-only start that declares the model on the cards and loads no weight; for a large model a
+  minute or two each), once in one process (BRILLIANCE_PPC=0) and once as a process-per-card job
+  (BRILLIANCE_PPC=1; a profile that job refuses as written is listed with what to change), then
+  prints each rank's experts by tier (the cards, the pinned pool, the RAM store, the drive), what the
+  pools pin against the one-process cap, the job's pins against the job pin limit, its host peak
+  against the floor, and a recommendation with the host-pool-mib that would pin every off-card
+  expert. The plans' logs and figures go to -AdviseDir (default
+  %LOCALAPPDATA%\Brilliance\advise\<profile>); radiance --ppc-advise reads them there.
 
   THE MODEL FILE (-Model, -Fetch): -Model PATH serves that file (or checkpoint folder) in place of
   the profile's model: line, which stays as it is (BRILLIANCE_MODEL_PATH, applied by radiance's
@@ -126,6 +146,8 @@ param(
   [string]$ApiKey = '',
   [switch]$Check,
   [switch]$Background,
+  # PROCESS PER CARD (below): BRILLIANCE_PPC=1 for this start, over the profile's process-per-card.
+  [switch]$Ppc,
   [string]$Log = '',
   [string]$Exe = '',      # the radiance.exe to run (default: bin\ beside this script, else build-win\hip\bin)
   # NAME=VALUE pairs for the server's environment. An array (-Env A=1,B=2 from PowerShell) or one
@@ -145,7 +167,10 @@ param(
   [string]$Model = '',
   [string]$ModelName = '',
   [switch]$Fetch,
-  [string]$ModelDir = ''
+  [string]$ModelDir = '',
+  # PROCESS PER CARD (above): plan the profile both ways and print the advice; start nothing.
+  [switch]$Advise,
+  [string]$AdviseDir = ''
 )
 $Bus = $Bus -join ','
 $Device = $Device -join ','
@@ -156,6 +181,9 @@ if ($Install -and $Uninstall) { throw '-Install and -Uninstall: one at a time' }
 if ($WhatIf -and $Check) { throw '-WhatIf and -Check: one at a time (-Check starts no server either)' }
 if ($Uninstall -and $Env.Count) { throw '-Env goes with a start or -Install, not -Uninstall' }
 if ($service -and ($Check -or $Background)) { throw '-Install and -Uninstall take neither -Check nor -Background' }
+if ($Advise -and ($Check -or $WhatIf -or $Background -or $service -or $Cpu -or $Ppc)) {
+  throw '-Advise plans the profile both ways on the cards and starts nothing: not with -Check, -WhatIf, -Background, -Install, -Uninstall, -Cpu or -Ppc'
+}
 if (-not $service -and ($Name -or $Manual -or $NoRestart)) { throw '-Name, -Manual and -NoRestart go with -Install or -Uninstall' }
 if ($StopTimeoutS -lt 1 -or $StopTimeoutS -gt 86400) { throw '-StopTimeoutS takes 1 to 86400 seconds' }
 if ($Uninstall -and ($Cpu -or $Model -or $Fetch)) { throw '-Cpu, -Model and -Fetch go with a start or -Install, not -Uninstall' }
@@ -459,7 +487,7 @@ $deprecatedModels = @(
      Repos = @('StillDeadcode/qwen3.8-next-flash-fp8-iq4r-moe', 'StillDeadcode/qwen3.8-next-flash-uncensored-fp8-iq4r-moe'); Act = 'refuse'; Since = '0.3.0'
      What = "Brilliance 0.2.2's Qwen3.8-Flash-Next FP8/IQ4R container"; Instead = $fnInstead }
   @{ Files = @('glm-5.3-flash-mxfp4.rad'); Repos = @('eniga/GLM-5.3-Flash-radiance-MXFP4'); Act = 'refuse'; Since = '0.3.0'
-     What = "Brilliance 0.2.2's GLM-5.3-Flash MXFP4 container"; Instead = 'nothing on Windows yet: no GLM-5.3-Flash container has a profile or has been run here' }
+     What = "Brilliance 0.2.2's GLM-5.3-Flash MXFP4 container"; Instead = "glm53-flash-iqr-v4.rad from animusnull/glm-5.3-flash-iqr-v4, with the profile glm53-flash-4card (four cards)" }
   @{ Files = @('gemma4-26b-a4b-dflash-fp8.rad'); Repos = @('StillDeadcode/gemma4-26b-a4b-dflash-fp8'); Act = 'refuse'; Since = '0.3.0'
      What = "Brilliance 0.2.2's Gemma 4 26B-A4B FP8 container"; Instead = "no Gemma 4 26B-A4B profile; the profiled Gemma 4 models are keptn/gemma4-31b-a4 (gemma4-31b-1card) and keptn/gemma4-12b-i8g (gemma4-12b-1card)" }
   @{ Header = 'block-fp8'; Act = 'refuse'; Since = '0.3.0'
@@ -481,7 +509,7 @@ foreach ($n in 'flashnext', 'flashnext-standard', 'flashnext-uncensored') { $rem
 foreach ($n in 'flashnext-tp4', 'flashnext-tp2x2') { $removedProfiles[$n] = "it $old022 Use instead StillDeadcode/qwen3.8-next-flash-iqr-v4 (113.32 GiB) with the profile flashnext-4card (four cards)." }
 $removedProfiles['deepseek41'] = "it $old022 Use instead the profile deepseek41-2card, with bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad as that repository has it now."
 foreach ($n in 'deepseek41-tp4', 'deepseek41-tp2x2') { $removedProfiles[$n] = "it $old022 Use instead the profile deepseek41-4card, with bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad as that repository has it now." }
-$removedProfiles['glm53-flash-tp4'] = "it $old022 No GLM-5.3-Flash container has a profile or has been run on Windows yet."
+$removedProfiles['glm53-flash-tp4'] = "it $old022 GLM-5.3-Flash is served from glm53-flash-iqr-v4.rad (animusnull/glm-5.3-flash-iqr-v4) with the profile glm53-flash-4card."
 $removedProfiles['gemma4-26b-a4b-fp8'] = "it $old022 There is no Gemma 4 26B-A4B profile; the profiled Gemma 4 models are gemma4-31b-1card and gemma4-12b-1card."
 
 # A .rad's header, read without loading: magic, format version, architecture and the metadata's
@@ -596,10 +624,15 @@ $lines = [IO.File]::ReadAllLines($yaml)
 # a value left in this shell from elsewhere does not apply.
 $serverEnv = [ordered]@{ BRILLIANCE_SERVER_HOST = $null; BRILLIANCE_SERVER_PORT = $null; BRILLIANCE_SERVER_API_KEY = $null
                          BRILLIANCE_DEVICE = $null; BRILLIANCE_SERVER_KERNELS = $null; BRILLIANCE_MODEL_SPECULATION = $null
-                         BRILLIANCE_MODEL_PATH = $null; BRILLIANCE_MODEL_NAME = $null }
+                         BRILLIANCE_MODEL_PATH = $null; BRILLIANCE_MODEL_NAME = $null; BRILLIANCE_PPC = $null }
 $serverFrom = @{ BRILLIANCE_SERVER_HOST = '-Listen'; BRILLIANCE_SERVER_PORT = '-Port'; BRILLIANCE_SERVER_API_KEY = '-ApiKey'
                  BRILLIANCE_DEVICE = '-Cpu'; BRILLIANCE_SERVER_KERNELS = '-Cpu'; BRILLIANCE_MODEL_SPECULATION = '-Cpu'
-                 BRILLIANCE_MODEL_PATH = $(if ($Fetch) { '-Fetch' } else { '-Model' }); BRILLIANCE_MODEL_NAME = '-ModelName' }
+                 BRILLIANCE_MODEL_PATH = $(if ($Fetch) { '-Fetch' } else { '-Model' }); BRILLIANCE_MODEL_NAME = '-ModelName'
+                 BRILLIANCE_PPC = '-Ppc' }
+if ($Ppc) {
+  if ($Cpu) { throw '-Ppc and -Cpu: one process a card needs cards' }
+  $serverEnv['BRILLIANCE_PPC'] = '1'
+}
 if ($Listen) { $serverEnv['BRILLIANCE_SERVER_HOST'] = $Listen }
 if ($Port -gt 0) { $serverEnv['BRILLIANCE_SERVER_PORT'] = "$Port" }
 if ($ApiKey) {
@@ -1214,7 +1247,45 @@ if ($Check) {
     $ErrorActionPreference = 'Continue'
     & $exe --config $yaml --check 2>&1 | ForEach-Object { "$_" }
     $rc = $LASTEXITCODE
+    # The process-per-card advisor's machine half: no card is touched (DXGI and the RAM figures).
+    if (-not $Cpu) {
+      & $exe --machine-report 2>&1 | ForEach-Object { "serve: $_" }
+      if ($LASTEXITCODE -ne 0) { Write-Host "serve: (the machine report could not be read; exit $LASTEXITCODE)" }
+    }
   } finally { Restore-RunEnv; $ErrorActionPreference = 'Stop' }
+  exit $rc
+}
+if ($Advise) {
+  # The advisor's profile half (core\ppc\advise.h): two --plan-only starts of the profile as it is
+  # (BRILLIANCE_MODEL_PLAN_ONLY=1 turns plan-only on for radiance's reader; nothing is copied), each
+  # writing its figures beside its log, then radiance --ppc-advise reads them with the machine.
+  if (-not $AdviseDir) { $AdviseDir = Join-Path $env:LOCALAPPDATA ('Brilliance\advise' + [IO.Path]::GetFileNameWithoutExtension($yaml)) }
+  $AdviseDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AdviseDir)
+  New-Item -ItemType Directory -Force $AdviseDir | Out-Null
+  Get-ChildItem -LiteralPath $AdviseDir -Filter 'plan-*' -File -ErrorAction SilentlyContinue | Remove-Item -Force
+  $rc = 0
+  foreach ($shape in @('one', 'ppc')) {
+    $base = Join-Path $AdviseDir "plan-$shape"
+    $extra = @{ BRILLIANCE_MODEL_PLAN_ONLY = '1'; BRILLIANCE_PLAN_FIGURES = $base
+                BRILLIANCE_PPC = $(if ($shape -eq 'ppc') { '1' } else { '0' }); BRILLIANCE_PPC_LOG = $base }
+    Write-Host "serve: -Advise: planning $(if ($shape -eq 'ppc') { 'one process a card' } else { 'in one process' }) (--plan-only; no weight is loaded); log $base.log"
+    Set-RunEnv $extra
+    try {
+      $ErrorActionPreference = 'Continue'
+      & $exe --config $yaml 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding ascii -FilePath "$base.log"
+      $prc = $LASTEXITCODE
+    } finally { Restore-RunEnv; $ErrorActionPreference = 'Stop' }
+    Write-Host "serve: -Advise: $shape plan exit $prc$(if ($prc -ne 0) { ' (refused or failed: the advice below says why; the log has the rest)' })"
+  }
+  Set-RunEnv
+  try {
+    $ErrorActionPreference = 'Continue'
+    & $exe --machine-report 2>&1 | ForEach-Object { "serve: $_" }
+    & $exe --ppc-advise $AdviseDir --config $yaml 2>&1 | ForEach-Object { "$_" }
+    $rc = $LASTEXITCODE
+    & $exe --ppc-advise $AdviseDir --config $yaml --json 2>$null | Out-File -Encoding ascii -FilePath (Join-Path $AdviseDir 'advice.json')
+  } finally { Restore-RunEnv; $ErrorActionPreference = 'Stop' }
+  Write-Host "serve: -Advise: logs and figures in $AdviseDir (advice.json)"
   exit $rc
 }
 # radiance reads the profile itself, and rereads it on a reload.

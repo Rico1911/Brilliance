@@ -11,6 +11,7 @@
  * hipEvent timing. --host: the exl3i tables (record, suh, svh) in mapped pinned host memory, read in place over PCIe
  * (the host-RAM embedding case), embed_tq not run. */
 #include <hip/hip_runtime.h>
+#include "exl3i_no_card.h"  // Brilliance: 77 (skipped) with no card visible
 
 #include <algorithm>
 #include <cstdio>
@@ -256,6 +257,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--tokens") && i + 1 < argc) tokfile = argv[++i];
         else if (!std::strcmp(argv[i], "--host")) g_host = true;
     }
+    if (!g_host && exl3i_no_card()) return 77;
     if (!bench_only) {
         unsigned seed = 1;
         for (int cb : { EXL3I_CB_MAD })

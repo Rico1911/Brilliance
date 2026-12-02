@@ -151,7 +151,7 @@ static const Flag g_flags[] = {
     "                                    host memory at load, pinned for the cards to read\n"
     "                                    (locked, where only a host kernel reads it); disk reads\n"
     "                                    its rows from the container on the host. auto takes the\n"
-    "                                    first of the three that holds it, keeping at least 24 GiB\n"
+    "                                    first of the three that holds it, keeping at least 6 GiB\n"
     "                                    of host memory free beside a RAM copy; on Windows it\n"
     "                                    reads a table larger than a quarter of RAM from the file\n"
     "                                    (prefetched) rather than pin it. ram=DIR makes the\n"
@@ -162,7 +162,7 @@ static const Flag g_flags[] = {
     "                                    OS file cache, so rows are not first read from the drive\n"
     "                                    mid-step (Windows, where the gather reads the container's\n"
     "                                    mapping). Not locked or pinned; skipped, with the reason,\n"
-    "                                    without the table's size and 24 GiB more available" },
+    "                                    without the table's size and 6 GiB more available" },
     { "--weights-disk-tier",  nullptr,  "read weights that fit neither VRAM nor the host pool from the\n"
     "                                    container on disk (O_DIRECT) -- the file tier, units on\n"
     "                                    Tier::SSD; a routed expert is read a layer at\n"
@@ -174,7 +174,7 @@ static const Flag g_flags[] = {
     "                                    of the routed experts the cards and the host pool cannot\n"
     "                                    hold in ordinary RAM, read and relaid once at load; a step\n"
     "                                    copies them through the pinned read windows, and the rest\n"
-    "                                    stay on the drive. Refused unless 24 GiB of RAM stays free" },
+    "                                    stay on the drive. Refused unless 6 GiB of RAM stays free" },
     { "--plan-only",          nullptr,  "plan placement and check host memory and pins, print both,\n"
     "                                    and stop before allocating any pool or reading a weight;\n"
     "                                    the start exits 0 when admitted, 1 when refused" },
@@ -226,6 +226,12 @@ static const Flag g_flags[] = {
     "                                    already order-independent and needs no pinning; note that\n"
     "                                    this does NOT make the engine bit-reproducible across\n"
     "                                    batch positions -- see spec §19" },
+    { "--prefill-stage",      "MODE",   "auto (default) | on -- on also runs the prefill stager on a\n"
+    "                                    static plan (--deterministic): a ring of two layers' pooled\n"
+    "                                    experts, kept out of the experts' VRAM, into which a prompt\n"
+    "                                    step copies each routed layer ahead of it instead of reading\n"
+    "                                    the pinned pool in place. Bit-identical output; auto runs it\n"
+    "                                    only on a dynamic plan" },
     { "--checkpoint-interval","N",      "linear-attention state checkpoint interval, in tokens" },
     { "--prefill-span",       "N",      "checkpoint intervals one step may carry of a prefill alone\n"
     "                                    in its step, from the prompt's second interval on (default\n"
@@ -495,6 +501,13 @@ static const Flag g_flags[] = {
     "                                    (default 512)" },
     { "--retry-after",        "S",      "the Retry-After a 429 carries, in seconds (default 1)" },
     { "--no-cors",            nullptr,  "send no CORS headers, so a page on another origin cannot read the API" },
+    { "--process-per-card",   nullptr,  "Brilliance: serve the model with one process a card under a supervisor\n"
+    "                                    that never loads HIP, so each process may pin up to its one card's\n"
+    "                                    shared-memory budget (PPC-1, win/MEMORY-MANAGEMENT.md); also\n"
+    "                                    BRILLIANCE_PPC=1, and BRILLIANCE_PPC=0 keeps one process" },
+    { "--ppc-pin-limit-gib",  "G",      "Brilliance: the most a process-per-card job pins over all its processes;\n"
+    "                                    with BRILLIANCE_PPC_PIN_LIMIT_GIB the lower wins, and it only lowers\n"
+    "                                    (default: the ranks' own caps and the RAM above the floor)" },
 
     { "--image-min-pixels",   "N",      "an image is resized to at least N pixels (default: the container's)" },
     { "--image-max-pixels",   "N",      "and to at most N; one encoder pass (--mm-max-patches) still bounds it" },
@@ -1040,6 +1053,12 @@ int config_parse(int argc, char** argv, Config* c) {
             c->control_vector_variant = v;
         }
         else if (S("--deterministic"))         c->deterministic = true;
+        else if (S("--prefill-stage")) {
+            if (!(v = need(i))) return RAD_E_INVAL;
+            if      (!std::strcmp(v, "auto")) c->prefill_stage_static = false;
+            else if (!std::strcmp(v, "on"))   c->prefill_stage_static = true;
+            else { RAD_ERR("--prefill-stage takes auto or on, not '%s'", v); return RAD_E_INVAL; }
+        }
         else if (S("--checkpoint-interval"))   { if (!num(0, INT64_MAX, &c->checkpoint_interval)) return RAD_E_INVAL; }
         else if (S("--prefill-span"))          { if (!num(1, INT32_MAX, &c->prefill_span)) return RAD_E_INVAL; }
         else if (S("--prefill-span-pass")) {
@@ -1500,6 +1519,17 @@ int config_parse(int argc, char** argv, Config* c) {
         }
         else if (S("--max-body-mib"))          { if (!num(1, (int64_t)1 << 20, &c->http_max_body_mib)) return RAD_E_INVAL; }
         else if (S("--no-cors"))               c->cors = false;
+        else if (S("--process-per-card"))      c->process_per_card = true;
+        else if (S("--ppc-pin-limit-gib")) {
+            if (!(v = need(i))) return RAD_E_INVAL;
+            char* e = nullptr;
+            const double d = std::strtod(v, &e);
+            if (e == v || *e || !(d > 0) || d > 1e6) {
+                RAD_ERR("--ppc-pin-limit-gib takes a positive number of GiB, not '%s'", v);
+                return RAD_E_INVAL;
+            }
+            c->ppc_pin_limit_gib = d;
+        }
         else if (S("--image-min-pixels") || S("--image-max-pixels") || S("--video-min-pixels") ||
                  S("--video-max-pixels") || S("--max-source-pixels")) {
             if (!(v = need(i))) return RAD_E_INVAL;
@@ -2017,6 +2047,8 @@ const ShowRow kShow[] = {
           return c.control_vector_slots > 0 ? num(c.control_vector_slots)
                                             : std::string("0 (one vector, found at startup)"); } },
     { "--deterministic",      [](const Config& c) { return onoff(c.deterministic); } },
+    { "--prefill-stage",      [](const Config& c) {
+          return std::string(c.prefill_stage_static ? "on" : "auto"); } },
     { "--checkpoint-interval", [](const Config& c) { return num(c.checkpoint_interval); } },
     { "--prefill-span",       [](const Config& c) { return num(c.prefill_span); } },
     { "--prefill-span-pass",  [](const Config& c) { return std::string(c.prefill_span_step ? "step" : "piece"); } },
@@ -2149,6 +2181,9 @@ const ShowRow kShow[] = {
     { "--retry-after",        [](const Config& c) { return num(c.retry_after_s) + " s"; } },
     { "--no-cors",            [](const Config& c) {
           return std::string(c.cors ? "not given: CORS headers sent" : "no CORS headers"); } },
+    { "--process-per-card",   [](const Config& c) { return onoff(c.process_per_card); } },
+    { "--ppc-pin-limit-gib",  [](const Config& c) {
+          return c.ppc_pin_limit_gib > 0 ? fnum(c.ppc_pin_limit_gib) + " GiB" : std::string("the job's default"); } },
     { "--image-min-pixels",   [](const Config& c) { return opt(c.image_min_pixels, "the container's"); } },
     { "--image-max-pixels",   [](const Config& c) { return opt(c.image_max_pixels, "the container's"); } },
     { "--video-min-pixels",   [](const Config& c) { return opt(c.video_min_pixels, "the container's"); } },

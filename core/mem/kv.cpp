@@ -1055,6 +1055,10 @@ int KVManager::follow(const KVManager& leader) {
     if (leader.loan_ != loan_) apply_loan(leader.loan_);
     return RAD_OK;
 }
+int KVManager::follow_loan(int64_t leader_loan) {
+    if (leader_loan != loan_) apply_loan(leader_loan);
+    return RAD_OK;
+}
 int64_t KVManager::free_states(int32_t g) const {
     return (g >= 0 && g < (int32_t)free_states_.size()) ? (int64_t)free_states_[(size_t)g].size() : 0;
 }
@@ -1761,7 +1765,9 @@ int KVManager::checkpoint_copy(const int32_t* state_slots, int n_slots, int32_t 
         RAD_ERR("checkpoint %s slot %d: this rank has no snapshot store", dir, (int)ck_slot);
         return RAD_E_INVAL;
     }
-    if (!ck_store_->in_use(ck_slot)) {
+    const bool held = ck_leader_ids_ ? (ck_slot >= 0 && ck_slot < ck_store_->capacity())
+                                     : ck_store_->in_use(ck_slot);
+    if (!held) {
         RAD_ERR("checkpoint %s slot %d: the store does not hold that slot (%lld of %lld in use) -- "
                 "it was given back after its id was handed out", dir, (int)ck_slot,
                 (long long)ck_store_->used_slots(), (long long)ck_store_->capacity());

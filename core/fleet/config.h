@@ -156,6 +156,9 @@ struct FleetConfig {
 /* Read and validate `path`. RAD_OK, or RAD_E_INVAL after RAD_ERR lines that name the file, the
  * line and the key. Nothing is half-applied: on failure *out is left as it was. */
 int load(const std::string& path, FleetConfig* out);
+/* Brilliance: load() runs it after parse(): a relative `expert-profile:` is taken from the
+ * configuration file's folder (`path`'s), in each model's Config and flag list. */
+void resolve_beside(const std::string& path, FleetConfig* fc);
 
 /* The same from text already in memory; `origin` names it in messages. */
 int parse(const std::string& text, const std::string& origin, FleetConfig* out);

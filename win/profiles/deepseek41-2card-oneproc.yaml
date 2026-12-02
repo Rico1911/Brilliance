@@ -1,0 +1,112 @@
+# Brilliance profile: DeepSeek-V4.1-Flash-1017 (bakon3's uncensored RAD2 file: IQ1_S and IQ2_XXS
+# routed experts) on two Radeon AI PRO R9700s, tensor parallel (TP2), IN ONE PROCESS. Two cards
+# cannot hold the routed experts: each rank keeps what fits on its card, then in its share of a
+# pinned host pool, and the rest in ordinary RAM, repacked once at load; the file on disk is the
+# fallback for what RAM does not hold. A short-context baseline: 4,096 tokens, one request, a bf16
+# KV cache, plain decoding.
+#
+# For machines that cannot admit deepseek41-2card (one process a card, which pins about 64 GiB and
+# plans for a 74 GiB host peak): this profile pins 40 GiB, keeps about 18 GiB in ordinary RAM, and
+# needs about 61-63 GiB of memory available while it serves. deepseek41-2card is the faster
+# choice wherever it is admitted (decode 27.3 against 23.8 tok/s, prefill about nine to ten times as fast);
+# `.\serve.ps1 deepseek41-2card -Advise -Bus 3,9` plans both on your machine without loading a
+# weight. This was the deepseek41-2card profile until 0.3.4.
+#
+# Runs, not yet qualified: it loads, serves raw completions (with the BOS this profile adds) and
+# chat with thinking on and off, and stops cleanly on Ctrl-Break. No soak, stop or concurrency
+# checks have run on it.
+#
+# On the test machine (2026-12-01, ROCm 10.2, buses 3 and 9, each R9700 at -20% power / -50 mV /
+# VRAM 2518 MHz, a fresh boot; one client's timings, two passes each, a spread under 2%): decode
+# 23.8 tok/s on 8 greedy chat prompts, prefill about 148 tok/s at 2K and 143 at 3.5K. The cards drew
+# about 175-181 W on average (up to about 233 W). Listening about 32 s after the start. Available
+# host memory fell from about 110 GiB to about 47 GiB at its lowest.
+#
+# What the settings do:
+#   placement: expert_tiered      each rank's 192 routed experts a layer go to its card first, then
+#                                 to its share of the host pool, then (weights-disk-tier) to the file
+#                                 tier.
+#   host-pool-mib: 40960          the pinned host pool for weights, 20 GiB a rank, read by the cards
+#                                 in place. One process seeing two cards may pin about 46.8 GiB in
+#                                 all; the pool, its read windows and the mailboxes must fit under it.
+#   weights-disk-tier: true       a routed expert that fits neither the card nor the pool is read for
+#   expert-ram-mib: 24576         the layer that routes to it -- from ordinary RAM when the RAM store
+#                                 holds it (up to 12 GiB a rank, repacked from the file's planes once
+#                                 at load, not pinned), from the file otherwise. On the test machine
+#                                 the store held every such expert (about 9 GiB a rank) and nothing
+#                                 was read from the disk while serving.
+#                                 The load refuses before allocating anything when the pinned pools
+#                                 would pass what the process may pin, or the peak would leave less
+#                                 than 6 GiB of memory available.
+#   max-model-len: 4096           one sequence of 4,096 tokens.
+#   max-num-batched-tokens: 512   prefill steps of up to 512 tokens.
+#   tp-wire: exact                the collectives carry exact bf16 through pinned host memory
+#   p2p: off                      (no peer-to-peer on Windows).
+#   num-speculative-tokens: 0     the file's built-in drafter (DSpark) is not loaded; no prompt lookup.
+#   ngram-placement: disk         the 103 GiB Engram table stays in the container's file mapping;
+#                                 each step reads the rows it needs from it on the host.
+#   deterministic: true           placement is fixed at load.
+#   override-add-bos: true        raw prompts (/completion, /v1/completions) get the BOS token in
+#                                 front. The model expects it, but its reference tokenizer adds
+#                                 none (tokenizer_config.json: add_bos_token false), so neither does
+#                                 the container; without it a raw prompt degenerates into repeated
+#                                 filler. Chat is unaffected: its template writes the BOS. A prompt
+#                                 that already opens with <｜begin▁of▁sentence｜> gets no second
+#                                 one. Served without this profile, send that token yourself.
+#   kernels: libr4d,libref        the card kernels, and the reference library for the host-side
+#                                 rows (libavx has no rows for this model's new ops yet).
+#
+# Memory on the test machine: about 30.5 GiB of VRAM a card held, and about 61 GiB less host memory
+# available while it served (the 40 GiB pinned pool, the 18 GiB RAM store and the mailboxes; the
+# Engram table's pages are file cache). The load read 118 GiB from the file, filled the RAM store in
+# about 2 s a rank, and took about 33 s.
+#
+# The checkpoint states no sampling of its own: a request that sends no sampler fields is sampled at
+# temperature 1 over the whole vocabulary. Send temperature (and top_p) with each request.
+#
+#   .\serve.ps1 deepseek41-2card-oneproc -Bus 3,9
+#   bin\radiance.exe --config profiles\deepseek41-2card-oneproc.yaml
+#
+# For placement and host admission, copy this profile to deepseek41-plan.yaml and add
+# `plan-only: true` under deepseek-v4.1-flash, at the same indentation as `tp: 2`.
+#   .\serve.ps1 .\deepseek41-plan.yaml -Bus 3,9
+# Use your two cards' PCI buses. The plan initializes both cards and stops before allocating
+# the placement pools or loading weights. Read the admission verdict in the log: an admitted
+# plan exits 0, a refused one exits 1 with the reason. See PREVIEW.md.
+#
+# The model file: bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad on Hugging Face,
+# deepseek-v4.1-flash-1017-uncensored.rad, 269,650,269,832 bytes (251.13 GiB), reassembled from the
+# repository's six parts. Point `model:` at where it is. The separate Q8_0 DSpark sidecar beside it
+# is not used.
+#
+# The cards: name the two with -Bus (the pair on the widest links). Windows HIP determines device
+# order. The engine's startup report shows each serving rank and its PCI address.
+#
+# Loopback only and no key. To serve the local network: .\serve.ps1 deepseek41-2card-oneproc
+# -Listen 0.0.0.0 -ApiKey env:NAME (or -ApiKey off), and allow the port for the private network only.
+server:
+  host: 127.0.0.1
+  port: 8000
+  kernels: libr4d,libref
+scheduler:
+  load-timeout: 1200s
+models:
+  deepseek-v4.1-flash:
+    model: D:/models/hf/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad/deepseek-v4.1-flash-1017-uncensored.rad
+    tp: 2
+    tp-wire: exact
+    p2p: off
+    placement: expert_tiered
+    host-pool-mib: 40960
+    weights-disk-tier: true
+    expert-ram-mib: 24576
+    max-model-len: 4096
+    max-num-seqs: 1
+    max-num-batched-tokens: 512
+    kv-cache-dtype: bf16
+    num-speculative-tokens: 0
+    ngram-placement: disk
+    deterministic: true
+    override-add-bos: true
+    # weight-prefetch off: Windows TP2 A/B on flashnext-2card-fast (prefetch-ab, 2026-11-22): update p50 18.2 -> 13.1 ms, combined decode +37%, greedy output identical; same host-staged collective path.
+    weight-prefetch: off

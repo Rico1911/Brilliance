@@ -35,9 +35,9 @@ the drafter off (`num-speculative-tokens: 0`), a bf16 KV cache and exact collect
 The process pin limit is computed from the live DXGI budget and the number of visible cards; it is
 never raised (`BRILLIANCE_PIN_LIMIT_GIB` stays unset). With `host-pool-mib` or `expert-ram-mib` set,
 the host admission refuses a plan before any pool is pinned when the pools would pass the pin limit
-or the projected peak would leave less than 24 GiB of physical memory available, and checks again
-before the RAM store is filled. `plan-only: true` plans every rank, runs the admission, prints both
-and stops before allocating a pool or reading a weight.
+or the projected peak would leave less than 6 GiB of physical memory available (24 GiB before
+2026-11-30), and checks again before the RAM store is filled. `plan-only: true` plans every rank,
+runs the admission, prints both and stops before allocating a pool or reading a weight.
 
 ## Capacity sketch (the short profile: one sequence, 4,096 context, 512 prefill rows)
 

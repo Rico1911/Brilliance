@@ -12,7 +12,7 @@
                            the ROCm SDK wheels
     .toolchain\cmake       CMake 4.4.5
     .toolchain\ninja       Ninja 1.13.2
-    .toolchain\rocm-venv   ROCm 10.1.0 (TheRock wheels) with the gfx1201 device libraries
+    .toolchain\rocm-venv   ROCm 10.2.0 (TheRock wheels) with the gfx1201 device libraries
     .toolchain\ffmpeg      FFmpeg 8.1.3, Brilliance's own LGPL-2.1-or-later shared build
                            (win\ffmpeg, built with vcpkg): the image, video and audio decoding
                            upstream gets from the distribution's libavformat (8.1 in upstream's
@@ -56,9 +56,11 @@ $Downloads = Join-Path $Toolchain 'downloads'
 $Manifest  = Join-Path $Toolchain 'toolchain.json'
 
 # ------------------------------------------------------------------------------------------ pins
-$RocmVersion = '10.1.0'
+$RocmVersion = '10.2.0'
 $GpuTarget   = 'gfx1201'
-$AmdIndex    = 'https://stable.repo.amd.com/rocm/whl-next'
+# AMD's index moved under core/ (the old .../rocm/whl-next answers with a 301 to it). The index
+# publishes no SHA-256: the ROCm pins below were computed from the files as downloaded (2026-12-01).
+$AmdIndex    = 'https://stable.repo.amd.com/rocm/core/whl-next'
 $Pins = @(
   @{ key='python'; file='cpython-3.13.18+20261026-x86_64-pc-windows-msvc-install_only.tar.gz'
      url='https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.13.18%2B20261026-x86_64-pc-windows-msvc-install_only.tar.gz'
@@ -74,19 +76,19 @@ $Pins = @(
      sha='ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2' },
   @{ key='rocm'; file="rocm-$RocmVersion.tar.gz"
      url="$AmdIndex/rocm/rocm-$RocmVersion.tar.gz"
-     sha='e6616e62ebd1324031681e6e59349d46ee4f143a8d8f4f901a91c35c993041fc' },
+     sha='1ed367cf6fcaeb183ac2cb930605320c6486888881b7d523c998f521f328f027' },
   @{ key='rocm-core'; file="rocm_sdk_core-$RocmVersion-py3-none-win_amd64.whl"
      url="$AmdIndex/rocm-sdk-core/rocm_sdk_core-$RocmVersion-py3-none-win_amd64.whl"
-     sha='b12f1c4cde14ed1cd8864006d17586c6b1e6a4e4695b9597cfe04ed7715e952f' },
+     sha='29bee175603f9fee6824027adf227a994be77e34d398f1700a817cbd17aa722f' },
   @{ key='rocm-libraries'; file="rocm_sdk_libraries-$RocmVersion-py3-none-win_amd64.whl"
      url="$AmdIndex/rocm-sdk-libraries/rocm_sdk_libraries-$RocmVersion-py3-none-win_amd64.whl"
-     sha='0c34bafbb4aa626cc710d8b130bb314f591194c3d79eeb5892b755ea0be06159' },
+     sha='68371e193500750f3b6b5f441097457c15204dc6edccd6dc808e8aa40c9d0ca6' },
   @{ key='rocm-device'; file="rocm_sdk_device_$GpuTarget-$RocmVersion-py3-none-win_amd64.whl"
      url="$AmdIndex/rocm-sdk-device-$GpuTarget/rocm_sdk_device_$GpuTarget-$RocmVersion-py3-none-win_amd64.whl"
-     sha='56085e8f865b6b96c230fe8d1731074103553d0d958a31be13907d01e558fd0e' },
+     sha='1a002f3552287c49886f57afc8868db34603cd7189fd3431256dc7c724e57577' },
   @{ key='rocm-devel'; file="rocm_sdk_devel-$RocmVersion-py3-none-win_amd64.whl"
      url="$AmdIndex/rocm-sdk-devel/rocm_sdk_devel-$RocmVersion-py3-none-win_amd64.whl"
-     sha='58847f1b2b30f9194188c38de6f9f3c71b8fdf6a10a203e8e7ec73d34a5c0c7e' },
+     sha='96715919ce8089884c0e2c799f4934fefc80e41712a199fcfdd0fb4bc76f3566' },
   # Brilliance's FFmpeg, built from the recipe in win\ffmpeg (its README) and pinned by the zip's
   # SHA-256. It replaces BtbN's LGPL build (ffmpeg-n8.1.3-35-gf1acb0a266-win64-lgpl-shared-8.1.zip,
   # c11b3c0e...), which carried OpenH264. The zip is an asset of the v0.3.0-alpha.1 release (url).
@@ -131,7 +133,7 @@ Say-Step 'Windows'
 $cv = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $build = [int](Get-RegValue $cv 'CurrentBuild')
 Say-Info ("Windows {0} build {1}" -f (Get-RegValue $cv 'DisplayVersion'), $build)
-if ($build -lt 26100) { Say-Warn "ROCm 10.1 is validated on Windows 11 24H2/25H2 (build 26100+); this is build $build" } else { Say-Ok 'Windows 11 24H2 or later' }
+if ($build -lt 26100) { Say-Warn "ROCm 10.2 is validated on Windows 11 24H2/25H2 (build 26100+); this is build $build" } else { Say-Ok 'Windows 11 24H2 or later' }
 if ((Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'LongPathsEnabled') -eq 1) { Say-Ok 'long paths enabled' }
 else { Say-Warn 'LongPathsEnabled is off (admin: reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f)' }
 $git = Get-Command git.exe -ErrorAction SilentlyContinue
@@ -324,6 +326,23 @@ if (-not $CheckOnly -and $script:Problems.Count -eq 0) {
   foreach ($p in $Pins) { $m.archives[$p.file] = $p.sha }
   $m | ConvertTo-Json -Depth 4 | Set-Content -Path $Manifest -Encoding ASCII
   Say-Ok "manifest $Manifest"
+}
+
+# Brilliance, PPC-1: the process-per-card advisor's machine half (radiance --machine-report): RAM,
+# the cards, each card's shared-memory budget, what one process may pin by card count, and one
+# process or one process a card. It reads DXGI and the RAM figures only; no GPU is touched. It needs
+# a built radiance.exe, so a first setup only says where to find it.
+Say-Step 'Machine (process-per-card advisor)'
+$rexe = @('build-win\hip\bin\radiance.exe', 'build-win\host\bin\radiance.exe', 'bin\radiance.exe') |
+  ForEach-Object { Join-Path $Repo $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($rexe) {
+  $eap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  & $rexe --machine-report 2>&1 | ForEach-Object { Say-Info "$_" }
+  $ErrorActionPreference = $eap
+} else {
+  Say-Info 'after the build: radiance --machine-report, or win\serve.ps1 <profile> -Check, prints RAM, the'
+  Say-Info 'cards, their shared-memory budgets and whether one process or one process a card fits'
 }
 
 Say-Step 'Summary'

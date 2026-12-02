@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Brilliance: the fleet's lifecycle on a live server, against upstream's own statement of
-it (docs/MULTIMODEL.md sections 5.4, 8, 10 and 11). Standard library only:
+it (upstream's docs/MULTIMODEL.md through 2.4.0, sections 5.4, 8, 10 and 11). Standard library only:
 
   .toolchain\\python\\python.exe -I win\\tools\\fleet_check.py --url http://127.0.0.1:18490 \\
       --live out\\fleet\\live.yaml --next out\\fleet\\next.yaml

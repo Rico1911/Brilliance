@@ -4,7 +4,7 @@ LLVM's adapted regular expression implementation derives from Henry Spencer's co
 and the OpenBSD version, with contributions from the Regents of the University of
 California. The upstream notice is reproduced below.
 
-https://github.com/ROCm/llvm-project/tree/d6f6cb691863e9258034ab48c1dfce21689d5606/llvm/lib/Support/COPYRIGHT.regex
+https://github.com/ROCm/llvm-project/tree/bdc35841c97ff51400273b91d7bc05c96e19c2d9/llvm/lib/Support/COPYRIGHT.regex
 
 $OpenBSD: COPYRIGHT,v 1.3 2003/06/02 20:18:36 millert Exp $
 
@@ -61,7 +61,7 @@ to the following restrictions:
  *	@(#)COPYRIGHT	8.1 (Berkeley) 3/16/94
  */
 
-https://github.com/ROCm/llvm-project/tree/d6f6cb691863e9258034ab48c1dfce21689d5606/llvm/lib/Support/xxhash.cpp
+https://github.com/ROCm/llvm-project/tree/bdc35841c97ff51400273b91d7bc05c96e19c2d9/llvm/lib/Support/xxhash.cpp
 
 /*
  *  xxHash - Extremely Fast Hash algorithm
@@ -97,7 +97,7 @@ https://github.com/ROCm/llvm-project/tree/d6f6cb691863e9258034ab48c1dfce21689d56
  *  - xxHash source repository : https://github.com/Cyan4973/xxHash
  */
 
-https://github.com/ROCm/llvm-project/tree/d6f6cb691863e9258034ab48c1dfce21689d5606/llvm/include/llvm/Support/xxhash.h
+https://github.com/ROCm/llvm-project/tree/bdc35841c97ff51400273b91d7bc05c96e19c2d9/llvm/include/llvm/Support/xxhash.h
 
 /*
    xxHash - Extremely Fast Hash algorithm
@@ -133,7 +133,7 @@ https://github.com/ROCm/llvm-project/tree/d6f6cb691863e9258034ab48c1dfce21689d56
    - xxHash source repository : https://github.com/Cyan4973/xxHash
 */
 
-https://github.com/ROCm/llvm-project/tree/d6f6cb691863e9258034ab48c1dfce21689d5606/llvm/lib/Support/MD5.cpp
+https://github.com/ROCm/llvm-project/tree/bdc35841c97ff51400273b91d7bc05c96e19c2d9/llvm/lib/Support/MD5.cpp
 
 /*
  * This code is derived from (original license follows):

@@ -12,7 +12,7 @@
 # Every entry needs as many cards as its tp. radiance refuses to start a fleet with an entry whose tp
 # exceeds its cards ("tp N needs N cards"), so the launcher (serve.ps1) starts it without those
 # entries and names each one it dropped. The scheduler chooses each entry's cards among the visible
-# ones (docs/MULTIMODEL.md section 8.4).
+# ones (upstream's docs/MULTIMODEL.md through 2.4.0, section 8.4).
 # Speeds and memory are not the same as starting the profile alone: with more than one card visible,
 # HIP virtual memory is off, so a one-card entry's KV cache is sized whole at load, and the pin limit
 # is the one for the visible cards (SUPPORT.md, known issue 3); a load the limit refuses fails with
@@ -112,7 +112,7 @@ models:
   sdxl-1card:              # profiles/sdxl-1card.yaml (its model: sdxl), 1 card
     model: D:/models/hf/stabilityai/stable-diffusion-xl-base-1.0/sdxl-base-1.0-bf16.rad
     tp: 1
-  deepseek41-2card:              # profiles/deepseek41-2card.yaml (its model: deepseek-v4.1-flash), 2 cards
+  deepseek41-2card-oneproc:              # profiles/deepseek41-2card-oneproc.yaml (its model: deepseek-v4.1-flash), 2 cards
     model: D:/models/hf/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad/deepseek-v4.1-flash-1017-uncensored.rad
     tp: 2
     tp-wire: exact
@@ -304,6 +304,8 @@ models:
     override-chat-template: D:/models/hf/gostar77/ernie-5.5-flash-iq8r-dspark-radiance/ernie55-chat-template.jinja
     num-speculative-tokens: 0
     deterministic: true
+    prefill-stage: on
+    expert-profile: ernie55-expert-profile.json
     # weight-prefetch off: the setting this profile was checked with, as the other host-tiered profiles; not measured for this model.
     weight-prefetch: off
   flashnext-4card:              # profiles/flashnext-4card.yaml (its model: qwen3.8-next-flash), 4 cards
@@ -330,6 +332,25 @@ models:
     prefill-span: 3
     ngram-warm: false
     # weight-prefetch off: not measured at TP4; same host-staged collective path as TP2, where an A/B (prefetch-ab, 2026-11-22) measured update p50 18.2 -> 13.1 ms, combined decode +37%, greedy output identical. The G6 gate measures it.
+    weight-prefetch: off
+  glm53-flash-4card:              # profiles/glm53-flash-4card.yaml (its model: glm-5.3-flash), 4 cards
+    model: D:/models/hf/animusnull/glm-5.3-flash-iqr-v4/glm53-flash-iqr-v4.rad
+    tp: 4
+    tp-wire: exact
+    p2p: off
+    placement: expert_tiered
+    host-pool-mib: 18432
+    weights-disk-tier: true
+    expert-ram-mib: 40960
+    max-num-seqs: 1
+    max-model-len: 65536
+    max-num-batched-tokens: 2048
+    kv-cache-dtype: i8
+    prefix-cache-mib: 2048
+    num-speculative-tokens: 0
+    deterministic: true
+    expert-profile: glm53-expert-profile.json
+    # weight-prefetch off: the setting this profile was checked with, as the other host-tiered profiles; not measured for this model.
     weight-prefetch: off
   hy4-4card-dfly:              # profiles/hy4-4card-dfly.yaml (its model: hy4-flash), 4 cards
     model: D:/models/hf/keptn/hy4-flash-iqr-v4/hy4-flash-iqr-v4-u3.rad

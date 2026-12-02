@@ -676,7 +676,7 @@ HttpResponse Server::handle_ping(const HttpRequest& req) {
     const int code = stopping || wedged ? 503 : 200;
     /* Brilliance: a keyed server answers a caller without the key the liveness alone -- the
      * status and its code, which is all a load balancer reads. The model, the load and the stall
-     * time are the key holder's, as /load and /metrics are (docs/GUIDE.md §6.6). */
+     * time are the key holder's, as /load and /metrics are (docs/GUIDE-BRILLIANCE.md, "Security"). */
     if (req.missing_key) return HttpResponse::json_body(code, json_dump(json{{"status", status}}));
     json o = health_body(opt_.model_id, status, in_flight_.load(std::memory_order_relaxed),
                          queue_depth_);

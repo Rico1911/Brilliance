@@ -513,6 +513,8 @@ public:
      * rank 0 tracks sequences, so a follower takes the leader's mark instead of computing one;
      * its slab occupies the same block ids of its own pool. */
     int     follow(const KVManager& leader);
+    /* Brilliance, PPC-1: the same from the leader's loan mark alone (core/ppc/wire.h, KV_MARKS). */
+    int     follow_loan(int64_t leader_loan);
 
     /* Blocks of a group the cache may hand out: the carve less the loan. */
     int64_t live_blocks(int32_t group) const;
@@ -608,6 +610,10 @@ public:
      * Without a store no slot is handed out and a hybrid model's prefix hits replay their linear
      * layers from zero. `checkpoint_bytes()` is this rank's shard. */
     void    set_checkpoint_store(HostArena* store, int64_t rank_off);
+    /* Brilliance, PPC-1 (ppc4-engine): a follower process's own store of its shard, whose ids the
+     * leader's prefix cache hands out and tracks; a slot is then valid when the store has it, not
+     * when this store marked it in use (nothing in this process allocates one). */
+    void    set_checkpoint_leader_ids(bool on) { ck_leader_ids_ = on; }
     int64_t checkpoint_bytes() const { return checkpoint_bytes_; }
     int64_t checkpoint_slots() const { return ck_store_ ? ck_store_->capacity() : 0; }
     int64_t free_checkpoint_slots() const { return ck_store_ ? ck_store_->free_slots() : 0; }
@@ -754,6 +760,7 @@ private:
     std::vector<BlockCopy> pending_;
 
     HostArena* ck_store_ = nullptr;                   /* set_checkpoint_store */
+    bool       ck_leader_ids_ = false;                /* set_checkpoint_leader_ids */
     int64_t   ck_rank_off_ = 0;
     int64_t   checkpoint_bytes_ = 0;
     int64_t   window_ck_bytes_ = 0;   /* the window section of checkpoint_bytes_ */

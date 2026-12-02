@@ -726,8 +726,11 @@ int BatchBuilder::run_derivations(const StepPlan& plan, Set& s, int64_t n_out,
             if (d.produced == 1) continue;  /* the empty/full decision is host-only */
         }
 
-        /* Copy into every rank's arena on that rank's stream; each rank has its own slot. */
-        for (const RankIO& io : ranks_) {
+        /* Copy into every rank's arena on that rank's stream; each rank has its own slot. A
+         * deferred follower copies its own (upload_follower). */
+        for (size_t ri = 0; ri < ranks_.size(); ++ri) {
+            if (ri > 0 && defer_followers_) break;
+            const RankIO& io = ranks_[ri];
             if (d.handle >= io.prog->buffers.size()) return RAD_E_STATE;
             void* dst = io.prog->buffers[d.handle].ptr;
             if (!dst) {
@@ -981,6 +984,13 @@ int BatchBuilder::build_groups(const StepPlan& plan, const IKVManager& kv, Set& 
 
 /* ------------------------------------------------------------------ build */
 const RadBatch* BatchBuilder::build(const StepPlan& plan, const IKVManager& kv, int step) {
+    if (defer_followers_)
+        for (size_t r = 1; r < pending_.size(); ++r)
+            if (pending_[r].live) {
+                RAD_ERR("step batch: rank %zu has not uploaded build %llu; a new build would reuse "
+                        "its span (PPC seam)", r, (unsigned long long)pending_[r].build);
+                return nullptr;
+            }
     if (plan.e.empty()) return nullptr;
     if ((int64_t)plan.e.size() > max_seqs_ || plan.n_tok > max_tok_) {
         RAD_ERR("step plan of %d sequences / %lld tokens exceeds the pools sized at %lld / %lld",
@@ -1347,6 +1357,7 @@ const RadBatch* BatchBuilder::build(const StepPlan& plan, const IKVManager& kv, 
      * concurrency: the copy must wait on an event for the step that last read the slab, adding
      * cross-stream round-trips, while on the compute stream it issues in line. Do not move it. */
     for (size_t r = 0; r < ranks_.size(); ++r) {
+        if (r > 0 && defer_followers_) continue;   /* upload_follower, on the follower's thread */
         const int st = rad_memcpy_ranges_async(s.dev[r], ring_.host + off, s.bt_base, rng, n_rng,
                                                ranks_[r].stream);
         if (st < 0) {
@@ -1501,7 +1512,15 @@ const RadBatch* BatchBuilder::build(const StepPlan& plan, const IKVManager& kv, 
      * copies. */
     const int ev = ev_free_.back();
     ev_free_.pop_back();
+    if (defer_followers_ && pending_.size() != ranks_.size()) pending_.assign(ranks_.size(), Pending{});
+    ++builds_;
     for (size_t r = 0; r < ranks_.size(); ++r) {
+        if (r > 0 && defer_followers_) {
+            /* Recorded by upload_follower behind the follower's own upload. */
+            pending_[r] = Pending{ ring_.host + off, s.bt_base, rng, n_rng, s.h_derived, ev,
+                                   builds_, true };
+            continue;
+        }
         if (rad_event_record(ev_[(size_t)ev][r], ranks_[r].stream) < 0) {
             RAD_ERR("step batch: could not record rank %zu's staging event", r);
             ev_free_.push_back(ev);
@@ -1510,6 +1529,12 @@ const RadBatch* BatchBuilder::build(const StepPlan& plan, const IKVManager& kv, 
     }
     ring_.fifo[(ring_.first + ring_.live) % kFlights] = Flight{ off, off + used, ev };
     ++ring_.live;
+    last_off_ = off;
+    last_need_ = need;
+    last_used_ = used;
+    last_bt_base_ = s.bt_base;
+    last_rng_at_ = rng_at;
+    last_n_rng_ = n_rng;
     last_n_seq_ = n_seq;
     last_n_tok_ = n_tok;
     last_tree_  = plan.spec_is_tree;
@@ -1525,6 +1550,232 @@ const std::vector<uint64_t>* BatchBuilder::step_seqs(const RadBatch* b) const {
         for (const RadBatch& rb : o.batch)
             if (&rb == b) return o.has_seqs ? &o.seqs : nullptr;
     return nullptr;
+}
+
+/* A follower's upload of the last build, on its own stream: the span and the changed block-table
+ * entries, then the derived buffers (built into the span's host side by build), then the flight's
+ * event, so the span is not reused under the copy. The same transfers build() makes for rank 0,
+ * in the same order. (After the first Brilliance's BatchBuilder::upload_follower.) */
+int BatchBuilder::upload_follower(int rank, uint64_t build) {
+    if (rank <= 0 || (size_t)rank >= ranks_.size() || (size_t)rank >= pending_.size())
+        return RAD_E_INVAL;
+    Pending& p = pending_[(size_t)rank];
+    if (!p.live || p.build != build) {
+        RAD_ERR("step batch: rank %d was asked to upload build %llu, but %s", rank,
+                (unsigned long long)build,
+                p.live ? "another build is pending" : "no build is pending");
+        return RAD_E_STATE;
+    }
+    p.live = false;
+    const RankIO& io = ranks_[(size_t)rank];
+    int st = rad_memcpy_ranges_async(set_.dev[(size_t)rank], p.src, p.bytes, p.rng, p.n_rng,
+                                     io.stream);
+    if (st < 0) {
+        RAD_ERR("step batch: rank %d's upload -> %s", rank, rad_strerror(st));
+        return st;
+    }
+    for (const Derived& d : derived_) {
+        const bool tail = !std::strcmp(d.name, "prefill_tail") ||
+                          !std::strcmp(d.name, "prefill_tail_anchors");
+        if (tail && d.produced <= 1) continue;   /* as run_derivations: host-only */
+        if (d.handle >= io.prog->buffers.size()) return RAD_E_STATE;
+        void* dst = io.prog->buffers[d.handle].ptr;
+        if (!dst) return RAD_E_STATE;
+        RAD_TRY(rad_memcpy_async(dst, p.derived + d.off, d.produced * (int64_t)sizeof(int32_t),
+                                 io.stream));
+    }
+    st = rad_event_record(ev_[(size_t)p.ev][(size_t)rank], io.stream);
+    if (st < 0) RAD_ERR("step batch: could not record rank %d's staging event", rank);
+    return st;
+}
+
+/* ------------------------------------------------------------------ PPC-1: the follower replica */
+namespace {
+constexpr uint64_t kSpanMagic = 0x4e41505334435050ull;   /* "PPC4SPAN" */
+struct SpanHdr {
+    uint64_t magic;
+    uint64_t build;
+    int64_t  off, need, used, bt_base, rng_at;
+    int32_t  n_rng, n_kv, n_derived, tree;
+    int64_t  n_seq, n_tok;
+    uint64_t lead_dev0, lead_span, lead_kv, lead_kvmax;
+    int64_t  dev_bytes, n_kvmax, batch_bytes, kv_bytes;
+};
+}  /* namespace */
+
+int BatchBuilder::span_record(std::vector<uint8_t>* out) const {
+    if (out_last_ < 0 || !ring_.host) return RAD_E_STATE;
+    const Out& o = out_[out_last_];
+    if (o.batch.empty() || o.kv.empty()) return RAD_E_STATE;
+    const RadBatch& B = o.batch[0];
+    if (B.enc != 0) return RAD_E_UNSUPPORTED;   /* an encoder pass is refused under PPC (media) */
+    SpanHdr h{};
+    h.magic = kSpanMagic;
+    h.build = builds_;
+    h.off = last_off_;
+    h.need = last_need_;
+    h.used = last_used_;
+    h.bt_base = last_bt_base_;
+    h.rng_at = last_rng_at_;
+    h.n_rng = last_n_rng_;
+    h.n_kv = (int32_t)o.kv[0].size();
+    h.n_derived = (int32_t)derived_.size();
+    h.tree = last_tree_ ? 1 : 0;
+    h.n_seq = last_n_seq_;
+    h.n_tok = last_n_tok_;
+    h.lead_dev0 = (uint64_t)(uintptr_t)set_.dev[0];
+    h.lead_span = (uint64_t)(uintptr_t)(ring_.host + last_off_);
+    h.lead_kv = (uint64_t)(uintptr_t)B.kv;
+    h.lead_kvmax = (uint64_t)(uintptr_t)B.kv_used_max_h;
+    h.dev_bytes = set_.dev_bytes;
+    h.n_kvmax = B.kv_used_max_h ? (int64_t)o.kv_used_max_h.size() : 0;
+    h.batch_bytes = (int64_t)sizeof(RadBatch);
+    h.kv_bytes = (int64_t)sizeof(RadKVGroupBatch);
+    const size_t n = sizeof h + sizeof(RadBatch) + o.kv[0].size() * sizeof(RadKVGroupBatch) +
+                     (size_t)h.n_kvmax * sizeof(int32_t) + derived_.size() * sizeof(int64_t) +
+                     (size_t)h.used;
+    out->resize(n);
+    uint8_t* p = out->data();
+    auto put = [&](const void* src, size_t k) { if (k) std::memcpy(p, src, k); p += k; };
+    put(&h, sizeof h);
+    put(&B, sizeof B);
+    put(o.kv[0].data(), o.kv[0].size() * sizeof(RadKVGroupBatch));
+    put(o.kv_used_max_h.data(), (size_t)h.n_kvmax * sizeof(int32_t));
+    for (const Derived& d : derived_) { const int64_t v = d.produced; put(&v, sizeof v); }
+    put(ring_.host + last_off_, (size_t)h.used);
+    return RAD_OK;
+}
+
+const RadBatch* BatchBuilder::apply_span(const uint8_t* rec, int64_t bytes, uint64_t* build,
+                                         std::string* why) {
+    auto fail = [&](const std::string& w) -> const RadBatch* {
+        if (why) *why = w;
+        return nullptr;
+    };
+    SpanHdr h{};
+    if (bytes < (int64_t)sizeof h) return fail("a SPAN section shorter than its header");
+    std::memcpy(&h, rec, sizeof h);
+    if (h.magic != kSpanMagic) return fail("a SPAN section with a wrong magic");
+    if (h.batch_bytes != (int64_t)sizeof(RadBatch) || h.kv_bytes != (int64_t)sizeof(RadKVGroupBatch))
+        return fail("the leader's batch layout differs from this build's");
+    if (h.dev_bytes != set_.dev_bytes)
+        return fail(fmt("the leader's slab is %lld bytes, this rank's %lld (the carves differ)",
+                        (long long)h.dev_bytes, (long long)set_.dev_bytes));
+    if (h.n_kv != (int32_t)set_.groups.size() || h.n_derived != (int32_t)derived_.size())
+        return fail("the leader's KV groups or derivations differ from this rank's program");
+    if (h.off < 0 || h.used < h.bt_base || h.off + h.need > ring_.bytes || h.used > h.need ||
+        h.rng_at + (int64_t)h.n_rng * (int64_t)sizeof(RadCopyRange) > h.used || h.n_kvmax < 0)
+        return fail("a SPAN section whose span does not fit this rank's ring");
+    const int64_t want = (int64_t)sizeof h + (int64_t)sizeof(RadBatch) +
+                         h.n_kv * (int64_t)sizeof(RadKVGroupBatch) + h.n_kvmax * 4 +
+                         h.n_derived * 8 + h.used;
+    if (bytes != want) return fail("a SPAN section of the wrong length");
+    const uint8_t* p = rec + sizeof h;
+    RadBatch B;
+    std::memcpy(&B, p, sizeof B);
+    p += sizeof B;
+    Out& o = out_[out_next_];
+    if (o.batch.empty() || o.kv.empty()) return fail("this rank's builder has no batch slot");
+    std::vector<RadKVGroupBatch>& kv = o.kv[0];
+    kv.resize((size_t)h.n_kv);
+    if (h.n_kv) std::memcpy(kv.data(), p, (size_t)h.n_kv * sizeof(RadKVGroupBatch));
+    p += (size_t)h.n_kv * sizeof(RadKVGroupBatch);
+    o.kv_used_max_h.resize((size_t)h.n_kvmax);
+    if (h.n_kvmax) std::memcpy(o.kv_used_max_h.data(), p, (size_t)h.n_kvmax * 4);
+    p += (size_t)h.n_kvmax * 4;
+    for (Derived& d : derived_) { std::memcpy(&d.produced, p, 8); p += 8; }
+
+    /* The span, at the leader's ring offset: the ring is the same size and the leader reserved
+     * from the same head, so the same flights clash. */
+    ring_.head = h.off;
+    int64_t off = 0;
+    if (reserve(h.need, &off) < 0 || off != h.off)
+        return fail(fmt("the span at %lld could not be placed in this rank's ring", (long long)h.off));
+    char* const span = ring_.host + off;
+    std::memcpy(span, p, (size_t)h.used);
+    carve(set_, span);
+    const RankIO& io = ranks_[0];
+    const RadCopyRange* rng = reinterpret_cast<const RadCopyRange*>(span + h.rng_at);
+    int st = rad_memcpy_ranges_async(set_.dev[0], span, h.bt_base, rng, h.n_rng, io.stream);
+    if (st < 0) return fail(fmt("the upload failed: %s", rad_strerror(st)));
+    for (const Derived& d : derived_) {
+        const bool tail = !std::strcmp(d.name, "prefill_tail") ||
+                          !std::strcmp(d.name, "prefill_tail_anchors");
+        if (tail && d.produced <= 1) continue;
+        if (d.produced <= 0) continue;
+        if (d.handle >= io.prog->buffers.size() || !io.prog->buffers[d.handle].ptr)
+            return fail(fmt("derived buffer '%s' has no address on this rank", d.name));
+        st = rad_memcpy_async(io.prog->buffers[d.handle].ptr, set_.h_derived + d.off,
+                              d.produced * (int64_t)sizeof(int32_t), io.stream);
+        if (st < 0) return fail(fmt("derived buffer '%s': %s", d.name, rad_strerror(st)));
+    }
+    const int ev = ev_free_.back();
+    ev_free_.pop_back();
+    if (rad_event_record(ev_[(size_t)ev][0], io.stream) < 0) {
+        ev_free_.push_back(ev);
+        return fail("could not record the staging event");
+    }
+    ring_.fifo[(ring_.first + ring_.live) % kFlights] = Flight{ off, off + h.used, ev };
+    ++ring_.live;
+    ring_.head = off + h.used;
+
+    /* Rebase every pointer of the leader's view: its slab onto this rank's, its span onto this
+     * rank's copy, its group array and kv bound onto this Out's. Anything else is refused. */
+    const uintptr_t d0 = (uintptr_t)h.lead_dev0, s0 = (uintptr_t)h.lead_span;
+    const uintptr_t dend = d0 + (uintptr_t)h.dev_bytes;
+    const uintptr_t send = s0 + (uintptr_t)std::max(h.used, h.bt_base);
+    std::string bad;
+    auto rel = [&](const void* q, const char* name) -> const void* {
+        const uintptr_t v = (uintptr_t)q;
+        if (!v) return nullptr;
+        if (v >= d0 && v < dend) return (const char*)set_.dev[0] + (v - d0);
+        if (v >= s0 && v < send) return span + (v - s0);
+        if (bad.empty()) bad = name;
+        return nullptr;
+    };
+#define REL(f) B.f = (decltype(B.f))rel(B.f, #f)
+    REL(token_ids); REL(positions); REL(cu_seqlens); REL(seq_ids); REL(lora_slot); REL(out_ids);
+    REL(q_lens); REL(ctx_lens); REL(num_accepted); REL(spec_parent); REL(checkpoint_tok);
+    REL(checkpoint_slot); REL(draft_out_ids); REL(rope_pos); REL(mm_rows); REL(plugin_words);
+    REL(plugin_cu); REL(plugin_words_h); REL(plugin_cu_h); REL(positions_h); REL(bidi_row);
+    REL(bidi_n); REL(bidi_seq); REL(bidi_used); REL(anchor_rows); REL(ckpt_cu); REL(vl_mask);
+    REL(prefill_tail_h);
+#undef REL
+    /* What PPC-1 does not carry: media rows and towers, generators. */
+    if (B.mm_embd || B.enc_pixels || B.enc_coord || B.enc_cu || B.enc_seg_h || B.enc_seg_w ||
+        B.gen_b || B.agen_b || B.vgen_b || B.sgen_b)
+        return fail("the leader's batch carries media or generator inputs, which PPC-1 does not carry");
+    for (int k = 0; k < B.n_mm_aux && k < RAD_ENCODER_MAX_AUX; ++k)
+        if (B.mm_aux[k]) return fail("the leader's batch carries media rows");
+    for (RadKVGroupBatch& g : kv) {
+        g.slot_mapping = (int32_t*)rel(g.slot_mapping, "kv.slot_mapping");
+        g.block_table  = (int32_t*)rel(g.block_table, "kv.block_table");
+        g.seqused      = (int32_t*)rel(g.seqused, "kv.seqused");
+        g.state_index  = (int32_t*)rel(g.state_index, "kv.state_index");
+        g.seqused_h    = (const int32_t*)rel(g.seqused_h, "kv.seqused_h");
+        if (g.stream) return fail("the leader's batch streams a KV group, which PPC-1 does not carry");
+    }
+    if (!bad.empty()) return fail(fmt("the leader's '%s' points outside its slab and span", bad.c_str()));
+    B.kv = (uintptr_t)B.kv == (uintptr_t)h.lead_kv ? kv.data() : nullptr;
+    if (h.n_kv && !B.kv) return fail("the leader's group view is not its own");
+    B.kv_used_max_h = h.n_kvmax ? o.kv_used_max_h.data() : nullptr;
+    o.batch[0] = B;
+    o.has_seqs = false;
+    o.seqs.clear();
+    last_off_ = off;
+    last_need_ = h.need;
+    last_used_ = h.used;
+    last_bt_base_ = h.bt_base;
+    last_rng_at_ = h.rng_at;
+    last_n_rng_ = h.n_rng;
+    last_n_seq_ = h.n_seq;
+    last_n_tok_ = h.n_tok;
+    last_tree_ = h.tree != 0;
+    builds_ = h.build;
+    if (build) *build = h.build;
+    out_last_ = out_next_;
+    out_next_ = (out_next_ + 1) % kOut;
+    return &o.batch[0];
 }
 
 const RadBatch* BatchBuilder::batch_for(int rank) const {

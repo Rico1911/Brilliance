@@ -17,6 +17,7 @@
 #include "device/device.h"
 #include "format/radfile.h"
 #include "gen_config.h"
+#include "kvstream/bringup.h"
 #include "kvstream/stage.h"
 #include "place/rtrace.h"
 #include "sample/accept.h"
@@ -875,10 +876,33 @@ int Engine::page_back_in(int64_t* left) {
         return frc;
     }
     if (irc < 0) return irc;
-    if (erc < 0)
+    if (erc < 0) {
         device_set_error("the KV cache and expert ranges could not be backed again: %s",
                          elastic_why.c_str());
-    return erc;
+        return erc;
+    }
+    /* The elastic KV pool was discarded on park and re-backed with fresh, uninitialised pages.
+     * Re-initialise the kvstream residency maps and control counters carved out of it on every
+     * rank (as configure_kv does at bring-up) and reset stream_prev_ so cumulative counter deltas
+     * start from zero again. */
+    const int prev_dev = dev_current();
+    for (auto& r : ranks_) {
+        if (r->kv.stream_cost().groups <= 0) continue;
+        if (rad_dev_set(r->device) < 0) {
+            (void)rad_dev_set(prev_dev);
+            device_set_error("selecting rank %d device for kvstream restore failed", r->index);
+            return RAD_E_DEVICE;
+        }
+        if (const int krc = kvstream_fill(r->kv); krc < 0) {
+            (void)rad_dev_set(prev_dev);
+            device_set_error("kvstream maps on rank %d could not be re-initialised after restore: %s",
+                             r->index, rad_strerror(krc));
+            return krc;
+        }
+    }
+    (void)rad_dev_set(prev_dev);
+    stream_prev_.clear();
+    return RAD_OK;
 }
 
 int Engine::unpark_live(std::string* why, int64_t* left) {
@@ -1140,7 +1164,8 @@ void Engine::stream_probe(const std::string& sl_name) {
  */
 
 int Engine::declare_sampler(int rank, RadBuilder* b, int64_t logits_width, bool sizing) {
-    Rank& r = *ranks_[(size_t)rank];
+    /* By global index: a job's rank process holds one rank, at position 0 (ppc4-engine). */
+    Rank& r = rank_by_index(rank);
     /* A sizing declare uses a throwaway sampler: the chain must be in the Program so the buffer
      * list matches, but the rank's sampler keeps the real declare's handles. */
     Sampler scratch;
@@ -1450,6 +1475,8 @@ void Engine::rank_loop(int index) {
     /* Brilliance: for the stop journal only, kept in this thread (util/stoplog.h). */
     int last_issued = -1;
     bool released = false;
+    /* Brilliance, PPC-1: a follower under the seam takes its sampler packets in sequence. */
+    SeamLink* const link = seam_follower(index) ? seam_links_[(size_t)index].get() : nullptr;
     for (;;) {
         released = barrier_->arrive_and_wait();         /* released against this step's batch */
 #ifdef RAD_ENABLE_RANK_STOP_TEST_HOOK
@@ -1473,6 +1500,19 @@ void Engine::rank_loop(int index) {
          * stop closes the barrier (RankBarrier::close): no new step is released, and the step's
          * join still turns for every rank. */
         if (!released) break;
+
+        /* Brilliance, PPC-1 (ppc2-seam): a follower applies rank 0's record for this release on
+         * its own thread first -- the upload, clears, restores, advance, arena level, KV mark and
+         * checkpoint stage, or a POST's saves and acceptance -- in the order rank 0 did its own. A
+         * POST release runs no pass on any rank. */
+        if (link) {
+            const int as = seam_apply(r, index);
+            if (as < 0) step_status_.store(as, std::memory_order_release);
+        }
+        if (seam_ && issue_what_.load(std::memory_order_acquire) == kIssuePost) {
+            barrier_->arrive_and_wait();
+            continue;
+        }
 
         const RadBatch* b = step_batch_.load(std::memory_order_acquire);
         if (b) {
@@ -1515,6 +1555,20 @@ void Engine::rank_loop(int index) {
                     std::unique_lock<std::mutex> lk(build_mu_);
                     build_cv_.wait(lk, [this] { return build_ready_; });
                     bst = build_status_;
+                }
+                /* PPC-1: a follower stages rank 0's packet, cut for its window; a failed
+                 * staging comes as a packet saying so. */
+                if (link) {
+                    bool skip = false;
+                    const uint64_t want = link->consumed_samp.load(std::memory_order_relaxed) + 1;
+                    const int ls = r.sampler.load_packet(link->samp.data(),
+                                                         (int64_t)link->samp.size(), want, &skip);
+                    if (ls < 0) { s = ls; bst = ls; step_status_.store(ls, std::memory_order_release); }
+                    else {
+                        link->consumed_samp.store(want, std::memory_order_release);
+                        seam_packets_.fetch_add(1, std::memory_order_relaxed);
+                        if (skip) bst = RAD_E_STATE;
+                    }
                 }
                 /* The sampler chain goes on the same stream behind the model with no host sync
                  * (spec §13). */
@@ -1561,7 +1615,12 @@ int Engine::prepare_release(const RadBatch* b, bool ahead) {
      * admission grew rank 0's cache and the new ids are already in the table. Done here, not on
      * the 100 ms arbiter tick, because the step is about to run; safe because every rank thread is
      * parked. */
+    /* PPC-1: a follower takes rank 0's mark from its record (KV_MARKS). */
+    if (seam_)
+        for (size_t g = 1; g < seam_links_.size(); ++g)
+            seam_links_[g]->pending.kv_marks(ranks_[0]->kv.loan_tokens());
     for (size_t i = 1; i < ranks_.size(); ++i) {
+        if (seam_) continue;
         if (rad_dev_set(ranks_[i]->device) < 0) continue;
         if (ranks_[i]->kv.follow(ranks_[0]->kv) < 0)
             step_status_.store(RAD_E_NOMEM, std::memory_order_release);
@@ -1569,9 +1628,11 @@ int Engine::prepare_release(const RadBatch* b, bool ahead) {
     if (ranks_.size() > 1) (void)rad_dev_set(ranks_[0]->device);
     /* The stage's ranges for every rank (kvstream/stage.h, "Volume"): the blocks the step's own
      * tables name. Rank 0's allocator hands out the block ids every rank uses, and the ranks are
-     * parked, so no allocation races the read. */
+     * parked, so no allocation races the read. KV streaming is refused under the seam, so a
+     * follower has no stage to bind. */
     kvstream_step_runs(ranks_[0]->kv, b, sched_.step_seqs(b), &stage_runs_);
-    for (auto& rk : ranks_) kvstream_bound_live(&rk->ctx, stage_runs_);
+    for (auto& rk : ranks_)
+        if (!seam_follower(rk->index)) kvstream_bound_live(&rk->ctx, stage_runs_);
     /* A checkpoint inside the step: every rank's Ctx copies into its stage (Ctx::set_ckpt_snap). */
     return ckpt_stage_arm(b);
 }
@@ -1593,6 +1654,8 @@ int Engine::issue_ahead(const RadBatch** out) {
                             depth_block_ ? depth_of_[(size_t)i] : block_steps_);
     const RadBatch* nb = sched_.step_next();
     if (!nb) return RAD_OK;
+    /* PPC-1: each follower uploads this build itself, first in its record. */
+    if (seam_) RAD_TRY(seam_upload());
 #ifdef RAD_ENABLE_KV_ROLLBACK_TEST_HOOK
     kv_test_prepare(sched_.plan(), nb->step, ranks_);
 #endif
@@ -1606,6 +1669,7 @@ int Engine::issue_ahead(const RadBatch** out) {
      * and drafts. */
     RAD_TRY(advance_all(ADV_TRUNK, 0, false));
     RAD_TRY(prepare_release(nb, /*ahead=*/true));
+    if (seam_) RAD_TRY(seam_write(ppc::kCmdModel, nb));
     issue_what_.store(kIssueModel, std::memory_order_release);
     step_batch_.store(nb, std::memory_order_release);
     barrier_->arrive_and_wait();
@@ -1736,6 +1800,9 @@ int Engine::step_loop() {
         const uint64_t woke = issued ? 0 : sched_.wake_seq();
         if (issued) sched_.promote_next();
         else        b = sched_.step();
+        /* PPC-1: each follower uploads a build the loop made itself, first in its record. */
+        if (seam_ && b && !issued)
+            if (const int us = seam_upload(); us < 0) return fail_loop(us);
         if (memory_fence_status() < 0) return fail_loop(memory_fence_status());
         if (!b) {
             /* Idle: back off in small steps instead of spinning; the first wait is short so a new
@@ -1826,6 +1893,8 @@ int Engine::step_loop() {
                 if (!rq) continue;
                 bool failed = false;
                 for (auto& rk : ranks_) {
+                    /* PPC-1: followers keep no requests; rank 0 stages for them. */
+                    if (seam_follower(rk->index)) continue;
                     if (rk->sampler.has_request(rq->id)) continue;
                     std::string err;
                     if (rk->sampler.begin_request(rq->id, rq->sp, &err) < 0) {
@@ -1844,6 +1913,7 @@ int Engine::step_loop() {
             }
             if (t_on) phase_mark(PH_BEGIN);
             for (auto& rk : ranks_) {
+                if (seam_follower(rk->index)) continue;   /* PPC-1: write_packet, below */
                 const int s = rk->sampler.build_step(so.reqs, b->step);
                 if (s < 0) { RAD_ERR("sampler build_step: %s", rad_strerror(s)); return s; }
                 /* A request the sampler could not serve is cancelled; the step goes on. */
@@ -1903,6 +1973,9 @@ int Engine::step_loop() {
                 build_status_ = RAD_OK;
             }
             if (const int ps = prepare_release(b); ps < 0) return fail_loop(ps);
+            if (seam_) {
+                if (const int ws = seam_write(ppc::kCmdAll, b); ws < 0) return fail_loop(ws);
+            }
             /* An embedding program has no sampler to issue behind its pass. */
             issue_what_.store(embedding_ ? kIssueModel : kIssueAll, std::memory_order_release);
             step_batch_.store(b, std::memory_order_release);
@@ -1910,6 +1983,10 @@ int Engine::step_loop() {
             {
                 /* Stage the sampler while the ranks enqueue and the device runs the pass. */
                 bst = stage_sampler();
+                if (seam_) {
+                    const int ps = seam_packets(b, bst);
+                    if (ps < 0 && bst >= 0) bst = ps;
+                }
                 {
                     std::lock_guard<std::mutex> lk(build_mu_);
                     build_ready_  = true;
@@ -1923,6 +2000,16 @@ int Engine::step_loop() {
              * sampler is staged from the correct state and its chain queued behind the running
              * pass. */
             bst = stage_sampler();
+            if (seam_) {
+                /* Across processes a follower reads its ring in order: the SAMPLER record, then
+                 * the packet its sampler loads (Engine::follow). */
+                if (ppc_)
+                    if (const int ws = seam_write(ppc::kCmdSampler, b); ws < 0) return fail_loop(ws);
+                const int ps = seam_packets(b, bst);
+                if (ps < 0 && bst >= 0) bst = ps;
+                if (!ppc_)
+                    if (const int ws = seam_write(ppc::kCmdSampler, b); ws < 0) return fail_loop(ws);
+            }
             {
                 std::lock_guard<std::mutex> lk(build_mu_);
                 build_ready_  = true;
@@ -1949,6 +2036,11 @@ int Engine::step_loop() {
             RAD_ERR("step %d failed: %s -- the engine cannot continue", b->step, rad_strerror(st));
             return fail_loop(st);
         }
+        /* PPC-1 (ppc4-engine): a follower's error (STATUS) or the job's abort, before this step
+         * is committed. */
+        if (ppc_) {
+            if (const int fe = ppc_leader_check(); fe < 0) return fail_loop(fe);
+        }
 
         /* Snapshot after the step that produced the state (save_checkpoints). Where a block
          * drafter's window rides in the snapshot, its context pass must store the step's rows
@@ -1965,6 +2057,12 @@ int Engine::step_loop() {
         st = block_drafting() ? issue_block_drafter(b->step, so)
                               : issue_serial_drafter(b->step, so);
         if (st < 0) return fail_loop(st);
+        /* PPC-1: the followers' share of the saves and the acceptance above, on their own
+         * streams, before anything else is enqueued on them. */
+        if (seam_) {
+            st = seam_post();
+            if (st < 0) return fail_loop(st);
+        }
         /* Behind the step's last resolve and before its end event, so collect_step's wait covers it. */
         st = stream_probe_issue(b);
         if (st < 0) return fail_loop(st);
@@ -2390,7 +2488,14 @@ int Engine::ckpt_stage_arm(const RadBatch* b) {
         for (const StepEntry& e : sched_.plan().e)
             if (e.ckpt_slot >= 0 && e.ckpt_tok >= 0 && e.ckpt_tok + 1 < e.n_tokens) in = &e;
     if (!in) {
-        for (auto& rk : ranks_) rk->ctx.set_ckpt_snap(nullptr, ckpt_slots_, ck_stage_off_, ck_stage_lb_);
+        for (auto& rk : ranks_) {
+            if (seam_follower(rk->index)) continue;
+            rk->ctx.set_ckpt_snap(nullptr, ckpt_slots_, ck_stage_off_, ck_stage_lb_);
+        }
+        /* PPC-1: every follower (in this process or another) from its record. */
+        if (seam_)
+            for (size_t g = 1; g < seam_links_.size(); ++g)
+                seam_links_[g]->pending.ckpt_snap(false, ckpt_slots_.data(), ckpt_slots_.size());
         return RAD_OK;
     }
     if (in->ckpt_tok + 1 != b->ckpt_cut || !state_slots_of(in->seq, &ckpt_slots_)) {
@@ -2400,8 +2505,13 @@ int Engine::ckpt_stage_arm(const RadBatch* b) {
         return RAD_E_STATE;
     }
     /* The step writes the stage; the last snapshot left it on the same stream (save_checkpoints). */
-    for (auto& rk : ranks_)
+    for (auto& rk : ranks_) {
+        if (seam_follower(rk->index)) continue;
         rk->ctx.set_ckpt_snap(rk->kv.ckpt_stage(), ckpt_slots_, ck_stage_off_, ck_stage_lb_);
+    }
+    if (seam_)
+        for (size_t g = 1; g < seam_links_.size(); ++g)
+            seam_links_[g]->pending.ckpt_snap(true, ckpt_slots_.data(), ckpt_slots_.size());
     return RAD_OK;
 }
 
@@ -2454,20 +2564,11 @@ int Engine::save_checkpoints() {
                 const bool inside = e.ckpt_tok + 1 < e.n_tokens && !ck_stage_off_.empty();
                 for (size_t ri = 0; ri < ranks_.size(); ++ri) {
                     auto& rk = ranks_[ri];
+                    /* PPC-1: a follower saves its own shard from its record (below). */
+                    if (seam_follower(rk->index)) continue;
                     if (ranks_.size() > 1) (void)rad_dev_set(rk->device);
-                    int s = RAD_OK;
-                    if (!inside) {
-                        s = rk->kv.checkpoint_save(ckpt_slots_.data(), (int)ckpt_slots_.size(),
-                                                   e.ckpt_slot, rk->ctx.stream(), &ckpt_win_);
-                    } else {
-                        /* The layers the step did not snapshot (rad_ckpt_snap) are the ones it did
-                         * not change: a drafter head's state, which moves only in the drafter's
-                         * passes behind this copy. */
-                        s = rk->kv.checkpoint_stage_rest(
-                            ckpt_slots_.data(), (int)ckpt_slots_.size(), rk->ctx.stream(),
-                            [&](size_t g, int64_t li) { return rk->ctx.ckpt_snapped(g, li); });
-                        if (s >= 0) s = rk->kv.checkpoint_stage_out(e.ckpt_slot, rk->ctx.stream());
-                    }
+                    const int s = save_on(*rk, inside, ckpt_slots_.data(), (int)ckpt_slots_.size(),
+                                          e.ckpt_slot, &ckpt_win_);
                     if (s < 0) {
                         RAD_ERR("rank %d could not snapshot sequence %llu into checkpoint slot "
                                 "%d: %s", rk->index, (unsigned long long)e.seq,
@@ -2477,6 +2578,14 @@ int Engine::save_checkpoints() {
                     }
                 }
                 if (ranks_.size() > 1) (void)rad_dev_set(ranks_[0]->device);
+                if (seam_) {
+                    ppc::Ckpt c;
+                    c.ck_slot = e.ckpt_slot;
+                    c.inside = inside;
+                    c.slots = ckpt_slots_;
+                    c.win = ckpt_win_;
+                    for (size_t g = 1; g < seam_links_.size(); ++g) seam_links_[g]->pending.save(c);
+                }
                 /* RADIANCE_DEBUG_CKPT_HASH=1: wait for the snapshot and log a digest of each
                  * rank's shard, to compare two builds' snapshots byte for byte. A debugging aid:
                  * it drains the streams. */
@@ -2487,6 +2596,7 @@ int Engine::save_checkpoints() {
                 if (hash_on) {
                     for (size_t ri = 0; ri < ranks_.size(); ++ri) {
                         auto& rk = ranks_[ri];
+                        if (seam_follower(rk->index)) continue;   /* PPC-1: rank 0's shard only */
                         if (ranks_.size() > 1) (void)rad_dev_set(rk->device);
                         (void)rad_stream_sync(rk->ctx.stream());
                         const unsigned char* p = (const unsigned char*)rk->kv.checkpoint_ptr(e.ckpt_slot);
@@ -2802,7 +2912,7 @@ int Engine::collect_step(const RadBatch* b, StepOut& so) {
              * truncated `acc`, so it sees exactly what the client sees. */
             if (e.req)
                 for (auto& rk : ranks_)
-                    for (int32_t j = 0; j <= acc; ++j) {
+                    for (int32_t j = 0; j <= acc && !seam_follower(rk->index); ++j) {
                         const int as = rk->sampler.accept_token(e.req->id, out[j]);
                         /* A parse that outgrew the grammar's bounds fails the request at its next
                          * mask; not an engine defect. */
@@ -2827,7 +2937,8 @@ int Engine::collect_step(const RadBatch* b, StepOut& so) {
         /* Advance the grammar on every rank: each builds the mask for its own vocabulary shard from
          * its own automaton. */
         if (e.req)
-            for (auto& rk : ranks_) rk->sampler.accept_token(e.req->id, so.token[i]);
+            for (auto& rk : ranks_)
+                if (!seam_follower(rk->index)) rk->sampler.accept_token(e.req->id, so.token[i]);
     }
 
     /* Update may_speculate here, because a lazy grammar becomes constraining inside accept_token
@@ -2910,6 +3021,38 @@ void Engine::loan_tick(bool idle) {
  * in those slots revert to their host copies (an address change, not a copy) and both streams
  * that can read a slot are drained. A prefill pays this on its first chunk only, since the loan
  * does not regrow until steps have been small for a while (arena_tick). */
+/* One rank's share of arena_step: the reclaim from the expert slab, the level, the stager's ring
+ * and its next-prefill hint. `rows` is the level's rows (arena_last_). */
+int Engine::arena_on(Rank& rk, int level, int64_t rows, bool more, int32_t first_layer,
+                     int64_t n_tok) {
+    Rank* const r = &rk;
+    const int64_t allow = r->arena_lent[(size_t)level];
+    if (r->mover.loan(Mover::kLendArena) > allow ||
+        r->mover.loan_held(Mover::kLendArena) > allow) {
+        RAD_TRY(rad_dev_set(r->device));
+        const int st = r->mover.reclaim(Mover::kLendArena, allow, &r->heat);
+        if (st < 0) {
+            RAD_ERR("rank %d: taking the arena back from the expert slab for a %lld-token step: "
+                    "%s", r->index, (long long)n_tok, rad_strerror(st));
+            return st;
+        }
+    }
+    RAD_TRY(r->ctx.set_level(level));
+    /* The full plan lends nothing, so its top (the staging region) is the step's ring; the
+     * span's shared level keeps a place of its own for it (stager.h); every other level
+     * lends both. */
+    char* const ring = level == 0 ? r->stager.ring_full()
+                     : rows == arena_span_rows_ && r->arena_low_off >= 0
+                           ? r->stager.ring_low() : nullptr;
+    r->stager.set_ring(ring);
+    /* The next step's first layers go ahead only from the full plan, into the region at the
+     * top that no level's buffers use. At the shared level the ring is memory the full plan
+     * computes in, and a copy still going there when such a step starts would race it; a
+     * pass's own copies are behind its own ops, which wait for them. */
+    r->stager.set_next_prefill(more && level == 0, first_layer);
+    return RAD_OK;
+}
+
 int Engine::arena_step(const RadBatch* b, bool ahead) {
     if (arena_rows_.size() <= 1 || !b) return RAD_OK;
     /* An encoder pass needs the full plan: its activations are sized by the pass, and a plugin
@@ -2934,30 +3077,17 @@ int Engine::arena_step(const RadBatch* b, bool ahead) {
      * else, a whole trunk. */
     const int32_t first_layer = more ? sched_.next_prefill_first_layer(ahead) : 0;
     for (auto& r : ranks_) {
-        const int64_t allow = r->arena_lent[(size_t)level];
-        if (r->mover.loan(Mover::kLendArena) > allow ||
-            r->mover.loan_held(Mover::kLendArena) > allow) {
-            RAD_TRY(rad_dev_set(r->device));
-            const int st = r->mover.reclaim(Mover::kLendArena, allow, &r->heat);
-            if (st < 0) {
-                RAD_ERR("rank %d: taking the arena back from the expert slab for a %lld-token step: "
-                        "%s", r->index, (long long)b->n_tok, rad_strerror(st));
-                return st;
-            }
-        }
-        RAD_TRY(r->ctx.set_level(level));
-        /* The full plan lends nothing, so its top (the staging region) is the step's ring; the
-         * span's shared level keeps a place of its own for it (stager.h); every other level
-         * lends both. */
-        char* const ring = level == 0 ? r->stager.ring_full()
-                         : arena_last_ == arena_span_rows_ && r->arena_low_off >= 0
-                               ? r->stager.ring_low() : nullptr;
-        r->stager.set_ring(ring);
-        /* The next step's first layers go ahead only from the full plan, into the region at the
-         * top that no level's buffers use. At the shared level the ring is memory the full plan
-         * computes in, and a copy still going there when such a step starts would race it; a
-         * pass's own copies are behind its own ops, which wait for them. */
-        r->stager.set_next_prefill(more && level == 0, first_layer);
+        if (seam_follower(r->index)) continue;
+        RAD_TRY(arena_on(*r, level, arena_last_, more, first_layer, b->n_tok));
+    }
+    if (seam_) {
+        ppc::SecArena a{};
+        a.level = level;
+        a.first_layer = first_layer;
+        a.rows = arena_last_;
+        a.n_tok = b->n_tok;
+        a.more = more ? 1u : 0u;
+        for (size_t g = 1; g < seam_links_.size(); ++g) seam_links_[g]->pending.arena(a);
     }
     if (ranks_.size() > 1) (void)rad_dev_set(ranks_[0]->device);
     return RAD_OK;
@@ -3132,7 +3262,9 @@ void Engine::drain_completed() {
     /* Taken, not read: HTTP cancels append to the list, and nothing else consumes it, so each id
      * is seen exactly once. */
     sched_.take_completed(&done_);
-    for (uint64_t id : done_) for (auto& rk : ranks_) rk->sampler.end_request(id);
+    for (uint64_t id : done_)
+        for (auto& rk : ranks_)
+            if (!seam_follower(rk->index)) rk->sampler.end_request(id);
 }
 
 /* Zero freshly assigned recurrent slots before the step that reads them. The manager records the
@@ -3140,16 +3272,26 @@ void Engine::drain_completed() {
  * first step. Each rank clears by its own plan: the slot number is the scheduler's, but the state
  * size depends on the heads this rank holds, which can differ per rank (rad_arch.h
  * remainder_place). */
+void Engine::clear_states_on(Rank& rk, int32_t group, int32_t slot) {
+    const KVGroupPlan* gp = rk.kv.plan(group);
+    if (!gp || !gp->stateful()) return;
+    const int64_t bytes = gp->layer_bytes_per_state();
+    for (int64_t l = 0; l < gp->n_layers; ++l)
+        if (void* p = rk.kv.state_ptr(group, (int32_t)l, slot))
+            rad_memset_async(p, 0, bytes, rk.ctx.stream());
+}
+
 void Engine::clear_fresh_states() {
-    for (const StateClear& c : ranks_[0]->kv.state_clears()) {
-        for (auto& rk : ranks_) {
-            const KVGroupPlan* gp = rk->kv.plan(c.group);
-            if (!gp || !gp->stateful()) continue;
-            const int64_t bytes = gp->layer_bytes_per_state();
-            for (int64_t l = 0; l < gp->n_layers; ++l)
-                if (void* p = rk->kv.state_ptr(c.group, (int32_t)l, c.slot))
-                    rad_memset_async(p, 0, bytes, rk->ctx.stream());
-        }
+    const std::vector<StateClear>& cl = ranks_[0]->kv.state_clears();
+    for (const StateClear& c : cl)
+        for (auto& rk : ranks_)
+            if (!seam_follower(rk->index)) clear_states_on(*rk, c.group, c.slot);
+    /* PPC-1: the followers clear the same slots by their own plans (CLEARS). */
+    if (seam_ && !cl.empty()) {
+        std::vector<ppc::SecClear> sc(cl.size());
+        for (size_t k = 0; k < cl.size(); ++k) sc[k] = ppc::SecClear{ cl[k].group, cl[k].slot };
+        for (size_t i = 1; i < seam_links_.size(); ++i)
+            seam_links_[i]->pending.clears(sc.data(), sc.size());
     }
     ranks_[0]->kv.clear_state_clears();
 }
@@ -3177,11 +3319,11 @@ int Engine::restore_hits(const StepPlan& plan) {
             }
             for (size_t ri = 0; ri < ranks_.size(); ++ri) {
                 auto& rk = ranks_[ri];
+                /* PPC-1: a follower restores its own shard from its record (RESTORES, below). */
+                if (seam_follower(rk->index)) continue;
                 if (ranks_.size() > 1) (void)rad_dev_set(rk->device);
-                const int s = rk->kv.checkpoint_restore(ckpt_slots_.data(),
-                                                        (int)ckpt_slots_.size(),
-                                                        e.ckpt_restore, rk->ctx.stream(),
-                                                        &ckpt_win_);
+                const int s = restore_on(*rk, ckpt_slots_.data(), (int)ckpt_slots_.size(),
+                                         e.ckpt_restore, &ckpt_win_);
                 if (s < 0) {
                     RAD_ERR("could not restore sequence %llu from checkpoint slot %d on "
                             "rank %d: %s", (unsigned long long)e.seq,
@@ -3191,9 +3333,369 @@ int Engine::restore_hits(const StepPlan& plan) {
                 }
             }
             if (ranks_.size() > 1) (void)rad_dev_set(ranks_[0]->device);
+            if (seam_) {
+                ppc::Ckpt c;
+                c.ck_slot = e.ckpt_restore;
+                c.slots = ckpt_slots_;
+                c.win = ckpt_win_;
+                for (size_t g = 1; g < seam_links_.size(); ++g) seam_links_[g]->pending.restore(c);
+            }
         }
         return RAD_OK;
     });
+}
+
+int Engine::restore_on(Rank& rk, const int32_t* slots, int n_slots, int32_t ck,
+                       const std::vector<int32_t>* win) {
+    return rk.kv.checkpoint_restore(slots, n_slots, ck, rk.ctx.stream(), win);
+}
+
+/* One rank's checkpoint save: from the live slots, or, for a checkpoint inside the step, the
+ * layers the step did not snapshot and then the stage, in one copy (save_checkpoints). */
+int Engine::save_on(Rank& rk, bool inside, const int32_t* slots, int n_slots, int32_t ck,
+                    const std::vector<int32_t>* win) {
+    if (!inside) return rk.kv.checkpoint_save(slots, n_slots, ck, rk.ctx.stream(), win);
+    /* The layers the step did not snapshot (rad_ckpt_snap) are the ones it did not change: a
+     * drafter head's state, which moves only in the drafter's passes behind this copy. */
+    int s = rk.kv.checkpoint_stage_rest(
+        slots, n_slots, rk.ctx.stream(),
+        [&](size_t g, int64_t li) { return rk.ctx.ckpt_snapped(g, li); });
+    if (s >= 0) s = rk.kv.checkpoint_stage_out(ck, rk.ctx.stream());
+    return s;
+}
+
+/* ------------------------------------------------------------------ PPC-1: the in-process seam
+ *
+ * Brilliance, stage ppc2-seam of the process-per-card port (artifacts/pm/r034/ppc1/PPC-AUDIT.md,
+ * section 11). BRILLIANCE_PPC_SEAM=1 turns it on; unset or 0 leaves every path above as it was.
+ *
+ * What crosses: each release writes one record a follower (StepCmd, core/ppc/wire.h) holding,
+ * in the order rank 0 did the same work on its own stream, the follower's upload of the build,
+ * the state clears, the prefix-hit restores, the card-side advance, the arena level, the KV loan
+ * mark and the in-step checkpoint stage; a POST release after a step's join carries the
+ * checkpoint saves and the card-side acceptance. The sampler is staged once on rank 0 and each
+ * follower loads a packet cut for its own vocabulary window. Records and packets carry a
+ * sequence number and a checksum; a follower that reads one out of order or damaged fails the
+ * step rather than apply it.
+ *
+ * Still read in process (later stages): the follower's view of the batch (BatchBuilder::batch_for)
+ * and the advance's offsets (advance_args) come from the builder rank 0 owns, the upload's span
+ * from its pinned ring (ppc3 carries the span inline and each follower keeps a replica); the
+ * loan and arena ticks, the scored rows, the tiers and the debug probes still reach followers
+ * from the step loop with their threads parked. */
+
+int Engine::seam_init() {
+    seam_ = false;
+    const char* v = std::getenv("BRILLIANCE_PPC_SEAM");
+    bool on = v && (!std::strcmp(v, "1") || !std::strcmp(v, "on") || !std::strcmp(v, "true"));
+    if (v && *v && !on && std::strcmp(v, "0") && std::strcmp(v, "off") && std::strcmp(v, "false"))
+        RAD_WARN("BRILLIANCE_PPC_SEAM=%s: expected 1 or 0; the seam stays off", v);
+    /* ppc4-engine: a process-per-card rank always runs the seam, across processes. */
+    if (ppc_) on = true;
+    if (!on) return RAD_OK;
+
+    /* The refusal list (audit section 6), what this engine can check. Each names the setting. */
+    std::vector<std::string> no;
+    if (cfg_.tp < 2 || (!ppc_ && ranks_.size() < 2))
+        no.push_back("it needs two or more cards (tp 2 or more)");
+    if (cfg_.n_spec > 0 || cfg_.spec_ngram > 0 || serial_drafting() || block_drafting() ||
+        drafter_.kind == RAD_DRAFT_HISTORY)
+        no.push_back("it serves no drafter yet; set num-speculative-tokens: 0");
+    if (cfg_.prefix_cache_mib > 0)
+        no.push_back("the prefix cache's host tier is not carried yet; set prefix-cache-mib: 0 (the "
+                     "device prefix cache stays on)");
+    if (cfg_.lora.max_loras > 0 || !cfg_.lora.adapters.empty())
+        no.push_back("LoRA is not carried");
+    /* Media (audit P4): an encoder pass stages its rows on every rank from rank 0's builder,
+     * which only one process can do. In this one-process stage the pass is released with a
+     * record like any other, so a model that declares a tower (qwen27-iq8r-2card does) still
+     * serves; a process-per-card job (ppc4) must refuse media or carry the rows. */
+    const bool media = ranks_[0]->program.encoder.modalities != 0 ||
+                       ranks_[0]->program.audio_encoder.modalities != 0;
+    if (gen_ || embedding_ || ranks_[0]->program.is_pass_driven())
+        no.push_back("this program kind runs one process");
+    if (cfg_.kld() || cfg_.calib() || cfg_.diagnose_mode())
+        no.push_back("scored rows are not carried (KL, calibration and diagnose modes)");
+    if (cfg_.ngram_resolved == TablePlacement::Ram || cfg_.ngram_resolved == TablePlacement::Vram)
+        no.push_back("an n-gram table in RAM or on the card would be copied once per process; use "
+                     "ngram-placement: disk");
+    if (cfg_.p2p == RAD_P2P_ON)
+        no.push_back("p2p: on is not carried (a one-card process cannot reach its peer)");
+    if (cvec_slots_ || cfg_.control_vector != "disabled")
+        no.push_back("control vectors are not carried");
+    if (xstats_)
+        no.push_back("--expert-stats is per process; not carried yet");
+    bool heat = false;
+    for (auto& rk : ranks_) heat |= rk->heat.enabled();
+    if (heat && !cfg_.deterministic)
+        no.push_back("the heat engine is not carried yet; set deterministic: true");
+    if (cfg_.kv_streams)
+        no.push_back("KV streaming is not carried yet");
+    if (!cfg_.tp_wire_exact)
+        no.push_back("only the exact wire is carried; set tp-wire: exact");
+    for (size_t i = 1; i < rank_cfg_.size(); ++i)
+        if (rank_cfg_[i].vram_kv_mib != rank_cfg_[0].vram_kv_mib) {
+            no.push_back("ranks with different shares (an uneven world) are not carried; use a tp "
+                         "where every rank runs attention");
+            break;
+        }
+    if (!no.empty()) {
+        for (const std::string& w : no)
+            RAD_ERR("process-per-card (%s): %s", ppc_ ? "a job's rank" : "BRILLIANCE_PPC_SEAM=1",
+                    w.c_str());
+        RAD_ERR("process-per-card: %zu setting(s) above are refused; %s or change them", no.size(),
+                ppc_ ? "set process-per-card: false" : "unset BRILLIANCE_PPC_SEAM");
+        return RAD_E_UNSUPPORTED;
+    }
+    /* ppc4-engine: every rank posts its sampler window, so the leader cuts each follower's mask
+     * rows for it (set_peer_windows) without its object. */
+    std::vector<VocabWindow> pw;
+    if (ppc_) {
+        const VocabWindow mine = ranks_[0]->sampler.window();
+        std::vector<VocabWindow> all((size_t)cfg_.tp);
+        RAD_TRY(ppc_->agree_all("seam.windows", &mine, (int64_t)sizeof mine, all.data()));
+        pw.assign(all.begin() + 1, all.end());
+        ppc_windows_ = pw;
+        if (ppc_follower()) {
+            /* A follower keeps no links: it reads its ring (follow). */
+            seam_ = true;
+            return RAD_OK;
+        }
+    }
+
+    /* The sections. A record holds a step's decisions: well under a megabyte at any batch the
+     * scheduler builds (the audit's worst ERNIE record is about 180 KiB with the span inline). */
+    std::vector<VocabWindow> wins = pw;
+    if (!ppc_)
+        for (size_t i = 1; i < ranks_.size(); ++i) wins.push_back(ranks_[i]->sampler.window());
+    ranks_[0]->sampler.set_peer_windows(wins);
+    seam_links_.clear();
+    seam_links_.resize(seam_world());
+    int64_t samp_bytes = 0;
+    for (size_t i = 1; i < seam_world(); ++i) {
+        auto L = std::make_unique<SeamLink>();
+        /* Across processes a record is encoded straight into the follower's ring (seam_write). */
+        if (!ppc_) L->cmd.assign((size_t)4 << 20, 0);
+        L->samp.assign((size_t)ranks_[0]->sampler.packet_bound((int)i - 1), 0);
+        samp_bytes += (int64_t)L->samp.size();
+        seam_links_[i] = std::move(L);
+    }
+    if (!ppc_) sched_.defer_followers(true);
+    seam_records_ = 0;
+    seam_bytes_ = 0;
+    seam_ = true;
+    if (media)
+        RAD_WARN("process-per-card seam: the model declares a media encoder; its passes are carried "
+                 "in this one process only (a process-per-card job refuses media)");
+    if (ppc_)
+        RAD_INFO("process-per-card: rank 0 stages each step and its sampler once; %zu follower "
+                 "process(es) apply step records from their rings in the job's control section "
+                 "(%s sampler packets at most)", seam_world() - 1,
+                 humanb(samp_bytes / (int64_t)(seam_world() - 1)).c_str());
+    else
+    RAD_INFO("process-per-card seam (ppc2, one process): rank 0 stages each step and its sampler "
+             "once; %zu follower(s) apply step commands on their own threads (4.00 MiB command and "
+             "%s sampler sections each)", ranks_.size() - 1,
+             humanb(samp_bytes / (int64_t)(ranks_.size() - 1)).c_str());
+    return RAD_OK;
+}
+
+int Engine::seam_write(int kind, const RadBatch* b) {
+    const int32_t step = b ? b->step : -1;
+    const int32_t dp = b ? b->draft_pass : 0;
+    for (size_t i = 1; i < seam_links_.size(); ++i) {
+        SeamLink& L = *seam_links_[i];
+        if (ppc_) {
+            /* Encoded in place into follower i's ring; the reserve waits for room (the follower
+             * consuming), bounded, and ends on the job's abort. */
+            const int64_t want = L.pending.bytes();
+            uint8_t* dst = nullptr;
+            RAD_TRY(ppc_->ring_reserve((int)i, want, &dst, kPpcRingWaitMs));
+            const int64_t n = L.pending.encode(dst, want, (uint16_t)kind, L.cmd_seq + 1, step, dp);
+            if (n < 0) return (int)n;
+            RAD_TRY(ppc_->ring_publish((int)i, ppc::kFrameCmd, n));
+            ++L.cmd_seq;
+            ++seam_records_;
+            seam_bytes_ += (uint64_t)n;
+            L.pending.reset();
+            continue;
+        }
+        const int64_t n = L.pending.encode(L.cmd.data(), (int64_t)L.cmd.size(), (uint16_t)kind,
+                                           L.cmd_seq + 1, step, dp);
+        if (n < 0) {
+            RAD_ERR("process-per-card: rank %zu's %s record for step %d (%lld bytes) does not fit "
+                    "its %s section", i, ppc::cmd_kind_name(kind), (int)step,
+                    (long long)L.pending.bytes(), humanb((int64_t)L.cmd.size()).c_str());
+            return (int)n;
+        }
+        ++L.cmd_seq;
+        ++seam_records_;
+        seam_bytes_ += (uint64_t)n;
+        L.pending.reset();
+    }
+    return RAD_OK;
+}
+
+int Engine::seam_post() {
+    /* ppc4-engine: across processes the saves and the acceptance ride the next record instead of
+     * a release of their own; the follower applies them first, before that record's SPAN, which
+     * is the threaded order (wire.h, POST). */
+    if (ppc_) return RAD_OK;
+    bool any = false;
+    for (size_t i = 1; i < seam_links_.size(); ++i) any |= !seam_links_[i]->pending.empty();
+    if (!any) return RAD_OK;
+    RAD_TRY(seam_write(ppc::kCmdPost, nullptr));
+    issue_what_.store(kIssuePost, std::memory_order_release);
+    barrier_->arrive_and_wait();
+    barrier_->arrive_and_wait();
+    const int st = step_status_.load(std::memory_order_acquire);
+    if (st < 0) {
+        RAD_ERR("process-per-card: a follower failed its POST record: %s", rad_strerror(st));
+        return st;
+    }
+    return RAD_OK;
+}
+
+int Engine::seam_packets(const RadBatch* b, int status) {
+    /* Followers wait on the gate, and so read a packet, only where they issue the sampler. */
+    if (!b || b->n_out <= 0) return RAD_OK;
+    int rc = RAD_OK;
+    for (size_t i = 1; i < seam_links_.size(); ++i) {
+        SeamLink& L = *seam_links_[i];
+        int64_t n = ranks_[0]->sampler.write_packet((int)i - 1, L.samp.data(),
+                                                    (int64_t)L.samp.size(), L.samp_seq + 1,
+                                                    b->step, status);
+        if (n < 0) {
+            /* The follower must still find a packet in sequence: one saying "skip". */
+            rc = (int)n;
+            n = ranks_[0]->sampler.write_packet((int)i - 1, L.samp.data(), (int64_t)L.samp.size(),
+                                                L.samp_seq + 1, b->step, RAD_E_STATE);
+        }
+        if (n >= 0) {
+            ++L.samp_seq;
+            if (ppc_) {
+                const int ws = ppc_->ring_write((int)i, ppc::kFrameSamp, L.samp.data(), n, kPpcRingWaitMs);
+                if (ws < 0) return ws;
+            }
+        }
+    }
+    return rc;
+}
+
+int Engine::seam_apply(Rank& r, int index) {
+    SeamLink& L = *seam_links_[(size_t)index];
+    const uint64_t want = L.consumed_seq.load(std::memory_order_relaxed) + 1;
+    const char* why = nullptr;
+    if (ppc::decode_cmd(L.cmd.data(), (int64_t)L.cmd.size(), want, &L.view, &why) < 0) {
+        RAD_ERR("rank %d: refused step record %llu: %s", index, (unsigned long long)want,
+                why ? why : "?");
+        return RAD_E_STATE;
+    }
+    const ppc::CmdHdr& h = L.view.hdr;
+    /* The record's kind must be the release's. */
+    static const int kWhat[] = { kIssueAll, kIssueModel, kIssueSampler, -1, -1, -1, kIssuePost };
+    const int what = issue_what_.load(std::memory_order_acquire);
+    if (h.kind >= sizeof kWhat / sizeof kWhat[0] || kWhat[h.kind] != what) {
+        RAD_ERR("rank %d: step record %llu is a %s, but the release is kind %d", index,
+                (unsigned long long)h.seq, ppc::cmd_kind_name(h.kind), what);
+        return RAD_E_STATE;
+    }
+    const int st = seam_sections(r, index, L.view, &L.clears, &L.ck, &L.snap_slots);
+    L.consumed_seq.store(h.seq, std::memory_order_release);
+    if (st < 0) return st;
+    seam_kinds_[h.kind].fetch_add(1, std::memory_order_relaxed);
+    return RAD_OK;
+}
+
+int Engine::seam_sections(Rank& r, int index, const ppc::CmdView& view,
+                          std::vector<ppc::SecClear>* clears, std::vector<ppc::Ckpt>* cks,
+                          std::vector<int32_t>* snap_slots) {
+    const ppc::CmdHdr& h = view.hdr;
+    for (const ppc::CmdSection& s : view.sec) {
+        int st = RAD_OK;
+        switch (s.tag) {
+        case ppc::kSecSpan: {
+            /* ppc4-engine: rank 0's build, replicated onto this process's slab. */
+            std::string why;
+            if (!fbuild_) { st = RAD_E_STATE; break; }
+            if (!fbuild_->apply_span(s.data, (int64_t)s.bytes, nullptr, &why)) {
+                RAD_ERR("rank %d: step record %llu's build could not be replicated: %s", index,
+                        (unsigned long long)h.seq, why.c_str());
+                st = RAD_E_STATE;
+            }
+            break;
+        }
+        case ppc::kSecUpload: {
+            ppc::SecUpload u{};
+            if (!ppc::read_pod(s, &u)) { st = RAD_E_STATE; break; }
+            st = sched_.upload_follower(index, u.build);
+            break;
+        }
+        case ppc::kSecArena: {
+            ppc::SecArena a{};
+            if (!ppc::read_pod(s, &a)) { st = RAD_E_STATE; break; }
+            st = arena_on(r, a.level, a.rows, a.more != 0, a.first_layer, a.n_tok);
+            break;
+        }
+        case ppc::kSecKvMarks: {
+            ppc::SecKvMarks m{};
+            if (!ppc::read_pod(s, &m)) { st = RAD_E_STATE; break; }
+            if (r.kv.follow_loan(m.loan) < 0) st = RAD_E_NOMEM;
+            break;
+        }
+        case ppc::kSecClears:
+            if (!ppc::read_clears(s, clears)) { st = RAD_E_STATE; break; }
+            for (const ppc::SecClear& c : *clears) clear_states_on(r, c.group, c.slot);
+            break;
+        case ppc::kSecRestores:
+        case ppc::kSecSaves: {
+            cks->clear();
+            if (!ppc::read_ckpts(s, cks)) { st = RAD_E_STATE; break; }
+            const ppc::Ckpt& c = cks->front();
+            st = s.tag == ppc::kSecRestores
+                ? restore_on(r, c.slots.data(), (int)c.slots.size(), c.ck_slot, &c.win)
+                : save_on(r, c.inside, c.slots.data(), (int)c.slots.size(), c.ck_slot, &c.win);
+            if (st < 0)
+                RAD_ERR("rank %d could not %s checkpoint slot %d: %s", index,
+                        s.tag == ppc::kSecRestores ? "restore from" : "snapshot into",
+                        (int)c.ck_slot, rad_strerror(st));
+            break;
+        }
+        case ppc::kSecCkptSnap: {
+            bool armed = false;
+            if (!ppc::read_ckpt_snap(s, &armed, snap_slots)) { st = RAD_E_STATE; break; }
+            r.ctx.set_ckpt_snap(armed ? r.kv.ckpt_stage() : nullptr, *snap_slots, ck_stage_off_,
+                                ck_stage_lb_);
+            break;
+        }
+        case ppc::kSecAdvance: {
+            ppc::SecAdvance a{};
+            if (!ppc::read_pod(s, &a)) { st = RAD_E_STATE; break; }
+            const uint64_t have = fbuild_ ? fbuild_->builds() : sched_.builds();
+            if (a.build != have) {
+                RAD_ERR("rank %d: an advance against build %llu reached build %llu", index,
+                        (unsigned long long)a.build, (unsigned long long)have);
+                st = RAD_E_STATE;
+                break;
+            }
+            st = advance_on(r, a.mode, a.round, a.from_proposal != 0, a.rows);
+            break;
+        }
+        default:
+            RAD_ERR("rank %d: step record %llu carries a %s section, which this stage does not "
+                    "apply", index, (unsigned long long)h.seq, ppc::sec_tag_name(s.tag));
+            st = RAD_E_UNSUPPORTED;
+            break;
+        }
+        if (st >= 0 && s.tag < 11) seam_applied_[s.tag].fetch_add(1, std::memory_order_relaxed);
+        if (st < 0) {
+            RAD_ERR("rank %d: step record %llu (%s, step %d): its %s section failed: %s", index,
+                    (unsigned long long)h.seq, ppc::cmd_kind_name(h.kind), (int)h.step,
+                    ppc::sec_tag_name(s.tag), rad_strerror(st));
+            return st;
+        }
+    }
+    return RAD_OK;
 }
 
 int Engine::serve(std::unique_ptr<StallWatch> watch) {
@@ -3297,6 +3799,22 @@ int Engine::serve(std::unique_ptr<StallWatch> watch) {
                     "%lld / %lld. One block table serves every rank, so they must agree.",
                     a[g].name.c_str(), (long long)a[g].n_blocks, (long long)a[g].n_states,
                     i, (long long)c[g].n_blocks, (long long)c[g].n_states);
+            return RAD_E_STATE;
+        }
+    }
+
+    /* Brilliance, PPC-1 (ppc4-engine): the same check across the processes (Engine::follow runs
+     * the same agreements in the same order). */
+    if (ppc_) {
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (const KVGroupPlan& p : ranks_[0]->kv.plans()) {
+            const int64_t v[2] = { p.n_blocks, p.n_states };
+            h = ppc::fnv1a(v, sizeof v, h);
+        }
+        int who = -1;
+        if (ppc_->agree_equal("serve.carve", h, &who) < 0) {
+            RAD_ERR("process-per-card: rank %d carved its KV groups differently from rank 0. One "
+                    "block table serves every rank, so they must agree.", who);
             return RAD_E_STATE;
         }
     }
@@ -3474,7 +3992,22 @@ int Engine::serve(std::unique_ptr<StallWatch> watch) {
         }
     }
 
-    barrier_ = std::make_unique<RankBarrier>(cfg_.tp + 1);
+    /* Brilliance, PPC-1: the in-process seam, when BRILLIANCE_PPC_SEAM=1 asks for it. */
+    if (const int ss = seam_init(); ss < 0) return ss;
+    if (ppc_) {
+        uint64_t h = ppc::fnv1a(ck_stage_off_.data(), ck_stage_off_.size() * sizeof(int64_t));
+        h = ppc::fnv1a(ck_stage_lb_.data(), ck_stage_lb_.size() * sizeof(int64_t), h);
+        int who = -1;
+        if (ppc_->agree_equal("serve.ckpt_stage", h, &who) < 0) {
+            RAD_ERR("process-per-card: rank %d's checkpoint stage is laid out differently from "
+                    "rank 0's", who);
+            return RAD_E_STATE;
+        }
+        ppc_->set_state(ppc::kRankServing);
+    }
+
+    /* The ranks of this process and the step loop (a PPC leader holds one rank). */
+    barrier_ = std::make_unique<RankBarrier>((int)ranks_.size() + 1);
     stopping_.store(false, std::memory_order_release);
     step_status_.store(RAD_OK, std::memory_order_release);
     loop_status_.store(RAD_OK, std::memory_order_release);
@@ -3482,7 +4015,7 @@ int Engine::serve(std::unique_ptr<StallWatch> watch) {
 
     rank_threads_.clear();
     producers_stopped_.store(false, std::memory_order_release);
-    for (int i = 0; i < cfg_.tp; ++i)
+    for (int i = 0; i < (int)ranks_.size(); ++i)
         rank_threads_.emplace_back([this, i] {
             EngineScope es(owner_, cfg_.served_model_name.c_str());
             rank_loop(i);
@@ -3527,12 +4060,34 @@ int Engine::serve(std::unique_ptr<StallWatch> watch) {
         }
         if (stepper.joinable()) stepper.join();
     }
+    /* PPC-1 (ppc4-engine): the followers stop only now, after the leader's step loop has ended. */
+    if (ppc_leader()) {
+        ppc_stop_followers();
+    }
     {
         stoplog::Step st(sl_name + ".rank_join", stoplog::bound::kRankJoin);
         for (auto& t : rank_threads_) if (t.joinable()) t.join();
         rank_threads_.clear();
     }
     producers_stopped_.store(true, std::memory_order_release);
+    /* PPC-1: what crossed the seam, so a run shows which duties its followers applied. */
+    if (seam_) {
+        std::string secs;
+        for (int t = 1; t < 11; ++t)
+            if (const uint64_t n = seam_applied_[t].load(std::memory_order_relaxed))
+                secs += fmt("%s%s %llu", secs.empty() ? "" : ", ", ppc::sec_tag_name(t),
+                            (unsigned long long)n);
+        std::string kinds;
+        for (int k = 0; k < 7; ++k)
+            if (const uint64_t n = seam_kinds_[k].load(std::memory_order_relaxed))
+                kinds += fmt("%s%s %llu", kinds.empty() ? "" : ", ", ppc::cmd_kind_name(k),
+                             (unsigned long long)n);
+        RAD_INFO("process-per-card seam: %llu step records (%s) written, %s; followers applied "
+                 "%s; %llu sampler packets loaded", (unsigned long long)seam_records_,
+                 kinds.empty() ? "none" : kinds.c_str(), humanb((int64_t)seam_bytes_).c_str(),
+                 secs.empty() ? "no sections" : secs.c_str(),
+                 (unsigned long long)seam_packets_.load(std::memory_order_relaxed));
+    }
     xstats_close();
     if (rtrace_) rtrace_->close();
     /* A step-loop error takes precedence over the transport's status. */

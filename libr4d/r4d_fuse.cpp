@@ -721,7 +721,7 @@ extern "C" int r4d_fuse_mla_expand_gate(const RadParam* p, int n_p, uint64_t pre
         s.mirror(p, n_p, "M").mirror(p, n_p, "heads").mirror(p, n_p, "k_dim")
          .mirror(p, n_p, "v_dim").mirror(p, n_p, "latent_dim").pstr("mode", "expand")
          .mirror(p, n_p, "dtype");
-        /* x, w, y = the temporary */
+        /* mla_project_kv's a, b = this op's x, w; y = the temporary */
         return s.wire({ 0, 1, RAD_FUSE_TMP(0) });
     }
     case 1: {
@@ -755,7 +755,7 @@ extern "C" int r4d_fuse_mla_expand_gate_had_quant_i8g(const RadParam* p, int n_p
         s.mirror(p, n_p, "M").mirror(p, n_p, "heads").mirror(p, n_p, "k_dim")
          .mirror(p, n_p, "v_dim").mirror(p, n_p, "latent_dim").pstr("mode", "expand")
          .mirror(p, n_p, "dtype");
-        return s.wire({ 0, 1, RAD_FUSE_TMP(0) });   /* x, w, y */
+        return s.wire({ 0, 1, RAD_FUSE_TMP(0) });   /* a = x, b = w, y */
     }
     case 1: {
         Step s(out, "gate_mul");

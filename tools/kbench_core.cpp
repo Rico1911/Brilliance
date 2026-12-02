@@ -900,6 +900,95 @@ std::vector<Loaded> loaded_objects() {
     return v;
 }
 
+/* Brilliance: the code a library runs on Windows is the library and the closure of its static
+ * imports, not every module in the process. A Windows process loads system modules on its own
+ * schedule, from threads of the OS and of runtimes started before the identity is taken: under
+ * load, ntmarta.dll (the provider behind advapi32's security calls) was in the module list at that
+ * moment in some runs and not yet in others (2026-12-01, 25 of 210 identities), so one build had
+ * two identities and a reference's second run missed the cache its first had just written. Each
+ * import's resolved address names the module that serves it, which also resolves the CRT's API-set
+ * names and forwarded exports to their hosts; those modules' imports are followed in turn.
+ * Delay-load imports are left out, since their table entries change on first call. The executable
+ * is left out as in the full list. */
+std::vector<Loaded> linked_objects(const std::string& lib) {
+    std::vector<Loaded> v;
+    std::vector<HMODULE> mods(1024);
+    DWORD need = 0;
+    for (;;) {
+        if (!EnumProcessModules(GetCurrentProcess(), mods.data(),
+                                (DWORD)(mods.size() * sizeof(HMODULE)), &need))
+            return v;
+        if (need <= mods.size() * sizeof(HMODULE)) break;
+        mods.resize(need / sizeof(HMODULE) + 64);
+    }
+    mods.resize(need / sizeof(HMODULE));
+    const HMODULE exe = GetModuleHandleW(nullptr);
+    /* Hold every module while the walk reads it; one unloaded since the list was taken is
+     * dropped from it. */
+    struct Mod { uintptr_t lo, hi; HMODULE m; };
+    std::vector<Mod> held;
+    std::vector<wchar_t> path(32768);
+    HMODULE root = nullptr;
+    for (HMODULE m : mods) {
+        HMODULE h = nullptr;
+        MODULEINFO mi{};
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)m, &h)) continue;
+        if (h != m || !GetModuleInformation(GetCurrentProcess(), m, &mi, sizeof mi)) {
+            FreeLibrary(h);
+            continue;
+        }
+        held.push_back({ (uintptr_t)mi.lpBaseOfDll, (uintptr_t)mi.lpBaseOfDll + mi.SizeOfImage, m });
+        const DWORD n = GetModuleFileNameW(m, path.data(), (DWORD)path.size());
+        if (!root && n > 0 && n < path.size() &&
+            real_path(rad::os::narrow(std::wstring(path.data(), n))) == lib)
+            root = m;
+    }
+    auto owner = [&](uintptr_t a) -> const Mod* {
+        for (const Mod& x : held)
+            if (a >= x.lo && a < x.hi) return &x;
+        return nullptr;
+    };
+    std::vector<const Mod*> todo;
+    if (root) todo.push_back(owner((uintptr_t)root));
+    std::vector<HMODULE> seen;
+    if (root) seen.push_back(root);
+    for (size_t i = 0; i < todo.size(); ++i) {
+        const Mod& x = *todo[i];
+        const uint8_t* base = (const uint8_t*)x.m;
+        const size_t image = x.hi - x.lo;
+        const auto* dos = (const IMAGE_DOS_HEADER*)base;
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE) continue;
+        const auto* nt = (const IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE ||
+            nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_IMPORT)
+            continue;
+        const IMAGE_DATA_DIRECTORY& dd =
+            nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        if (!dd.VirtualAddress || dd.VirtualAddress >= image) continue;
+        for (const auto* d = (const IMAGE_IMPORT_DESCRIPTOR*)(base + dd.VirtualAddress);
+             (const uint8_t*)(d + 1) <= base + image && d->Name; ++d) {
+            if (!d->FirstThunk || d->FirstThunk >= image) continue;
+            for (const auto* t = (const uintptr_t*)(base + d->FirstThunk);
+                 (const uint8_t*)(t + 1) <= base + image && *t; ++t) {
+                const Mod* to = owner(*t);
+                if (!to || to->m == x.m || to->m == exe ||
+                    std::find(seen.begin(), seen.end(), to->m) != seen.end())
+                    continue;
+                seen.push_back(to->m);
+                todo.push_back(to);
+            }
+        }
+    }
+    for (HMODULE m : seen) {
+        const DWORD n = GetModuleFileNameW(m, path.data(), (DWORD)path.size());
+        if (n > 0 && n < path.size())
+            v.push_back({ real_path(rad::os::narrow(std::wstring(path.data(), n))),
+                          build_id_in(m) });
+    }
+    for (const Mod& x : held) FreeLibrary(x.m);
+    return v;
+}
+
 /* Brilliance: no /proc/cpuinfo. The CPU's brand string and its feature words (CPUID leaf 1's ECX
  * and EDX, leaf 7's EBX, ECX and EDX) say the same: the UCRT, like libm, picks FMA or non-FMA
  * implementations of exp, log and pow from them, and those differ in the last bit. */
@@ -996,7 +1085,12 @@ uint64_t code_identity(const std::string& lib_path, const std::vector<std::strin
     const std::string me = real_path(lib_path);
     std::vector<std::string> ex;
     for (const std::string& e : exclude) ex.push_back(real_path(e));
+#if defined(_WIN32)
+    /* Brilliance: the library and what it imports, not the whole module list (linked_objects). */
+    std::vector<Loaded> objs = linked_objects(me);
+#else
     std::vector<Loaded> objs = loaded_objects();
+#endif
     bool have_lib = false;
     std::vector<std::string> ids;
     for (const Loaded& l : objs) {

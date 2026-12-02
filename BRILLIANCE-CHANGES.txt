@@ -2,12 +2,12 @@ Brilliance: what this tree changes in Radiance
 
 Brilliance is a fork of Radiance (https://codeberg.org/StillDeadcode/radiance), under the
 Apache License 2.0 (LICENSE; NOTICE credits Radiance's authors). This tree is upstream's
-commit d32d8deccfab14ac5f3549508b14bce4b8866038 plus the Windows port.
+commit fe12b49a610b6b7f57f747a84369441a258fabe3 plus the Windows port.
 As section 4(b) of the licence asks, this file states which of upstream's files Brilliance
-has changed: the 512 listed under "Modified" carry changes made for Brilliance. Files under
+has changed: the 522 listed under "Modified" carry changes made for Brilliance. Files under
 "Added" are Brilliance's own. Every other file is upstream's, unchanged.
 
-Modified (512)
+Modified (522)
 
   .gitignore
   CMakeLists.txt
@@ -57,6 +57,7 @@ Modified (512)
   core/engine_draft.cpp
   core/engine_hostmem.cpp
   core/engine_hostmem.h
+  core/engine_mm.cpp
   core/engine_probe.cpp
   core/fleet/config.cpp
   core/fleet/config.h
@@ -72,6 +73,8 @@ Modified (512)
   core/hf_model.cpp
   core/kld.cpp
   core/main.cpp
+  core/mem/kv.cpp
+  core/mem/kv.h
   core/mem/pools.cpp
   core/mem/prefix.cpp
   core/mem/prefix.h
@@ -106,6 +109,8 @@ Modified (512)
   core/runtime/wtab.hip
   core/runtime/xprefetch.cpp
   core/runtime/xprefetch.hip
+  core/sample/sampler.cpp
+  core/sample/sampler.h
   core/sched/advance.hip
   core/sched/batch.cpp
   core/sched/batch.h
@@ -155,12 +160,7 @@ Modified (512)
   dashboard/src/pages/requests.tsx
   data/kernels_moe.rkb
   docs/ARCHITECTURES.md
-  docs/GUIDE.md
-  docs/MOE-W6.md
-  docs/MULTIMODEL.md
   docs/OPS.md
-  docs/TOOLS.md
-  docs/TP4.md
   libavx/CMakeLists.txt
   libavx/README.md
   libavx/avx_attn.cpp
@@ -408,6 +408,7 @@ Modified (512)
   libr4d/r4d_vit_bf16.hip
   libr4d/r4d_vsa.hip
   libref/ref_attn.cpp
+  libref/ref_collective.cpp
   libref/ref_dsa.cpp
   libref/ref_elementwise.cpp
   libref/ref_gemm.cpp
@@ -417,8 +418,15 @@ Modified (512)
   libref/ref_quant.cpp
   libref/ref_registry.cpp
   libref/ref_shapes.cpp
+  plugin/exl3i/CMakeLists.txt
+  plugin/exl3i/tests/embed_exl3i_gpu_test.hip
   plugin/exl3i/tests/exl3i_gpu_test.hip
   plugin/exl3i/tests/exl3i_twopass_host_test.c
+  plugin/exl3i/tests/test_aq.hip
+  plugin/exl3i/tests/test_ks.hip
+  plugin/exl3i/tests/test_moe.hip
+  plugin/exl3i/tests/test_r16.hip
+  plugin/exl3i/tests/test_rerank.hip
   plugin/exl3i/tests/test_twopass.hip
   plugin/exl3quant/CMakeLists.txt
   plugin/exl3quant/exl3_src.h
@@ -487,6 +495,7 @@ Modified (512)
   tests/recipe_test.cpp
   tests/ref_test.cpp
   tests/runtime_test.cpp
+  tests/sample_test.cpp
   tests/sched_fakes.h
   tests/sched_test.cpp
   tests/server_test.cpp
@@ -509,6 +518,7 @@ Modified (512)
   tools/dashboard_embed.py
   tools/iface.cpp
   tools/kbench_core.cpp
+  tools/kbench_core.h
   tools/kbench_timer.cpp
   tools/rad_add_vision.cpp
   tools/rad_convert.cpp
@@ -522,7 +532,7 @@ Modified (512)
   vendor/llama/common/json-partial.cpp
   vendor/llama/src/unicode.cpp
 
-Added (381)
+Added (414)
 
   .gitattributes
   RADIANCE-README.md
@@ -539,6 +549,7 @@ Added (381)
   arch/hyv4flash/hyv4flash_indexer.h
   arch/hyv4flash/hyv4flash_moe.h
   arch/hyv4flash/hyv4flash_vision.h
+  core/engine_ppc.cpp
   core/format/table_warm.cpp
   core/format/table_warm.h
   core/mem/vram_others.cpp
@@ -546,6 +557,18 @@ Added (381)
   core/place/host_admit.h
   core/place/ngram_auto.h
   core/place/rtrace.h
+  core/ppc/advise.cpp
+  core/ppc/advise.h
+  core/ppc/ctl.cpp
+  core/ppc/ctl.h
+  core/ppc/job.cpp
+  core/ppc/job.h
+  core/ppc/life.cpp
+  core/ppc/life.h
+  core/ppc/supervise.cpp
+  core/ppc/supervise.h
+  core/ppc/wire.cpp
+  core/ppc/wire.h
   core/server/terms.cpp
   core/util/stoplog.cpp
   core/util/stoplog.h
@@ -565,7 +588,10 @@ Added (381)
   data/recipes/hy4-flash-w5nl64-rtn.recipe
   data/recipes/hy4-flash-w6nl64-rtn.recipe
   data/recipes/inkling2-mini-i8-experts.recipe
+  docs/GUIDE-BRILLIANCE.md
   docs/HY4FLASH-QUANT.md
+  docs/MOE-W6.md
+  docs/TP4.md
   docs/img/banner.png
   libavx/avx_hy4.cpp
   libavx/avx_ngram_pf.h
@@ -587,10 +613,12 @@ Added (381)
   libr4d/r4d_ihc.h
   libr4d/r4d_ihc_bf16.hip
   libr4d/r4d_log.h
+  libr4d/r4d_mbsec.h
   libr4d/r4d_mla_kv_bf16.hip
   libr4d/r4d_mla_sink.hip
   libref/ref_dfly.cpp
   libref/ref_hy4.cpp
+  plugin/exl3i/tests/exl3i_no_card.h
   tests/ar_bytes_test.cpp
   tests/data/chat/hy4flash/LICENSE
   tests/data/chat/hy4flash/NOTICE
@@ -636,12 +664,19 @@ Added (381)
   tests/ngram_auto_test.cpp
   tests/ngram_prefetch_test.cpp
   tests/ngram_warm_test.cpp
+  tests/ppc_advise_test.cpp
+  tests/ppc_ctl_test.cpp
+  tests/ppc_job_test.cpp
+  tests/ppc_lifecycle_test.cpp
+  tests/ppc_supervise_test.cpp
+  tests/ppc_wire_test.cpp
   tests/r4d_ar4_weights_test.cpp
   tests/r4d_emu/emu/tune_defaults.cpp
   tests/r4d_emu/test_attn_kv_sink.cpp
   tests/r4d_emu/test_hy4.cpp
   tests/r4d_emu/test_mla_kv.cpp
   tests/r4d_emu/test_mla_sink.cpp
+  tests/r4d_mbsec_test.cpp
   tests/ref_hy4_ops_test.cpp
   tests/stoplog_test.cpp
   tests/table_fill_test.cpp
@@ -655,6 +690,7 @@ Added (381)
   tools/rad_warm_bench.cpp
   vendor/patches/0023-unicode-a-16-bit-wchar_t-keeps-one-unit-per-codepoint.patch
   vendor/patches/0024-jinja-str-format-and-none-membership.patch
+  win/MEMORY-MANAGEMENT.md
   win/PREVIEW.md
   win/SERVICE.md
   win/SUPPORT.md
@@ -775,6 +811,7 @@ Added (381)
   win/model-licenses/apache-2.0.txt
   win/model-licenses/creativeml-openrail-pp-m.txt
   win/model-licenses/deepseek-mit.txt
+  win/model-licenses/glm-5.3-flash-mit.txt
   win/model-licenses/index.md
   win/model-licenses/ltx-2.5-distilled-iq8r-notice.txt
   win/model-licenses/ltx-2.x-community-license.txt
@@ -791,10 +828,13 @@ Added (381)
   win/os/service.h
   win/os/service_win32.cpp
   win/package.ps1
+  win/profiles/deepseek41-2card-oneproc.yaml
   win/profiles/deepseek41-2card.yaml
   win/profiles/deepseek41-4card.yaml
   win/profiles/embeddinggemma2-1card.yaml
+  win/profiles/ernie55-4card-ppc.yaml
   win/profiles/ernie55-4card.yaml
+  win/profiles/ernie55-expert-profile.json
   win/profiles/flashnext-1card.yaml
   win/profiles/flashnext-2card-512k.yaml
   win/profiles/flashnext-2card-fast.yaml
@@ -802,6 +842,9 @@ Added (381)
   win/profiles/flashnext-4card.yaml
   win/profiles/gemma4-12b-1card.yaml
   win/profiles/gemma4-31b-1card.yaml
+  win/profiles/glm53-expert-profile.json
+  win/profiles/glm53-flash-4card-ppc.yaml
+  win/profiles/glm53-flash-4card.yaml
   win/profiles/hy4-2card-dfly.yaml
   win/profiles/hy4-2card-u4.yaml
   win/profiles/hy4-2card.yaml

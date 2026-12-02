@@ -29,12 +29,12 @@
 set -eu
 B=$1; S=$2; W=$3
 HIPC=${4:-}; HIPT=${5:-}; VOPD=${6:-OFF}; CXXC=${7:-}; BT=${8:-}
-# Brilliance: under Git for Windows' sh a plugin is a .dll, and a path rad-info prints starts with a
-# drive letter. SO and ABS are what this script matches plugin files and printed paths with; on
-# Linux they are upstream's .so and /.
+# Brilliance: under Git for Windows' sh a plugin is a .dll, an object file is a .obj, and a path
+# rad-info prints starts with a drive letter. SO, OBJ and ABS are what this script matches plugin
+# files, object files and printed paths with; on Linux they are upstream's .so, .o and /.
 case $(uname -s) in
-  MINGW*|MSYS*) WIN=1; SO=dll; ABS='[A-Za-z]:[/\]' ;;
-  *) WIN=; SO=so; ABS=/ ;;
+  MINGW*|MSYS*) WIN=1; SO=dll; OBJ=obj; ABS='[A-Za-z]:[/\]' ;;
+  *) WIN=; SO=so; OBJ=o; ABS=/ ;;
 esac
 # The tree's own C++ compiler, so the out-of-tree build does not depend on the host's default
 # (`c++` may be a different GCC than the one the installed ABI headers require).
@@ -44,6 +44,11 @@ if [ -n "$WIN" ]; then
   # unquoted $extra below splits apart. CMake takes a new build's C++ compiler from CXX as well, and
   # takes an existing file's path there whole.
   [ -n "$CXXC" ] && { CXX=$CXXC; export CXX; }
+  # The HIP compiler is the same clang++ at the same path, and the unquoted -DCMAKE_HIP_COMPILER
+  # below split there too: CMake took the path's first half as the compiler, could not identify
+  # it, and stopped at enable_language(HIP) with "Failed to find a default HIP architecture" (glm,
+  # the first plugin with device rows). CMake takes a new build's HIP compiler from HIPCXX instead.
+  [ -n "$HIPC" ] && { HIPCXX=$HIPC; export HIPCXX; }
 else
   [ -n "$CXXC" ] && CCXX="-DCMAKE_CXX_COMPILER=$CXXC"
 fi
@@ -120,14 +125,17 @@ done
 # get a libr4d linked against that build's runtime, which then fails to load.
 PP="$P"
 [ -n "${ROCM_PATH:-}" ] && PP="$P;$ROCM_PATH"
+# Brilliance: on Windows the HIP compiler arrives through HIPCXX (above), not on the command line.
+HIPX=""
+[ -n "$HIPC" ] && [ -z "$WIN" ] && HIPX="-DCMAKE_HIP_COMPILER=$HIPC"
 build_one() {   # build_one DIR JOBS -- configure and build one plugin directory
   d=$1; n=$(basename "$d")
   extra="$CCXX"
-  is_dev "$n" && extra="$extra -DCMAKE_HIP_COMPILER=$HIPC -DRAD_GPU_TARGETS=$HIPT
+  is_dev "$n" && extra="$extra $HIPX -DRAD_GPU_TARGETS=$HIPT
                         -DRAD_HIP_VOPD_REPEATABLE=$VOPD"
   # A bundled plugin under plugin/ may carry device rows beside its host ones; it gets the tree's
   # HIP compiler as a third party would pass theirs.
-  case "$d" in plugin/*) [ -n "$HIPC" ] && extra="$extra -DCMAKE_HIP_COMPILER=$HIPC" ;; esac
+  case "$d" in plugin/*) [ -n "$HIPC" ] && extra="$extra $HIPX" ;; esac
   # shellcheck disable=SC2086
   run "$W/logs/$n.configure.log" cmake -S "$S/$d" -B "$W/b/$n" -G "$GEN" \
       -DCMAKE_PREFIX_PATH="$PP" -DCMAKE_INSTALL_PREFIX="$P" -DRAD_PLUGIN_INSTALL_HOME="$H" $extra
@@ -311,10 +319,10 @@ if [ -n "$HIPC" ]; then
   for lib in $devlibs; do
     td="$B/$(dir_of $lib)/CMakeFiles/$lib.dir"
     od="$W/b/$lib/CMakeFiles/$lib.dir"
-    [ "$(ls "$td"/*.hip.o | wc -l)" = "$(ls "$od"/*.hip.o | wc -l)" ] ||
+    [ "$(ls "$td"/*.hip.$OBJ | wc -l)" = "$(ls "$od"/*.hip.$OBJ | wc -l)" ] ||
       fail "$lib compiles a different set of HIP sources out of tree"
     n=0
-    for o in "$td"/*.hip.o; do
+    for o in "$td"/*.hip.$OBJ; do
       f=$(basename "$o")
       [ -f "$od/$f" ] || fail "$lib's $f has no out-of-tree twin"
       if ! fatbin "$o"; then

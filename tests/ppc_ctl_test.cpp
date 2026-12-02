@@ -1,0 +1,511 @@
+/* ppc_ctl_test.cpp -- PPC-1's control section (core/ppc/ctl.h), stage ppc4-procs.
+ *
+ * The layout; create and open, and the refusals of a wrong world or a second job of one id; the
+ * ring under wraps and back-pressure, in threads and across two processes (this binary started
+ * again as a stand-in follower, as the first Brilliance's split_test did); a damaged frame; the
+ * abort ending every wait; RPC answered from a parked follower; agreements at 2, 4 and 8 ranks,
+ * payloads of several rounds, a diverged startup; the job ledger's limit, refusal, release and a
+ * dead rank's row. CPU only: no device, nothing pinned. Windows only (a PPC job is). */
+#include "rad_test.h"
+#include "ppc/ctl.h"
+#include "ppc/wire.h"
+#include "rad_types.h"
+
+#include <atomic>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+using namespace rad;
+using namespace rad::ppc;
+
+namespace {
+
+std::string fresh_job() {
+    static std::atomic<int> n{ 0 };
+#if defined(_WIN32)
+    return "t" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(n.fetch_add(1));
+#else
+    return "t" + std::to_string(n.fetch_add(1));
+#endif
+}
+
+/* The payload of frame `seq`: its size and bytes are a function of the sequence alone, so the
+ * reader checks both without being told. */
+int64_t frame_size(uint64_t seq, int64_t most) {
+    uint64_t x = seq * 0x9e3779b97f4a7c15ull;
+    x ^= x >> 29;
+    return (int64_t)(x % (uint64_t)most);
+}
+void fill(uint8_t* p, int64_t n, uint64_t seq) {
+    for (int64_t i = 0; i < n; ++i) p[i] = (uint8_t)(seq * 131 + (uint64_t)i * 7);
+}
+bool same(const uint8_t* p, int64_t n, uint64_t seq) {
+    for (int64_t i = 0; i < n; ++i)
+        if (p[i] != (uint8_t)(seq * 131 + (uint64_t)i * 7)) return false;
+    return true;
+}
+
+/* A follower that reads `count` frames and checks each; 0 when all were right. */
+int follow_frames(Ctl& c, uint64_t count, int64_t most) {
+    for (uint64_t s = 1; s <= count; ++s) {
+        const uint8_t* p = nullptr;
+        uint16_t type = 0;
+        int64_t n = -1;
+        const int st = c.ring_next(&p, &type, &n, 20000);
+        if (st < 0) return 10;
+        if (type != kFrameRaw || n != frame_size(s, most) || !same(p, n, s)) return 11;
+        c.ring_done();
+    }
+    return 0;
+}
+
+#if defined(_WIN32)
+std::string self_exe() {
+    char p[MAX_PATH * 2];
+    const DWORD n = GetModuleFileNameA(nullptr, p, (DWORD)sizeof p);
+    return std::string(p, n);
+}
+HANDLE spawn(const std::string& args) {
+    std::string cmd = "\"" + self_exe() + "\" " + args;
+    STARTUPINFOA si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+        return nullptr;
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
+}
+DWORD wait_exit(HANDLE h, DWORD ms) {
+    DWORD code = 259;
+    if (WaitForSingleObject(h, ms) == WAIT_OBJECT_0) GetExitCodeProcess(h, &code);
+    return code;
+}
+#endif
+
+}  /* namespace */
+
+TEST(the_layout_is_aligned_and_signed) {
+    const CtlLayout a = ctl_layout(4, 4 << 20);
+    CHECK(a.total > 0);
+    CHECK_EQ(a.ledger % 4096, (int64_t)0);
+    CHECK_EQ(a.status % 4096, (int64_t)0);
+    CHECK_EQ(a.agree % 4096, (int64_t)0);
+    CHECK_EQ(a.rings % 4096, (int64_t)0);
+    CHECK_EQ(a.ring_stride % 4096, (int64_t)0);
+    CHECK_EQ(a.total, a.rings + 3 * a.ring_stride);
+    CHECK(ctl_layout(2, 4 << 20).sig != a.sig);
+    CHECK(ctl_layout(4, 8 << 20).sig != a.sig);
+    CHECK_EQ(ctl_layout(0, 4 << 20).total, (int64_t)0);
+    CHECK_EQ(ctl_layout(9, 4 << 20).total, (int64_t)0);
+    CHECK_EQ(ctl_layout(2, 1024).total, (int64_t)0);
+    CHECK(sizeof(CtlHeader) <= 4096);
+    CHECK(sizeof(JobLedger) <= 4096);
+    CHECK(sizeof(RankStatus) <= 4096);
+    CHECK_EQ(sizeof(RpcSlot), (size_t)256);
+    CHECK_EQ(sizeof(RingFrame), (size_t)32);
+}
+
+#if defined(_WIN32)
+
+TEST(create_and_open_check_the_job) {
+    const std::string job = fresh_job();
+    Ctl sup;
+    REQUIRE_OK(sup.create(job, 2, 1 << 20, 77));
+    Ctl again;
+    CHECK_EQ(again.create(job, 2, 1 << 20, 78), (int)RAD_E_STATE);   /* one id, one job */
+    Ctl r1;
+    CHECK_EQ(r1.open(job, 1, 4), (int)RAD_E_STATE);                  /* another world */
+    CHECK_OK(r1.open(job, 1, 2));
+    CHECK_EQ(r1.header()->generation, (uint64_t)77);
+    CHECK_EQ((uint32_t)r1.header()->rank[1].pid.load(), (uint32_t)GetCurrentProcessId());
+    Ctl none;
+    CHECK_EQ(none.open(fresh_job(), 1, 2), (int)RAD_E_NOTFOUND);
+    CHECK_EQ(none.open("bad id", 1, 2), (int)RAD_E_INVAL);
+    CHECK_EQ(none.open(job, 2, 2), (int)RAD_E_INVAL);
+}
+
+TEST(the_ring_carries_frames_in_order_through_wraps_in_threads) {
+    const std::string job = fresh_job();
+    Ctl sup;
+    REQUIRE_OK(sup.create(job, 2, 256 << 10, 1));     /* small: many wraps, real back-pressure */
+    Ctl lead, fol;
+    REQUIRE_OK(lead.open(job, 0, 2));
+    REQUIRE_OK(fol.open(job, 1, 2));
+    const uint64_t N = 20000;
+    const int64_t most = 100 << 10;
+    std::atomic<int> rc{ -1 };
+    std::thread t([&] { rc = follow_frames(fol, N, most); });
+    std::vector<uint8_t> buf((size_t)most);
+    int ws = RAD_OK;
+    for (uint64_t s = 1; s <= N && ws >= 0; ++s) {
+        const int64_t n = frame_size(s, most);
+        fill(buf.data(), n, s);
+        ws = lead.ring_write(1, kFrameRaw, buf.data(), n, 20000);
+    }
+    t.join();
+    CHECK_OK(ws);
+    CHECK_EQ(rc.load(), 0);
+    CHECK_EQ(lead.status(1)->consumed_seq.load(), N);
+    CHECK(!lead.aborted());
+}
+
+TEST(the_ring_carries_frames_across_processes) {
+    const std::string job = fresh_job();
+    Ctl sup;
+    REQUIRE_OK(sup.create(job, 2, 512 << 10, 2));
+    Ctl lead;
+    REQUIRE_OK(lead.open(job, 0, 2));
+    const uint64_t N = 5000;
+    const int64_t most = 180 << 10;
+    HANDLE h = spawn("--ppc-child follow " + job + " " + std::to_string(N) + " " + std::to_string(most));
+    REQUIRE(h != nullptr);
+    std::vector<uint8_t> buf((size_t)most);
+    int ws = RAD_OK;
+    for (uint64_t s = 1; s <= N && ws >= 0; ++s) {
+        const int64_t n = frame_size(s, most);
+        fill(buf.data(), n, s);
+        ws = lead.ring_write(1, kFrameRaw, buf.data(), n, 20000);
+    }
+    const DWORD code = wait_exit(h, 60000);
+    CloseHandle(h);
+    CHECK_OK(ws);
+    CHECK_EQ((int)code, 0);
+    CHECK_EQ(lead.status(1)->consumed_seq.load(), N);
+}
+
+TEST(a_full_ring_is_bounded_and_the_abort_ends_every_wait) {
+    const std::string job = fresh_job();
+    Ctl sup;
+    REQUIRE_OK(sup.create(job, 2, 128 << 10, 3));
+    Ctl lead, fol;
+    REQUIRE_OK(lead.open(job, 0, 2));
+    REQUIRE_OK(fol.open(job, 1, 2));
+    std::vector<uint8_t> buf(40 << 10, 1);
+    /* Nobody reads: the third 40 KiB frame does not fit a 128 KiB ring, and the bound says so. */
+    CHECK_OK(lead.ring_write(1, kFrameRaw, buf.data(), (int64_t)buf.size(), 100));
+    CHECK_OK(lead.ring_write(1, kFrameRaw, buf.data(), (int64_t)buf.size(), 100));
+    CHECK_OK(lead.ring_write(1, kFrameRaw, buf.data(), (int64_t)buf.size(), 100));
+    CHECK_EQ(lead.ring_write(1, kFrameRaw, buf.data(), (int64_t)buf.size(), 200), (int)RAD_E_FULL);
+    /* Larger than half the ring: refused outright. */
+    std::vector<uint8_t> big(70 << 10);
+    CHECK_EQ(lead.ring_write(1, kFrameRaw, big.data(), (int64_t)big.size(), 100), (int)RAD_E_INVAL);
+    /* A follower parked on an empty ring, and a leader waiting for space, both leave on the
+     * abort, and say which. */
+    Ctl fol2;
+    {
+        const std::string j2 = fresh_job();
+        Ctl s2;
+        REQUIRE_OK(s2.create(j2, 2, 128 << 10, 4));
+        REQUIRE_OK(fol2.open(j2, 1, 2));
+        std::atomic<int> got{ 1 };
+        std::thread t([&] {
+            const uint8_t* p;
+            uint16_t ty;
+            int64_t n;
+            got = fol2.ring_next(&p, &ty, &n, 30000);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK_EQ(fol2.status(1)->waiting.load(), (uint32_t)1);   /* parked on its doorbell */
+        const auto t0 = std::chrono::steady_clock::now();
+        s2.set_abort(-1, kAbortTest);
+        t.join();
+        CHECK_EQ(got.load(), (int)RAD_E_CANCELLED);
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
+        uint64_t w = 0;
+        CHECK(fol2.aborted(&w));
+        CHECK_EQ((uint32_t)(w & 0xffffffffu), (uint32_t)kAbortTest);
+        CHECK_EQ((uint32_t)(w >> 32), (uint32_t)0);   /* the supervisor */
+    }
+    std::atomic<int> wr{ 1 };
+    std::thread t([&] { wr = lead.ring_write(1, kFrameRaw, buf.data(), (int64_t)buf.size(), 30000); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    fol.set_abort(1, kAbortRankError);
+    t.join();
+    CHECK_EQ(wr.load(), (int)RAD_E_CANCELLED);
+    uint64_t w = 0;
+    CHECK(lead.aborted(&w));
+    CHECK_EQ((uint32_t)(w >> 32), (uint32_t)2);       /* rank 1 */
+    /* After the abort: nothing more is sent, even a frame with room, and the frames already queued
+     * are not handed out. */
+    const uint8_t tiny[4] = { 1, 2, 3, 4 };
+    uint8_t* dst = nullptr;
+    CHECK_EQ(lead.ring_write(1, kFrameRaw, tiny, 4, 100), (int)RAD_E_CANCELLED);
+    CHECK_EQ(lead.ring_reserve(1, 4, &dst, 100), (int)RAD_E_CANCELLED);
+    {
+        const uint8_t* p;
+        uint16_t ty;
+        int64_t n;
+        CHECK_EQ(fol.ring_next(&p, &ty, &n, 100), (int)RAD_E_CANCELLED);   /* three frames queued */
+    }
+    /* The first abort wins. */
+    sup.set_abort(-1, kAbortTest);
+    CHECK(lead.aborted(&w));
+    CHECK_EQ((uint32_t)(w & 0xffffffffu), (uint32_t)kAbortRankError);
+}
+
+TEST(a_damaged_frame_is_refused_and_aborts_the_job) {
+    const std::string job = fresh_job();
+    Ctl sup;
+    REQUIRE_OK(sup.create(job, 2, 128 << 10, 5));
+    Ctl lead, fol;
+    REQUIRE_OK(lead.open(job, 0, 2));
+    REQUIRE_OK(fol.open(job, 1, 2));
+    uint8_t* dst = nullptr;
+    REQUIRE_OK(lead.ring_reserve(1, 64, &dst, 100));
+    std::memset(dst, 5, 64);
+    REQUIRE_OK(lead.ring_publish(1, kFrameCmd, 64));
+    dst[10] ^= 0xff;   /* damaged after its checksum was taken */
+    const uint8_t* p;
+    uint16_t ty;
+    int64_t n;
+    CHECK_EQ(fol.ring_next(&p, &ty, &n, 1000), (int)RAD_E_STATE);
+    uint64_t w = 0;
+    CHECK(lead.aborted(&w));
+    CHECK_EQ((uint32_t)(w & 0xffffffffu), (uint32_t)kAbortRingDamaged);
+}
+
+TEST(rpc_is_answered_by_a_parked_follower) {
+    const std::string job = fresh_job();
+    Ctl sup;
+    REQUIRE_OK(sup.create(job, 3, 128 << 10, 6));
+    Ctl lead;
+    REQUIRE_OK(lead.open(job, 0, 3));
+    std::atomic<bool> quit{ false };
+    std::vector<std::thread> ts;
+    for (int r = 1; r < 3; ++r)
+        ts.emplace_back([&, r] {
+            Ctl f;
+            if (f.open(job, r, 3) < 0) return;
+            const uint8_t* p;
+            uint16_t ty;
+            int64_t n;
+            while (!quit.load()) {
+                const int st = f.ring_next(&p, &ty, &n, 200, [&] {
+                    f.rpc_serve([r](int32_t verb, const int64_t* a, int64_t* v) {
+                        if (verb != kRpcPing) return (int)RAD_E_UNSUPPORTED;
+                        v[0] = a[0] * 10 + r;
+                        v[1] = r;
+                        return (int)RAD_OK;
+                    });
+                });
+                if (st == RAD_OK) f.ring_done();
+            }
+        });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    for (int round = 0; round < 50; ++round)
+        for (int r = 1; r < 3; ++r) {
+            const int64_t a[4] = { round, 0, 0, 0 };
+            int64_t v[2] = { -1, -1 };
+            CHECK_OK(lead.rpc_call(r, kRpcPing, a, v, 5000));
+            CHECK_EQ(v[0], (int64_t)(round * 10 + r));
+            CHECK_EQ(v[1], (int64_t)r);
+        }
+    const int64_t a[4] = {};
+    int64_t v[2];
+    CHECK_EQ(lead.rpc_call(1, kRpcDrain, a, v, 5000), (int)RAD_E_UNSUPPORTED);
+    quit = true;
+    for (auto& t : ts) t.join();
+    /* No follower answering: bounded. */
+    CHECK_EQ(lead.rpc_call(2, kRpcPing, a, v, 200), (int)RAD_E_STATE);
+}
+
+TEST(agreements_fold_every_ranks_values_at_2_4_and_8) {
+    for (int world : { 2, 4, 8 }) {
+        const std::string job = fresh_job();
+        Ctl sup;
+        REQUIRE_OK(sup.create(job, world, 128 << 10, 7));
+        std::atomic<int> bad{ 0 };
+        std::vector<std::thread> ts;
+        for (int r = 0; r < world; ++r)
+            ts.emplace_back([&, r] {
+                Ctl c;
+                if (c.open(job, r, world) < 0) { ++bad; return; }
+                int64_t v = 0;
+                bool b = false;
+                if (c.agree_min("min", 100 + r, &v) < 0 || v != 100) ++bad;
+                if (c.agree_max("max", 100 + r, &v) < 0 || v != 100 + world - 1) ++bad;
+                if (c.agree_sum("sum", r, &v) < 0 || v != world * (world - 1) / 2) ++bad;
+                if (c.agree_any("any", r == world - 1, &b) < 0 || !b) ++bad;
+                if (c.agree_any("none", false, &b) < 0 || b) ++bad;
+                if (c.agree_equal("eq", 0xabcdull) < 0) ++bad;
+                /* 10 KiB a rank: three rounds. */
+                std::vector<uint8_t> mine(10 << 10), all((size_t)world * (10 << 10));
+                for (size_t i = 0; i < mine.size(); ++i) mine[i] = (uint8_t)(r * 31 + (int)i);
+                if (c.agree_all("big", mine.data(), (int64_t)mine.size(), all.data()) < 0) ++bad;
+                for (int q = 0; q < world; ++q)
+                    for (size_t i = 0; i < mine.size(); ++i)
+                        if (all[(size_t)q * mine.size() + i] != (uint8_t)(q * 31 + (int)i)) { ++bad; q = world; break; }
+                if (c.agree_rounds() != 9) ++bad;
+            });
+        for (auto& t : ts) t.join();
+        CHECK_EQ(bad.load(), 0);
+    }
+}
+
+TEST(a_diverged_startup_stops_every_rank_naming_it) {
+    const std::string job = fresh_job();
+    Ctl sup;
+    REQUIRE_OK(sup.create(job, 4, 128 << 10, 8));
+    std::atomic<int> refused{ 0 }, other{ 0 };
+    std::vector<std::thread> ts;
+    for (int r = 0; r < 4; ++r)
+        ts.emplace_back([&, r] {
+            Ctl c;
+            if (c.open(job, r, 4) < 0) return;
+            int64_t v = 0;
+            const int st = r == 2 ? c.agree_max("kv.paged_tokens", 5, &v) : c.agree_min("kv.paged_tokens", 5, &v);
+            (void)st;
+            /* Same tag and size: they agree on bytes; then rank 2 reaches another tag. */
+            const int s2 = c.agree_min(r == 2 ? "arena.level" : "kv.ck_slots", r, &v);
+            if (s2 == RAD_E_STATE || s2 == RAD_E_CANCELLED) ++refused; else ++other;
+        });
+    for (auto& t : ts) t.join();
+    CHECK_EQ(refused.load(), 4);
+    CHECK_EQ(other.load(), 0);
+    uint64_t w = 0;
+    CHECK(sup.aborted(&w));
+    CHECK_EQ((uint32_t)(w & 0xffffffffu), (uint32_t)kAbortStartup);
+
+    /* A hash that differs names the rank. */
+    const std::string j2 = fresh_job();
+    Ctl s2;
+    REQUIRE_OK(s2.create(j2, 2, 128 << 10, 9));
+    std::atomic<int> who{ -1 };
+    std::thread t([&] { Ctl c; if (c.open(j2, 1, 2) >= 0) { int w1 = -1; c.agree_equal("cfg", 2, &w1); } });
+    Ctl c0;
+    REQUIRE_OK(c0.open(j2, 0, 2));
+    int w0 = -1;
+    CHECK_EQ(c0.agree_equal("cfg", 1, &w0), (int)RAD_E_STATE);
+    t.join();
+    CHECK_EQ(w0, 1);
+    (void)who;
+}
+
+TEST(the_job_ledger_holds_the_limit_across_ranks) {
+    const std::string job = fresh_job();
+    Ctl sup;
+    REQUIRE_OK(sup.create(job, 4, 128 << 10, 10));
+    const int64_t G = kGiB;
+    sup.ledger_set_limit(10 * G);
+    sup.ledger_set_shared(G / 2);
+    std::vector<std::unique_ptr<Ctl>> rk;
+    for (int r = 0; r < 4; ++r) {
+        rk.push_back(std::make_unique<Ctl>());
+        REQUIRE_OK(rk.back()->open(job, r, 4));
+    }
+    CHECK_EQ(rk[2]->ledger_limit(), 10 * G);
+    /* Four ranks race 64 MiB reservations; exactly what fits under 10 GiB less the shared half is
+     * granted. */
+    std::atomic<int64_t> granted{ 0 };
+    std::vector<std::thread> ts;
+    for (int r = 0; r < 4; ++r)
+        ts.emplace_back([&, r] {
+            for (int i = 0; i < 100; ++i)
+                if (rk[(size_t)r]->ledger_reserve(64 * kMiB) == RAD_OK) granted += 64 * kMiB;
+        });
+    for (auto& t : ts) t.join();
+    CHECK_EQ(granted.load(), (10 * G - G / 2) / (64 * kMiB) * (64 * kMiB));
+    CHECK_EQ(sup.ledger()->total.load(), granted.load() + G / 2);
+    CHECK(sup.ledger()->refusals.load() > 0);
+    /* However the race fell, the rows add up to what was granted. */
+    int64_t rows = 0;
+    for (int r = 0; r < 4; ++r) rows += sup.ledger()->row[r].pinned.load();
+    CHECK_EQ(rows, granted.load());
+    std::string why;
+    CHECK_EQ(rk[1]->ledger_reserve(G, &why), (int)RAD_E_NOMEM);
+    CHECK(has(why, "10.00 GiB limit"));
+    CHECK(has(why, "rank 1"));
+    /* A release gives the room back; a dead rank's row is cleared by the supervisor. */
+    rk[0]->ledger_release(sup.ledger()->row[0].pinned.load());
+    CHECK_EQ(sup.ledger()->row[0].pinned.load(), (int64_t)0);
+    CHECK(sup.ledger()->row[0].peak.load() > 0);
+    sup.ledger_clear_rank(3);
+    CHECK_EQ(sup.ledger()->total.load(),
+             G / 2 + sup.ledger()->row[1].pinned.load() + sup.ledger()->row[2].pinned.load());
+    CHECK_OK(rk[1]->ledger_reserve(G));
+    rk[1]->ledger_plan(5 * G);
+    CHECK_EQ(sup.ledger()->row[1].planned.load(), 5 * G);
+}
+
+TEST(the_pins_agreement_gives_every_rank_one_verdict) {
+    const int64_t G = kGiB;
+    for (int round = 0; round < 2; ++round) {
+        const bool over = round == 0;
+        const std::string job = fresh_job();
+        Ctl sup;
+        REQUIRE_OK(sup.create(job, 4, 128 << 10, 11));
+        sup.ledger_set_limit(10 * G);
+        std::atomic<int> refused{ 0 }, ok{ 0 };
+        std::vector<std::string> why(4);
+        std::vector<std::thread> ts;
+        for (int r = 0; r < 4; ++r)
+            ts.emplace_back([&, r] {
+                Ctl c;
+                if (c.open(job, r, 4) < 0) return;
+                RankPlan p;
+                p.pool = over ? 3 * G : G / 4;          /* 4 x 3 GiB is over 10 GiB */
+                p.pinned_other = G / 8;
+                p.proc_cap = 97 * G;
+                JobAdmitOut o;
+                const int st = c.agree_pins(p, 64 * kMiB, &o);
+                if (st == RAD_E_NOMEM) ++refused; else if (st == RAD_OK) ++ok;
+                why[(size_t)r] = o.why;
+            });
+        for (auto& t : ts) t.join();
+        if (over) {
+            CHECK_EQ(refused.load(), 4);
+            CHECK(has(why[0], "job limit"));
+            CHECK(has(why[0], "a rank"));
+            for (int r = 1; r < 4; ++r) CHECK_EQ(why[(size_t)r], why[0]);   /* one verdict */
+        } else {
+            CHECK_EQ(ok.load(), 4);
+            /* The mailboxes are charged once a rank (ppc3): in each rank's plan and pinned row. */
+            CHECK_EQ(sup.ledger()->shared.load(), (int64_t)0);
+            CHECK_EQ(sup.ledger()->row[2].planned.load(), 64 * kMiB + G / 4 + G / 8);
+            CHECK_EQ(sup.ledger()->row[2].pinned.load(), 64 * kMiB);
+            CHECK_EQ(sup.ledger()->total.load(), 4 * 64 * kMiB);
+        }
+    }
+}
+
+TEST(no_job_ledger_outside_a_rank) {
+    CHECK(link_ctl() == nullptr);
+    CHECK_OK(job_pin_reserve(kGiB));
+    job_pin_release(kGiB);
+    CHECK(!link_stop_requested());
+    CHECK(!link_abort_requested());
+}
+
+/* ------------------------------------------------------------------ the stand-in child */
+static int child_main(int argc, char** argv) {
+    const std::string role = argc > 2 ? argv[2] : "";
+    if (role == "follow" && argc >= 6) {
+        Ctl c;
+        if (c.open(argv[3], 1, 2) < 0) return 20;
+        return follow_frames(c, std::strtoull(argv[4], nullptr, 10), std::strtoll(argv[5], nullptr, 10));
+    }
+    return 30;
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && !std::strcmp(argv[1], "--ppc-child")) return child_main(argc, argv);
+    return ::radtest::run_all(argc, argv);
+}
+
+#else
+
+RAD_TEST_MAIN()
+
+#endif

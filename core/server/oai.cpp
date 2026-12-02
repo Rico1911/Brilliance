@@ -1687,6 +1687,12 @@ static int read_media_part(const json& part, const std::string& type, const std:
     };
     const bool is_image = type == "image_url" || type == "input_image";
     const bool is_video = type == "video_url" || type == "input_video";
+    /* Brilliance, PPC-1: a process-per-card job refuses media per request; text still serves. */
+    if (!lim.media_refusal.empty() &&
+        (is_image || is_video || type == "input_audio" || type == "audio_url")) {
+        *err = err_bad(field, lim.media_refusal);
+        return RAD_E_INVAL;
+    }
     if (is_image || is_video) {
         *kind = is_image ? MediaKind::Image : MediaKind::Video;
         const char* what = is_image ? "image" : "video";

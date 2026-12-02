@@ -1753,6 +1753,47 @@ TEST(a_ring_below_one_decode_step_s_selection_is_raised_to_the_ceiling) {
     }
 }
 
+TEST(kvstream_fill_clears_garbage_maps_and_ctl_after_elastic_reback) {
+    /* On park -> restore, the elastic KV pool is discarded and re-backed with uninitialised pages.
+     * kvstream_fill() must restore every residency/slot entry to -1 and every slot_state and ctl
+     * word (including overflow latch and cumulative counters) to 0. */
+    Fixture f;
+    f.cfg.checkpoint_slots = 0;
+    f.cfg.max_ctx = 65536;
+    f.cfg.max_seqs = 2;
+    f.cfg.vram_kv_mib = 64;
+    f.cfg.kv_resident = 32768;
+    std::vector<KVGroupInfo> groups = hybrid_groups();
+    groups[G_FULL].decl.dtype = RAD_I8;
+    groups[G_FULL].bytes_per_block = 2048;
+    const Program prog = stream_program(groups[G_FULL], 512);
+    CHECK_OK(configure_pools(f.pools, f.cfg));
+    CHECK_OK(f.kv.plan_groups(groups, f.cfg));
+    CHECK_OK(kvstream_cap_probe(f.kv, f.cfg, prog, 65536));
+    CHECK_OK(f.kv.alloc_stream(rad_malloc_allocator(), f.pools.kv()));
+    CHECK_OK(f.kv.carve(f.pools.kv()));
+
+    const KVGroupPlan* p = f.kv.plan(G_FULL);
+    const KVStreamStore::Map* m = f.kv.stream_map(G_FULL);
+    CHECK(p && p->streamed() && m && m->res && m->slot_block && m->slot_state && m->ctl);
+    const int64_t layers = p->n_layers > 0 ? p->n_layers : 1;
+
+    /* Poison every map and ctl word with non-zero garbage (simulating uninitialised VRAM). */
+    std::memset(m->res,        0x5a, (size_t)(layers * p->n_blocks * (int64_t)sizeof(int32_t)));
+    std::memset(m->slot_block, 0x3c, (size_t)(layers * m->slots    * (int64_t)sizeof(int32_t)));
+    std::memset(m->slot_state, 0x7e, (size_t)(layers * m->slots * 2 * (int64_t)sizeof(int32_t)));
+    std::memset(m->ctl,        0x42, 16 * sizeof(int32_t));
+
+    CHECK_OK(kvstream_fill(f.kv));
+
+    for (int64_t i = 0; i < layers * p->n_blocks; ++i) CHECK_EQ(m->res[i], -1);
+    for (int64_t i = 0; i < layers * m->slots;    ++i) CHECK_EQ(m->slot_block[i], -1);
+    for (int64_t i = 0; i < layers * m->slots * 2; ++i) CHECK_EQ(m->slot_state[i], 0);
+    for (int i = 0; i < 16; ++i) CHECK_EQ(m->ctl[i], 0);
+
+    f.kv.free_stream(rad_malloc_allocator());
+}
+
 TEST(a_model_whose_architecture_declares_no_streamed_ops_ignores_the_flag) {
     /* An architecture with no streamed path ignores the flag with one line (docs/KV-STREAMING.md
      * §4.5): without the resolve the attention would read block ids past the ring, and without the
@@ -7732,6 +7773,58 @@ TEST(the_prefill_stage_is_two_layers_of_what_the_card_leaves_off) {
         CHECK_EQ(b.headroom, 2048 * MiB);
         CHECK_EQ(b.claimable, (15096 - 1952) * MiB);
         CHECK(has(b.report, "left to the host"));
+    }
+}
+
+/* Brilliance (ppc-stager): a static plan's ring (--deterministic with --prefill-stage on, the only
+ * way such a plan's facts carry a routed layer's size). Nothing lends, so it comes out of the
+ * experts as for a dynamic plan with no lender, two buffers of one layer's off-card share, and the
+ * report says it is kept rather than lent. It is refused when the experts it displaces would not
+ * fit the pinned host pool (the expert floor): they would have no tier but the mapping. */
+TEST(a_static_plan_s_prefill_ring_is_kept_out_of_the_experts_above_the_pool_floor) {
+    constexpr int64_t MiB = 1 << 20;
+    {
+        Config c = derive_config();
+        c.deterministic = true;
+        c.prefill_stage_static = true;
+        VramBudget b;
+        int rc = 0;
+        const std::string log = stderr_of([&] { rc = vram_budget_resolve(c, { hand_facts(false) }, &b); });
+        CHECK_OK(rc);
+        CHECK_EQ(b.kv, 1000 * MiB);
+        CHECK_EQ(b.stage, 500 * MiB);
+        CHECK_EQ(b.experts, 9500 * MiB);
+        CHECK_EQ(b.experts + b.kv + b.stage + b.unusable, b.elastic);
+        CHECK(has(b.report, "kept for the stager (a static plan lends nothing)"));
+        CHECK(!has(b.report, "lent back to the slab"));
+    }
+    {
+        /* The card must keep 9,800 MiB of the experts: a 500 MiB ring would leave 9,500. */
+        Config c = derive_config();
+        c.deterministic = true;
+        c.prefill_stage_static = true;
+        VramFacts f = hand_facts(false);
+        f.expert_floor = 9800 * MiB;
+        VramBudget b;
+        int rc = 0;
+        const std::string log = stderr_of([&] { rc = vram_budget_resolve(c, { f }, &b); });
+        CHECK_OK(rc);
+        CHECK_EQ(b.stage, 0ll);
+        CHECK_EQ(b.experts, 10000 * MiB);
+        CHECK(has(log, "would push experts past what the pinned host pool holds"));
+        CHECK(!has(b.report, "prefill staging"));
+    }
+    {
+        /* A dynamic plan with no lender is as before: lent back, no floor check. */
+        Config c = derive_config();
+        VramFacts f = hand_facts(false);
+        f.expert_floor = 9800 * MiB;
+        VramBudget b;
+        int rc = 0;
+        stderr_of([&] { rc = vram_budget_resolve(c, { f }, &b); });
+        CHECK_OK(rc);
+        CHECK_EQ(b.stage, 500 * MiB);
+        CHECK(has(b.report, "lent back to the slab"));
     }
 }
 

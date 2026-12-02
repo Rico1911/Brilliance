@@ -245,7 +245,7 @@ void Front::install_routes(const Router& model_router) {
         for (const auto& [p, fn] : own) fleet |= method == "GET" && path == p;
         if (fleet) continue;
         if (path == "/ping") {
-            /* Brilliance: /ping is the load balancer's liveness probe (docs/GUIDE.md §6.6), and a
+            /* Brilliance: /ping is the load balancer's liveness probe (docs/GUIDE-BRILLIANCE.md, "Security"), and a
              * probe never loads or evicts anything: it reads the state the fleet is in. Naming a
              * model (query, form or body), it is /health?model= for that model. Naming none, it
              * asks of the process: the one model's own answer while that model is open, as a

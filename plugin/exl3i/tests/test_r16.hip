@@ -7,6 +7,7 @@
 // T 17 MT 4, T 600 T2). Plus: a mad R16 record at a8g128 takes the byte-sum GEMV at T 1 / 3 / 8 (natural vs R16), and the
 // f16 path above (the A8 path has no R16 store: an R16 weight never takes it, at any T). Last line PASS / FAIL.
 #include <hip/hip_runtime.h>
+#include "exl3i_no_card.h"  // Brilliance: 77 (skipped) with no card visible
 #include "exl3i.h"
 #include "exl3i_decode.h"
 
@@ -33,6 +34,7 @@ static RadTensor tensor(void* d, uint32_t dt, int64_t r0, int64_t r1) {
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: test_r16 EXL3I.so\n"); return 2; }
+    if (exl3i_no_card()) return 77;
     void* h = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!h) { std::fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
     auto inf = (const RadPluginInfo* (*)())dlsym(h, "rad_plugin_info");

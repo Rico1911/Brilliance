@@ -17,7 +17,7 @@
  *     keeps the earlier warning.
  *
  * A holding at the budget read is not refused: the plan counted it, and two engines on one set of
- * cards (docs/GUIDE.md section 8) are a supported layout in which the second starts beside the
+ * cards (upstream's docs/GUIDE.md through 2.4.0, section 8) are a supported layout in which the second starts beside the
  * first's pools. Only what is taken after the reading can break a fitted plan, and the headroom is
  * the room the plan leaves for it.
  *

@@ -8,6 +8,7 @@
 // a T = 4 launch identical to the T = 1 launch's (rows independent; with DOT, T = 1's form, only within the bound). And
 // at T 1 the DOT form (four v_dot2 a tile) against the WMMA form (the DEC_DOT_OFF pin), KS off and on. Last line PASS / FAIL.
 #include <hip/hip_runtime.h>
+#include "exl3i_no_card.h"  // Brilliance: 77 (skipped) with no card visible
 #include "exl3i.h"
 #include "exl3i_decode.h"
 #include "exl3i_pin.h"
@@ -46,6 +47,7 @@ static RadTensor tensor(void* d, uint32_t dt, int64_t r0, int64_t r1) {
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: test_ks EXL3I.so [--rates a,b] [--codebooks a,b]\n"); return 2; }
+    if (exl3i_no_card()) return 77;
     std::string rates = "0.5,1,1.5,2.5,4,6.5", cbs = "mad";
     for (int i = 2; i + 1 < argc; i += 2) {
         if (!std::strcmp(argv[i], "--rates")) rates = argv[i + 1];

@@ -65,11 +65,13 @@ add_test(NAME rank_report_test
          COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
                  -File "${CMAKE_CURRENT_SOURCE_DIR}/rank_report_test.ps1")
 set_tests_properties(rank_report_test PROPERTIES LABELS unit TIMEOUT 30)
-# The published DeepSeek TP2 dry-plan command should explain the YAML form.
+# The published DeepSeek TP2 dry-plan command should explain the YAML form. The one-process profile:
+# its last check (tp 2 refused with one host device) is a one-process start; deepseek41-2card is
+# process-per-card, whose supervisor starts a rank a card instead.
 add_test(NAME plan_only_cli_test
          COMMAND ${CMAKE_COMMAND}
                  "-DEXE=$<TARGET_FILE:radiance>"
-                 "-DPROFILE=${CMAKE_SOURCE_DIR}/win/profiles/deepseek41-2card.yaml"
+                 "-DPROFILE=${CMAKE_SOURCE_DIR}/win/profiles/deepseek41-2card-oneproc.yaml"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/plan_only_cli_test.cmake")
 set_tests_properties(plan_only_cli_test PROPERTIES LABELS unit TIMEOUT 30
   ENVIRONMENT "BRILLIANCE_DEVICE=host;HIP_VISIBLE_DEVICES=-1;RADIANCE_HOST_DEVICES=1")

@@ -488,6 +488,22 @@ TEST(a_prefill_span_below_one_interval_is_refused) {
     CHECK_EQ(c.prefill_span, 4);
 }
 
+/* Brilliance (ppc-stager): --prefill-stage auto|on. auto is the default and stages only on a
+ * dynamic plan; on also stages on a static one. Nothing else parses. */
+TEST(prefill_stage_takes_auto_or_on) {
+    LogGuard lg;
+    Config d;
+    CHECK(!d.prefill_stage_static);
+    Config c;
+    CHECK_EQ(parse({ "--deterministic", "--prefill-stage", "on" }, &c), RAD_OK);
+    CHECK(c.prefill_stage_static);
+    CHECK(c.deterministic);
+    CHECK_EQ(parse({ "--prefill-stage", "auto" }, &c), RAD_OK);
+    CHECK(!c.prefill_stage_static);
+    CHECK_EQ(parse_fresh({ "--prefill-stage", "off" }), RAD_E_INVAL);
+    CHECK_EQ(parse_fresh({ "--prefill-stage" }), RAD_E_INVAL);
+}
+
 /* --prefill-span-pass piece|step and --prefill-span-min auto|N shape a span: piece and auto are
  * the defaults (a pass a piece, the automatic minimum), and either is refused without a span to shape. */
 TEST(the_span_pass_and_the_span_minimum_need_a_span) {
@@ -679,7 +695,7 @@ const std::map<std::string, std::vector<std::string>>& legal_values() {
         { "--state-cache-dtype", { "f16" } },
         { "--kv-resident", { "65536" } },
         { "--kv-host-tokens", { "1048576" } },
-        { "--host-pool-mib", { "1024" } }, { "--expert-ram-mib", { "1024" } }, { "--host-headroom-mib", { "2048" } },
+        { "--host-pool-mib", { "1024" } }, { "--ppc-pin-limit-gib", { "100" } }, { "--expert-ram-mib", { "1024" } }, { "--host-headroom-mib", { "2048" } },
         { "--embedding-placement", { "vram" } },
         { "--vision-tower-placement", { "ram" } }, { "--ngram-placement", { "disk" } },
         { "--debug-draft-oracle", { "/o.txt", "--spec-ngram", "4" } },
@@ -688,6 +704,7 @@ const std::map<std::string, std::vector<std::string>>& legal_values() {
         { "--prefill-span", { "2" } },
         { "--prefill-span-pass", { "step", "--prefill-span", "2" } },
         { "--prefill-tail-snapshot", { "off" } },
+        { "--prefill-stage", { "on" } },
         { "--prefill-span-first", { "on" } },
         { "--prefill-span-min", { "4096", "--prefill-span", "2" } },
         { "--checkpoint-slots", { "4" } }, { "--checkpoint-policy", { "tip-only" } },
@@ -739,6 +756,7 @@ const std::map<std::string, std::vector<std::string>>& legal_values() {
         { "--read-timeout", { "10" } }, { "--write-timeout", { "10" } },
         { "--keep-alive-timeout", { "2" } }, { "--max-body-mib", { "64" } },
         { "--retry-after", { "2" } }, { "--image-min-pixels", { "1024" } },
+        { "--ppc-pin-limit-gib", { "100" } },
         { "--image-max-pixels", { "4096" } }, { "--video-min-pixels", { "1024" } },
         { "--video-max-pixels", { "4096" } }, { "--video-fps", { "2" } },
         { "--video-min-frames", { "2" } }, { "--video-max-frames", { "8" } },

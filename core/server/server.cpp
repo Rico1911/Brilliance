@@ -10,6 +10,7 @@
 #include "json_partial.h"
 #include "systemone.h"
 #include "rad_internal.h"
+#include "ppc/ctl.h"   /* Brilliance, PPC-1: a process-per-card leader refuses media per request */
 #include "text/tokenizer.h"
 
 #include "util/json.h"
@@ -42,6 +43,10 @@ Server::Server(const Deps& d, const ServerOptions& o)
     lim_.allow_image = opt_.allow_image;
     lim_.allow_video = opt_.allow_video;
     lim_.allow_audio = opt_.allow_audio;
+    if (ppc::link_ctl())
+        lim_.media_refusal = "this server runs one process a card (process-per-card), which does not "
+                             "carry image, video or audio input yet; send text only, or serve the model "
+                             "in one process (process-per-card: false)";
     lim_.supports_logprobs = opt_.supports_logprobs;
     lim_.default_reasoning_effort = opt_.default_reasoning_effort;
     lim_.default_thinking_budget = opt_.default_thinking_budget;

@@ -528,6 +528,7 @@ static int kvp_launch(const RadArgs* a, RadStream s, const RadTensor* x, const R
     return kvp_pick<false, false>(s, H, mb, vec, chain, xp, wp, nullptr, yp, m);
 }
 
+/* Operands (docs/OPS.md): [0] a (the input rows) [1] b (kv_b) [2] y */
 extern "C" int r4d_rad_mla_project_kv(const RadArgs* a, RadStream s) {
     const RadTensor* x = r4d_opt(a, 0);
     const RadTensor* w = r4d_opt(a, 1);

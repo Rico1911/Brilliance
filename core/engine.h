@@ -41,6 +41,9 @@
 #include "lora/slots.h"
 #include "fleet/broker.h"
 #include "place/expert_restore.h"
+#include "ppc/wire.h"   /* Brilliance, PPC-1: the step and sampler messages */
+#include "ppc/ctl.h"    /* Brilliance, PPC-1: the job's control section (ppc4-engine) */
+#include "ppc/advise.h" /* Brilliance, PPC-1 ppc6: the advisor's plan-only figures */
 
 #include <atomic>
 #include <chrono>
@@ -70,6 +73,7 @@ class XsTally;
 class ExpertMemoryOps;
 
 struct VramFacts;   /* mem/vram_budget.h */
+struct VocabWindow; /* sample/sampler.h */
 struct WeightFootprint;   /* place/planner.h */
 
 struct EngineMemoryTestAccess;
@@ -583,8 +587,125 @@ private:
      * forward pass alone (kIssueModel: the next step's, issued before this one is read back), or
      * that pass's sampler alone (kIssueSampler, once the host has committed its inputs). Every
      * release must set it; a stale value would make a draft pass issue only its sampler. */
-    enum { kIssueAll = 0, kIssueModel = 1, kIssueSampler = 2 };
+    enum { kIssueAll = 0, kIssueModel = 1, kIssueSampler = 2,
+           /* Brilliance, PPC-1 (the seam only): no pass; followers apply their POST record. */
+           kIssuePost = 3 };
     std::atomic<int>              issue_what_{kIssueAll};
+
+    /* Brilliance, PPC-1 stage ppc2-seam (core/ppc/wire.h). With BRILLIANCE_PPC_SEAM=1 the rank
+     * threads stay in one process, but rank 0 alone stages each step and its sampler: the step
+     * loop does rank 0's part of every cross-rank duty (state clears, checkpoint restores and
+     * saves, the arena level, the KV loan mark, the in-step checkpoint stage, the card-side
+     * advance, the batch upload) and records the followers' part in a StepCmd, which each follower
+     * decodes and applies on its own thread from its own section; the sampler is staged once and
+     * each follower loads a SamplerPacket cut for its vocabulary window. Off (the default) none of
+     * this runs and every line behaves as before. */
+    struct SeamLink {
+        /* The follower's command and sampler sections (ppc3 makes them named sections). */
+        std::vector<uint8_t> cmd, samp;
+        uint64_t cmd_seq = 0, samp_seq = 0;    /* the last record written */
+        /* What rank 0 recorded for this follower since its last release. */
+        ppc::CmdWriter pending;
+        /* STATUS (audit 5.5), follower to leader: the last record and packet it applied. */
+        std::atomic<uint64_t> consumed_seq{0}, consumed_samp{0};
+        /* The follower's decode scratch, so applying a record allocates little. */
+        ppc::CmdView         view;
+        std::vector<ppc::SecClear> clears;
+        std::vector<ppc::Ckpt>     ck;
+        std::vector<int32_t>       snap_slots;
+    };
+    bool seam_ = false;
+    std::vector<std::unique_ptr<SeamLink>> seam_links_;   /* [rank]; rank 0's is null */
+    uint64_t seam_records_ = 0, seam_bytes_ = 0;          /* for the stop line */
+    /* Sections applied by followers, by tag, and sampler packets loaded (the stop line). */
+    std::atomic<uint64_t> seam_applied_[11]{};
+    std::atomic<uint64_t> seam_packets_{0};
+    std::atomic<uint64_t> seam_kinds_[7]{};
+    int  seam_init();
+    /* Write each follower's pending record as a `kind` release of `b` (null for POST). */
+    int  seam_write(int kind, const RadBatch* b);
+    /* A POST release, when any follower has work pending since its last release. */
+    int  seam_post();
+    /* The sampler packets for a gate about to open (`status` < 0: rank 0's staging failed). */
+    int  seam_packets(const RadBatch* b, int status);
+    /* A follower's side of a release: decode its record and apply every section, in order. */
+    int  seam_apply(Rank& r, int index);
+    /* The sections of one decoded record, applied in order on `r` (seam_apply in one process,
+     * follow() in a follower process). */
+    int  seam_sections(Rank& r, int index, const ppc::CmdView& view,
+                       std::vector<ppc::SecClear>* clears, std::vector<ppc::Ckpt>* cks,
+                       std::vector<int32_t>* snap_slots);
+    /* How long the leader waits for room in a follower's ring before it gives up on the job. */
+    static constexpr uint32_t kPpcRingWaitMs = 600000;
+    bool seam_follower(int index) const { return seam_ && index > 0; }
+
+    /* Brilliance, PPC-1 stage ppc4-engine: a process-per-card child (cfg_.ppc_rank >= 0) holds ONE
+     * rank of the job, with its global index (Rank::index = ppc_rank) and the job's world
+     * (cfg_.tp); ranks_ has that one entry, so a position in ranks_ and an index are different
+     * things here. The leader (rank 0) serves and writes each follower's records into the job's
+     * control section (core/ppc/ctl.h); a follower runs follow() in place of a server. Every
+     * startup reduction that read every rank's object in one process is an agreement through the
+     * control section (ppc_agree_*). Off (ppc_rank < 0) nothing below runs. */
+public:
+    /* A follower's life after start(): its rank's steps from the leader's ring until the leader
+     * stops the job (or it aborts). RAD_OK on a clean stop. */
+    int follow();
+    bool ppc_child() const { return cfg_.ppc_rank >= 0; }
+private:
+    ppc::Ctl* ppc_ = nullptr;   /* ppc/ctl.h, the process's job link (ppc::link_ctl) */
+    bool ppc_leader() const { return ppc_ != nullptr && cfg_.ppc_rank == 0; }
+    bool ppc_follower() const { return ppc_ != nullptr && cfg_.ppc_rank > 0; }
+    /* The world of followers the seam serves: cfg_.tp in a job, ranks_.size() in one process. */
+    size_t seam_world() const { return ppc_ ? (size_t)cfg_.tp : ranks_.size(); }
+    /* Agreements (Ctl::agree_*); identity (the value given) outside a job. Tags name the reduction
+     * in the error a mismatch logs. */
+    int ppc_agree_min(const char* tag, int64_t* v);
+    int ppc_agree_max(const char* tag, int64_t* v);
+    int ppc_agree_sum(const char* tag, int64_t* v);
+    int ppc_agree_any(const char* tag, bool* v);
+    int ppc_agree_all_true(const char* tag, bool* v);
+    /* The job's VRAM facts folded into one (the least room, the most cost), so every process
+     * resolves the split the threaded engine would resolve from every rank's facts. */
+    int ppc_fold_facts(std::vector<VramFacts>* facts);
+    /* The leader: each follower's sampler window, from the agreement (set_peer_windows). */
+    std::vector<VocabWindow> ppc_windows_;
+    int  ppc_link_start();
+    /* After declare: every rank's program and kernel selection agree (audit CO8). */
+    int  ppc_agree_program();
+    /* The leader between steps (ppc5's leader_check): a follower's posted error or the job's
+     * abort ends the step loop. */
+    int  ppc_leader_check();
+    /* A rank's position in ranks_ (its global index in one process, 0 in a job's rank process). */
+    size_t pos_of(const Rank& r) const;
+    /* The rank of this process with global index `index` (ranks_[index] in one process). */
+    Rank& rank_by_index(int index);
+    /* The PINS agreement (core/ppc/job.h): every rank posts its RankPlan, every rank runs admit_job. */
+    int  ppc_admit(int64_t pool, int64_t pinned_other, int64_t ram_store, int64_t scratch);
+    /* The leader's ring writes (seam_write / seam_packets across processes). */
+    int  ppc_ring_write(size_t f, uint16_t type, const uint8_t* src, int64_t bytes);
+    /* A follower's replica of rank 0's builds: its own builder, fed by SPAN sections
+     * (BatchBuilder::apply_span). */
+    std::unique_ptr<BatchBuilder> fbuild_;
+    std::vector<uint8_t> span_buf_;     /* leader: the last build's SPAN section */
+    /* The followers' share of a build: UPLOAD in one process, SPAN across processes. */
+    int  seam_upload();
+    /* The leader: after its step loop has ended, a STOP record to every follower. */
+    void ppc_stop_followers();
+    /* A follower's view of one step: its batch from the last replica record. */
+    const RadBatch* follower_batch() const;
+    int  follow_apply(Rank& r, const ppc::CmdView& v, const uint8_t* rec, int64_t bytes);
+    uint64_t ppc_samp_seq_ = 0;     /* follower: the last sampler packet loaded */
+    uint64_t ppc_cmd_seq_ = 0;      /* follower: the last command applied */
+private:
+    /* The per-rank bodies of the cross-rank duties, shared by the threaded path (the step loop
+     * on every rank) and the seam (the step loop on rank 0, each follower on its own). */
+    void clear_states_on(Rank& rk, int32_t group, int32_t slot);
+    int  restore_on(Rank& rk, const int32_t* slots, int n_slots, int32_t ck,
+                    const std::vector<int32_t>* win);
+    int  save_on(Rank& rk, bool inside, const int32_t* slots, int n_slots, int32_t ck,
+                 const std::vector<int32_t>* win);
+    int  arena_on(Rank& r, int level, int64_t rows, bool more, int32_t first_layer, int64_t n_tok);
+    int  advance_on(Rank& rk, int mode, int round, bool from_proposal, int rows);
     std::atomic<int>              step_status_{RAD_OK};
     std::atomic<bool>             stopping_{false};
     /* The error the step loop ended on; RAD_OK while running or after a clean stop. Written once
@@ -1179,6 +1300,10 @@ private:
     std::vector<std::string> env_set_;   /* the RADIANCE_* names set when the engine was made */
     bool        report_printed_ = false;
     bool        plan_admitted_ = false;   /* plan_only_admitted() */
+    /* Brilliance (ppc6): what a --plan-only start saw, written as JSON to
+     * <BRILLIANCE_PLAN_FIGURES>.rank<r>.json for the advisor (ppc/advise.h). */
+    ppc::PlanFigures plan_fig_;
+    void plan_figures_write(int status);
     /* Runtime device identity (PCI address, name, integrated flag, runtime version), read once in
      * start() beside usable_devices. Later reports make no runtime call: after a failed start
      * there may have been a device fault, and on an HTTP thread (/diagnostics) a runtime call can

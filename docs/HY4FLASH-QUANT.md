@@ -112,7 +112,7 @@ TPs its runs divide, and is refused at the others.
 ## KL against your HF reference
 
 `radiance --kld-ref DIR` scores a container against a directory of recorded log-probabilities
-(TOOLS.md "The KL mode"; format in `core/kld.h`). radiance records its own with `--kld-record DIR
+(TOOLS.md "Built-In Engine Modes", `kld-record` / `kld-eval`; format in `core/kld.h`). radiance records its own with `--kld-record DIR
 --kld-corpus corpus.jsonl`; yours comes from HF logits. Run the transformers port (c2ec8505) in bf16
 over your token corpus, save each document's logits `[n_tokens, 120832]` as `.npy` (f32), and convert:
 

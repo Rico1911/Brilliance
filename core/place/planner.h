@@ -297,6 +297,12 @@ public:
      * bytes: VRAM, the pinned pool, the RAM store, the drive; and the file tier's pinned windows
      * and VRAM layer buffers. The startup log prints it for every rank. */
     std::string tier_line() const;
+    /* Brilliance (ppc6): the same split as numbers, for the advisor's figures (ppc/advise.h):
+     * routed expert units and bytes on VRAM [0], the pinned pool [1], the RAM store [2], the drive
+     * [3] and the mapping [4] (a routed expert the file tier does not hold, read through the
+     * container's mapping). */
+    struct ExpertTiers { int64_t n[5] = {0, 0, 0, 0, 0}, b[5] = {0, 0, 0, 0, 0}; };
+    ExpertTiers expert_tiers() const;
     /* Brilliance (rc-fixes): the startup report's "weights by tier" value, every weight by where a
      * step reads it: VRAM, the host pool (pinned and pageable), the RAM store (the file tier's units
      * held in ordinary RAM, said when --expert-ram-mib gives a budget or the store holds any), the
@@ -494,5 +500,13 @@ inline bool is_ngram_table(const Program& prog, rad_weight w) {
 /* "blk.12.ffn_gate_exps.3.weight" -> "blk.*.ffn_gate_exps.*.weight": the report's per-class
  * grouping key (spec §16). */
 std::string weight_class_key(const std::string& name);
+
+/* Whether a static plan runs the prefill stager (core/place/stager.h): --prefill-stage on,
+ * --deterministic, and a placement that can leave experts off the card. The planner reads it too:
+ * such a plan charges the file tier's staging at the routed width (Planner::plan). */
+inline bool prefill_stage_static_on(const Config& c) {
+    return c.prefill_stage_static && c.deterministic &&
+           (c.placement == "auto" || c.placement == "expert_tiered");
+}
 
 }  /* namespace rad */

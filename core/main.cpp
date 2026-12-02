@@ -6,6 +6,10 @@
 #include "fleet/fleet.h"
 #include "hf_model.h"
 #include "server/server.h"
+#include "ppc/job.h"         /* Brilliance, PPC-1: the process-per-card switch */
+#include "ppc/supervise.h"
+#include "ppc/advise.h"     /* Brilliance, PPC-1 ppc6: --ppc-advise */
+#include "ppc/ctl.h"           /* Brilliance, PPC-1: a rank process joins its job first */
 #include "util/stallwatch.h"
 #include "util/stoplog.h"
 
@@ -42,15 +46,39 @@ int main(int argc, char** argv) {
     std::string path;
     bool check = false;
     bool plan_only_flag = false;
+    bool machine_report = false, json = false;
+    std::string advise_dir;   /* Brilliance, PPC-1 ppc6: --ppc-advise DIR (core/ppc/advise.h) */
+    int ppc_rank = -1;   /* Brilliance, PPC-1: --ppc-rank r, a job's rank process (core/ppc/job.h) */
     for (int i = 1; i < argc; ++i) {
+        /* Brilliance, PPC-1 (core/ppc/supervise.h): the supervisor's probe child names the cards;
+         * the advisor's machine report reads RAM and the cards' budgets with no GPU touched. */
+        if (!std::strcmp(argv[i], "--ppc-probe")) return rad::ppc::probe_main();
+        if (!std::strcmp(argv[i], "--machine-report")) { machine_report = true; continue; }
+        if (!std::strcmp(argv[i], "--ppc-advise") && i + 1 < argc) { advise_dir = argv[++i]; continue; }
+        if (!std::strcmp(argv[i], "--json") && (machine_report || !advise_dir.empty())) { json = true; continue; }
         if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
             rad::fleet::print_reference(stdout);
             return 0;
+        }
+        if (!std::strcmp(argv[i], "--ppc-rank") && i + 1 < argc) {
+            char* end = nullptr;
+            const long r = std::strtol(argv[++i], &end, 10);
+            if (!end || *end || r < 0 || r >= 64) {
+                RAD_ERR("--ppc-rank takes a rank number, not '%s'", argv[i]);
+                return 2;
+            }
+            ppc_rank = (int)r;
+            continue;
         }
         if (!std::strcmp(argv[i], "--check")) { check = true; continue; }
         if (!std::strcmp(argv[i], "--plan-only")) { plan_only_flag = true; continue; }
         if (!std::strcmp(argv[i], "--config") && i + 1 < argc && path.empty()) { path = argv[++i]; continue; }
         return refuse_flags(argc, argv);
+    }
+    if (machine_report && path.empty()) return rad::ppc::machine_report_main(json, stdout);
+    if (!advise_dir.empty() && path.empty()) {
+        RAD_ERR("--ppc-advise DIR needs --config FILE (the profile the figures in DIR were planned from)");
+        return 2;
     }
     if (path.empty()) {
         if (argc > 1) return refuse_flags(argc, argv);
@@ -90,6 +118,87 @@ int main(int argc, char** argv) {
     if (const std::string u = rad::fleet::unsupported(fleet); !u.empty()) {
         RAD_ERR("%s: this build does not act on %s yet; remove them", path.c_str(), u.c_str());
         return 2;
+    }
+    /* Brilliance, PPC-1 ppc6: the advisor's profile half reads the plan-only figures in DIR
+     * (win\serve.ps1 -Advise wrote them) with the machine and this configuration; no card. */
+    if (!advise_dir.empty()) {
+        if (fleet.models.size() != 1) {
+            RAD_ERR("%s: --ppc-advise reads a profile of one model; the file names %zu", path.c_str(),
+                    fleet.models.size());
+            return 2;
+        }
+        return rad::ppc::advise_main(advise_dir, fleet.models.front().cfg, path, json, stdout);
+    }
+    /* Brilliance, PPC-1: with process-per-card (or BRILLIANCE_PPC=1) this process is the job's
+     * supervisor: it never loads HIP and starts one rank process a card (core/ppc/supervise.h). A
+     * rank process (the supervisor set BRILLIANCE_PPC_RANK) runs on below as the engine's. */
+    {
+        const rad::Config& c0 = fleet.models.front().cfg;
+        std::string said, bad;
+        const bool ppc = rad::ppc::ppc_wanted(c0.process_per_card, std::getenv(rad::ppc::kEnvPpc), &said, &bad);
+        if (!bad.empty()) RAD_WARN("%s", bad.c_str());
+        const bool rank_process = std::getenv(rad::ppc::kEnvRank) != nullptr;
+        if (ppc && check)
+            RAD_INFO("%s: process-per-card on (%s): a supervisor and %d rank processes; job pin limit %s",
+                     path.c_str(), said.c_str(), c0.tp,
+                     c0.ppc_pin_limit_gib > 0 ? (std::to_string(c0.ppc_pin_limit_gib) + " GiB (ppc-pin-limit-gib)").c_str()
+                                              : "the job's default");
+        if (ppc && !check && !rank_process) {
+            if (fleet.models.size() != 1) {
+                RAD_ERR("%s: process-per-card serves one model; the file names %zu", path.c_str(),
+                        fleet.models.size());
+                return 2;
+            }
+            if (machine_report) (void)rad::ppc::machine_report_main(false, stderr);
+            return rad::ppc::supervise(argc, argv, c0, path);
+        }
+    }
+    if (machine_report) (void)rad::ppc::machine_report_main(json, stdout);
+    /* Brilliance, PPC-1 (ppc4-engine): a rank process holds rank `ppc_rank` of the job. The leader
+     * (rank 0) serves through the fleet like any one-model start; a follower has no listener: it
+     * starts its engine and follows the leader's steps (Engine::follow) until the job stops. */
+    if (ppc_rank >= 0) {
+        if (fleet.models.size() != 1) {
+            RAD_ERR("%s: a process-per-card job serves one model; the file names %zu", path.c_str(),
+                    fleet.models.size());
+            return 2;
+        }
+        fleet.models[0].cfg.ppc_rank = ppc_rank;
+        /* The job link first (core/ppc/ctl.h), before the fleet builds the server: the server
+         * refuses media per request when a link is up (server.cpp), and the engine finds the link
+         * made. */
+        if (!check) {
+            const char* job = std::getenv(rad::ppc::kEnvJob);
+            if (!job || !*job) {
+                RAD_ERR("--ppc-rank %d: %s does not name a job (the supervisor sets it)", ppc_rank,
+                        rad::ppc::kEnvJob);
+                return 2;
+            }
+            if (const int ls = rad::ppc::link_start(job, ppc_rank, fleet.models[0].cfg.tp); ls < 0) {
+                RAD_ERR("process-per-card: rank %d could not join job %s: %s", ppc_rank, job,
+                        rad_strerror(ls));
+                return 2;
+            }
+        }
+        if (ppc_rank > 0 && !check) {
+            rad::Config fc = fleet.models[0].cfg;
+            if (!rad::resolve_hf_model(fc)) return 1;
+            rad::Engine follower(std::move(fc));
+            auto watch = std::make_unique<rad::StallWatch>("startup", 120000);
+            int fs = follower.start();
+            watch.reset();   /* startup ends here; following has no bound of its own */
+            /* Brilliance (ppc6): a --plan-only job stops every rank after its admitted plan, as one
+             * process does; that is the mode's success, not a failure to report. */
+            if (fs == RAD_E_CANCELLED && follower.plan_only_admitted()) {
+                RAD_INFO("--plan-only: rank %d stopped before loading (admitted)", ppc_rank);
+                return 0;
+            }
+            if (fs >= 0) fs = follower.follow();
+            if (fs < 0 && fs != RAD_E_CANCELLED)
+                RAD_ERR("process-per-card: rank %d stopped: %s", ppc_rank, rad_strerror(fs));
+            rad::stoplog::note("process.main_return", "ppc rank %d status %d", ppc_rank, fs);
+            return fs < 0 ? 1 : 0;
+        }
     }
     if (check) {
         /* Brilliance: the terms-of-use file too (server/terms.cpp), as a start would read it. */

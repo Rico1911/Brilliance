@@ -11,6 +11,7 @@
 //   3. the time of a launch (M rows x R candidates) against exl3i_dense's full head at T = M.
 // Last line PASS / FAIL.
 #include <hip/hip_runtime.h>
+#include "exl3i_no_card.h"  // Brilliance: 77 (skipped) with no card visible
 #include "exl3i.h"
 #include "exl3i_rerank.h"
 #include "exl3i_rerank_dev.h"
@@ -243,6 +244,7 @@ static void run(const Case& c, const std::vector<int>& Ms, bool time_it) {
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: test_rerank EXL3I.so [--quick] [--small]\n"); return 2; }
+    if (exl3i_no_card()) return 77;
     bool quick = false, small_only = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--quick")) quick = true;

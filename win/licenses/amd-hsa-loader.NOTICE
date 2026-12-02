@@ -1,6 +1,6 @@
 AMD HSA loader and code reader licence comments
 
-https://github.com/ROCm/rocm-systems/tree/7da43026e4f2ef7600433c38c820732f7a205d22/shared/amdgpu-windows-interop/sc/HSAIL/ext
+https://github.com/ROCm/rocm-systems/tree/43fa692e568e65a1fb84f2d1c74415b042839f10/shared/amdgpu-windows-interop/sc/HSAIL/ext
 
 sc/HSAIL/ext/libamdhsacode/amd_elf_image.cpp
 sc/HSAIL/ext/libamdhsacode/amd_hsa_code.cpp
