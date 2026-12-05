@@ -5355,6 +5355,13 @@ extern "C" int r4d_ar_mhc_post_4rank(long long peer_scratch0, long long peer_scr
                                      int n, int hc, int rank, long long stream, int nblocks,
                                      int drain, int acq, int pub, long long gate, long long gate_ctr,
                                      long long tail_ctr, int tail_nbt, int chain);
+extern "C" int r4d_ar_mhc_post_3rank(long long peer_scratch0, long long peer_scratch1, long long peer_flags0,
+                                     long long peer_flags1, long long my_scratch, long long my_flags,
+                                     long long seq_ctrs, long long slot_stride16, long long x, long long h, long long hp,
+                                     long long post, long long ptp, long long comb, long long cbp, long long out, long long op,
+                                     int M, int n, int hc, int rank, long long stream, int nblocks,
+                                     int drain, int acq, int pub, long long gate, long long gate_ctr,
+                                     long long tail_ctr, int tail_nbt, int chain);
 extern "C" int r4d_ar_mhc_post_4rank_ti8(long long peer_scratch0, long long peer_scratch1,
                                          long long peer_scratch2, long long peer_flags0,
                                          long long peer_flags1, long long peer_flags2, long long my_scratch,
@@ -5569,6 +5576,64 @@ extern "C" int r4d_rad_ar_mhc_post_4rank(const RadArgs* a, RadStream s) {
         cfgv.acq, cfgv.pub, early, early ? in->gate_ctr : 0LL, tail_ctr, tail_nbt, chain);
     if (e != 0) return (e == -4 || e == -8) ? RAD_E_DEVICE : RAD_E_SHAPE;
     return early ? RAD_LINK_ENDED : RAD_OK;
+}
+
+/* Three ranks, wire 0 exact (2.6.0's `ar_mhc_post_3rank`, kernelcommon/rad_ar_entry.h's
+ * ar_mhc_post_wide_launch at world 3): `all_reduce` of `x` fused with `mhc_post` on the shared
+ * ArInst from r4d_rad_ar_mhc_wide_init. Brilliance keeps its own entry file, so the row's entry is
+ * carried here. No early link end at three ranks, as upstream. */
+extern "C" int r4d_rad_ar_mhc_post_3rank(const RadArgs* a, RadStream s) {
+    const ArInst* in = (const ArInst*)(a ? a->instance : nullptr);
+    if (!in) return RAD_E_STATE;
+    if (in->world != 3) return RAD_E_SHAPE;
+    if (in->dtype != 0) return RAD_E_DTYPE;
+    if (!a || a->n_t < 5 || !a->t) return RAD_E_INVAL;
+
+    const long long n = (long long)r4d_geti_or(a, "n", 0), hc = (long long)r4d_geti_or(a, "hc", 0);
+    if (n <= 0 || n > 16384 || (n % 16) != 0 || hc < 2 || hc > 8) return RAD_E_SHAPE;
+    if ((long long)r4d_geti_or(a, "world_size", in->world) != in->world) return RAD_E_SHAPE;
+    if ((long long)r4d_geti_or(a, "wire", 0) != 0) return RAD_E_INVAL;
+    if (const char* dt = r4d_gets(a, "dtype"))
+        if (std::strcmp(dt, "bf16") != 0) return RAD_E_DTYPE;
+
+    const RadTensor &xi = a->t[0], &h = a->t[1], &po = a->t[2], &cb = a->t[3], &o = a->t[4];
+    if (!xi.data || !h.data || !po.data || !cb.data || !o.data) return RAD_E_INVAL;
+    if (xi.dtype != RAD_BF16 || h.dtype != RAD_BF16 || po.dtype != RAD_F32 ||
+        cb.dtype != RAD_F32 || o.dtype != RAD_BF16)
+        return RAD_E_DTYPE;
+    if (xi.rank != 2 || xi.shape[0] < 1 || xi.shape[0] > 32) return RAD_E_SHAPE;
+    const long long rows = xi.shape[0];
+    if (rows * n > in->max_numel) return RAD_E_SHAPE;
+
+    auto mat = [](const RadTensor& t, uint32_t dt, long long r, long long c) {
+        return t.data && t.dtype == dt && t.rank == 2 && t.shape[0] == r && t.shape[1] == c &&
+               t.stride[1] == 1 && t.stride[0] >= c;
+    };
+    if (!mat(xi, RAD_BF16, rows, n) || !mat(h, RAD_BF16, rows, hc * n) ||
+        !mat(po, RAD_F32, rows, hc) || !mat(cb, RAD_F32, rows, hc * hc) ||
+        !mat(o, RAD_BF16, rows, hc * n) || o.data == h.data)
+        return RAD_E_SHAPE;
+    if (xi.stride[0] != n) return RAD_E_STRIDE;
+    if (!r4d_aligned(xi.data, 16)) return RAD_E_ALIGN;
+
+    R4dArCfg cfgv;
+    r4d_cfg_ar(a, &cfgv);
+    const long long tail_ctr = in->my_seq + (2LL * in->max_blocks + 8) * 4;
+    const int chain = r4d_geti_or(a, "chain", 0) != 0 && r4d_chain_rows_ok(rows) ? 1 : 0;
+    int nblocks = cfgv.nblocks > 0 ? cfgv.nblocks : (int)rows;
+    if (nblocks > (int)rows) nblocks = (int)rows;
+    if (nblocks > in->max_blocks) nblocks = in->max_blocks;
+    if (nblocks < 1) nblocks = 1;
+    const int tail_nbt = mhc_tail_nbt(a, cfgv, in, rows, n);
+    const int e = r4d_ar_mhc_post_3rank(
+        in->peer_scratch[0], in->peer_scratch[1], in->peer_flags[0], in->peer_flags[1],
+        in->my_scratch, in->my_flags, in->my_seq, in->slot16, r4d_addr(&xi), r4d_addr(&h),
+        (long long)h.stride[0], r4d_addr(&po), (long long)po.stride[0], r4d_addr(&cb),
+        (long long)cb.stride[0], r4d_addr(&o), (long long)o.stride[0], (int)rows, (int)n, (int)hc,
+        (int)in->rank, (long long)(uintptr_t)s, nblocks, cfgv.drain, cfgv.acq, cfgv.pub, 0LL, 0LL,
+        tail_ctr, tail_nbt, chain);
+    if (e != 0) return (e == -4 || e == -8) ? RAD_E_DEVICE : RAD_E_SHAPE;
+    return RAD_OK;
 }
 
 /* The all-reduce with the gated residual write: `all_reduce` of `y`, then `hc_write` of the reduced

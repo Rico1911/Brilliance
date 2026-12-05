@@ -196,6 +196,22 @@ bool        file_size_mtime(const std::string& p, int64_t* size, int64_t* sec, i
 std::string full_path(const std::string& p);
 bool        is_dir(const std::string& p);
 bool        is_file(const std::string& p);
+/* open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600) as a CRT descriptor: a new
+ * file created with the owner-only DACL File::Private gives (owner and SYSTEM), synchronous, binary,
+ * not inherited; a link at `path` is not followed. The descriptor, or -1 with errno (EEXIST when the
+ * name exists). */
+int         create_private_fd(const std::string& path);
+/* stat's `st_uid == geteuid() && !(st_mode & (S_IWGRP | S_IWOTH))` for CRT descriptor `fd`: owned by
+ * this process's user, and no ACE lets anyone but that user, the owner and SYSTEM write it. False
+ * with errno when the security information cannot be read. */
+bool        owner_only_file(int fd);
+/* futex(2)'s FUTEX_WAIT_PRIVATE / FUTEX_WAKE_PRIVATE (WaitOnAddress, WakeByAddressAll): sleep while
+ * *addr == v, up to `ms`, and wake every waiter on `addr`. */
+void        futex_wait(volatile uint32_t* addr, uint32_t v, long ms);
+void        futex_wake_all(volatile uint32_t* addr);
+/* pthread_setaffinity_np to one logical CPU (the calling thread, CPUs 0-63 of its group). 0, or -1
+ * with errno. */
+int         pin_this_thread(int cpu);
 /* mkdir -p. `owner_only` gives each directory it creates an owner-only, inherited DACL. */
 int         make_dirs(const std::string& p, bool owner_only = false);
 /* rename(2): replaces an existing target atomically on one volume. */

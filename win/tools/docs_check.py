@@ -498,6 +498,12 @@ def yaml_keys(root):
         for f in re.finditer(r"^\s*\{\s*\"-{1,2}([a-z][a-z0-9-]*)\"", m.group(1), re.M):
             if f.group(1) not in replaced:
                 _add(out, "yaml", f.group(1), crel, ctext, m.start(1) + f.start(1))
+    # Radiance 2.5's declarative table (config_opts(): kOpts of opt_*("--name", ...) entries).
+    m = re.search(r"kOpts\s*=\s*\{(.*?)\n\s*\};", ctext, re.S)
+    if m:
+        for f in re.finditer(r"\bopt_\w+\(\s*\"-{1,2}([a-z][a-z0-9-]*)\"", m.group(1)):
+            if f.group(1) not in replaced:
+                _add(out, "yaml", f.group(1), crel, ctext, m.start(1) + f.start(1))
     for arr in ("kTopKeys", "kModelFleetKeys"):
         m = re.search(arr + r"\[\]\s*=\s*\{(.*?)\};", fleet, re.S)
         if m:

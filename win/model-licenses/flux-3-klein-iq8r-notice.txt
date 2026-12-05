@@ -1,0 +1,5 @@
+This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.
+
+This copy has been modified: its linear weights were re-encoded from bfloat16 to int8 in a Hadamard-rotated domain (IQ8R: a u8 scale per row and 256 columns under a bfloat16 scale a row) and the model was repackaged as a radiance .rad container. It is not an official product of Black Forest Labs Inc. and is not endorsed, approved or validated by Black Forest Labs Inc.
+
+The text encoder is Qwen3-VL-4B-Instruct, licensed under the Apache License, Version 2.0 (LICENSE-Qwen3-VL).

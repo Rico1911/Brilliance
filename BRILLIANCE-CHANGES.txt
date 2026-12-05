@@ -2,12 +2,12 @@ Brilliance: what this tree changes in Radiance
 
 Brilliance is a fork of Radiance (https://codeberg.org/StillDeadcode/radiance), under the
 Apache License 2.0 (LICENSE; NOTICE credits Radiance's authors). This tree is upstream's
-commit fe12b49a610b6b7f57f747a84369441a258fabe3 plus the Windows port.
+commit 9daa52a91e309dd98982d2e9cb3209eae2bbc734 plus the Windows port.
 As section 4(b) of the licence asks, this file states which of upstream's files Brilliance
-has changed: the 522 listed under "Modified" carry changes made for Brilliance. Files under
+has changed: the 501 listed under "Modified" carry changes made for Brilliance. Files under
 "Added" are Brilliance's own. Every other file is upstream's, unchanged.
 
-Modified (522)
+Modified (501)
 
   .gitignore
   CMakeLists.txt
@@ -16,16 +16,17 @@ Modified (522)
   abi/rad_abi.h
   abi/rad_abi_layout_rows.h
   abi/rad_builder.h
+  abi/rad_op_schemas.h
   abi/rad_runtime.h
   arch/CMakeLists.txt
   arch/common/rad_arch.h
+  arch/common/rad_block_audio_codec.h
   arch/common/rad_block_glm_router.h
   arch/common/rad_block_hc.h
   arch/common/rad_block_moe_q.h
   arch/common/rad_block_mtp_hc.h
   arch/common/rad_glm_tp.h
   arch/common/rad_linear.h
-  arch/deepseek41/deepseek41.cpp
   arch/deepseek41/ds41_vision.h
   arch/inkling2/inkling2.cpp
   arch/ltx2/ltx2.cpp
@@ -38,6 +39,7 @@ Modified (522)
   core/build/startup.cpp
   core/config.cpp
   core/cvec.cpp
+  core/device/aql.cpp
   core/device/device.h
   core/device/directio.cpp
   core/device/directio.h
@@ -73,11 +75,13 @@ Modified (522)
   core/hf_model.cpp
   core/kld.cpp
   core/main.cpp
+  core/mem/ckpt_store.cpp
   core/mem/kv.cpp
   core/mem/kv.h
   core/mem/pools.cpp
   core/mem/prefix.cpp
   core/mem/prefix.h
+  core/mem/prefix_file.cpp
   core/mem/vram_budget.cpp
   core/mem/vram_budget.h
   core/mm/media.cpp
@@ -100,15 +104,22 @@ Modified (522)
   core/plugin/select.cpp
   core/rad_core.h
   core/rad_internal.h
+  core/runtime/cputail.cpp
   core/runtime/ctx.cpp
   core/runtime/ctx.h
   core/runtime/issue.cpp
   core/runtime/rank_barrier.cpp
   core/runtime/rank_barrier.h
   core/runtime/rowprefetch.cpp
+  core/runtime/tierexec.cpp
+  core/runtime/tierexec.h
   core/runtime/wtab.hip
   core/runtime/xprefetch.cpp
   core/runtime/xprefetch.hip
+  core/sample/gbnf.cpp
+  core/sample/gbnf.h
+  core/sample/grammar.cpp
+  core/sample/grammar.h
   core/sample/sampler.cpp
   core/sample/sampler.h
   core/sched/advance.hip
@@ -119,6 +130,7 @@ Modified (522)
   core/sched/draft_depth.h
   core/sched/mem_iface.h
   core/sched/metrics.h
+  core/sched/metrics_common.h
   core/sched/ngram.cpp
   core/sched/ngram.h
   core/sched/scheduler.cpp
@@ -161,6 +173,9 @@ Modified (522)
   data/kernels_moe.rkb
   docs/ARCHITECTURES.md
   docs/OPS.md
+  kernelcommon/rad_ar_entry.h
+  kernelcommon/rad_gpu_fp8_layout.h
+  kernelcommon/rad_gpu_shapes.h
   libavx/CMakeLists.txt
   libavx/README.md
   libavx/avx_attn.cpp
@@ -184,8 +199,46 @@ Modified (522)
   libavx/avx_registry.cpp
   libavx/avx_rows.h
   libavx/avx_vec.h
+  libgeneric/gen_audio.hip
+  libgeneric/gen_chain.h
+  libgeneric/gen_common.h
+  libgeneric/gen_dequant_w4_bf16.hip
+  libgeneric/gen_dflash_conv_body.h
+  libgeneric/gen_dflash_markov_bf16.hip
+  libgeneric/gen_dflash_select_bf16.hip
+  libgeneric/gen_dflash_tree_bf16.hip
+  libgeneric/gen_dsa.hip
+  libgeneric/gen_encoder_bf16.hip
+  libgeneric/gen_gated_had_quant_i8.hip
+  libgeneric/gen_gdn_conv_w4_h128_bf16.hip
+  libgeneric/gen_gdn_gated_norm_had_quant_i8.hip
+  libgeneric/gen_gdn_gated_rmsnorm_h128_bf16.hip
+  libgeneric/gen_glm.hip
+  libgeneric/gen_gram_accum_fp8.hip
+  libgeneric/gen_kda.hip
+  libgeneric/gen_kv_resolve.hip
+  libgeneric/gen_layout.cpp
+  libgeneric/gen_mhc.hip
+  libgeneric/gen_model_bf16.hip
+  libgeneric/gen_model_kv_rope.hip
+  libgeneric/gen_nemotron_bf16.hip
+  libgeneric/gen_plugin.h
+  libgeneric/gen_qk_norm_rope_gate.hip
+  libgeneric/gen_qsa_block_key_bf16.hip
+  libgeneric/gen_qsa_select_bf16.hip
+  libgeneric/gen_qsa_tail_store_bf16.hip
+  libgeneric/gen_qsa_work_bf16.hip
+  libgeneric/gen_raon_bf16.hip
+  libgeneric/gen_router.hip
+  libgeneric/gen_rows.cpp
+  libgeneric/gen_rowtopk_bf16.hip
+  libgeneric/gen_sample_chain_f32.hip
+  libgeneric/gen_sample_ngram_f32.hip
+  libgeneric/gen_sample_stages_f32.hip
+  libgeneric/gen_shapes.cpp
+  libgeneric/gen_ssd.hip
+  libgeneric/gen_vision_cold.hip
   libhalo/halo.h
-  libhalo/halo_ar_entry.hip
   libhalo/halo_ar_gather_2rank.hip
   libhalo/halo_ar_gather_Nrank.hip
   libhalo/halo_ar_hc.h
@@ -205,25 +258,15 @@ Modified (522)
   libhalo/halo_attn_gen.hip
   libhalo/halo_attn_paged_h128_gqa2w.hip
   libhalo/halo_attn_paged_h128_gqa4.hip
+  libhalo/halo_attn_paged_h128_gqa8w.hip
   libhalo/halo_attn_paged_h256_gqa2.hip
   libhalo/halo_attn_paged_h256_gqa6.hip
   libhalo/halo_attn_prefill_h256_gqa6.hip
   libhalo/halo_attn_vit_h72_bf16.hip
-  libhalo/halo_audio.hip
-  libhalo/halo_dequant_w4_bf16.hip
-  libhalo/halo_dflash_conv_body.h
-  libhalo/halo_dflash_markov_bf16.hip
-  libhalo/halo_dflash_select_bf16.hip
-  libhalo/halo_dflash_tree_bf16.hip
   libhalo/halo_dsa.hip
-  libhalo/halo_encoder_bf16.hip
   libhalo/halo_fp8_args.h
   libhalo/halo_fused_quant_fp8.hip
-  libhalo/halo_gated_had_quant_i8.hip
   libhalo/halo_gdn_chunk_scan.hip
-  libhalo/halo_gdn_conv_w4_h128_bf16.hip
-  libhalo/halo_gdn_gated_norm_had_quant_i8.hip
-  libhalo/halo_gdn_gated_rmsnorm_h128_bf16.hip
   libhalo/halo_gdn_recurrent_update_k128_v128_bf16_fp32state.hip
   libhalo/halo_gemm_bf16_nt_m16.hip
   libhalo/halo_gemm_bf16_nt_m64.hip
@@ -236,49 +279,24 @@ Modified (522)
   libhalo/halo_gemm_mxfp4a8_nt_m64.hip
   libhalo/halo_gemm_mxfp4a8_tiled.hip
   libhalo/halo_gemm_nt_bias.hip
-  libhalo/halo_gemm_nt_f32.hip
-  libhalo/halo_gemm_w2a8_nt.hip
-  libhalo/halo_gemm_w4a16_nt_m64.hip
-  libhalo/halo_gemm_w4a8_nt_m64.hip
-  libhalo/halo_gemm_w4a8_tiled.hip
-  libhalo/halo_gemm_w5a16_nt_m64.hip
-  libhalo/halo_gemm_w8a16_nt_m64.hip
-  libhalo/halo_gemm_w8a8_nt_m64.hip
-  libhalo/halo_gemm_w8a8_tiled.hip
+  libhalo/halo_gemm_wa16_nt_m64.hip
+  libhalo/halo_gemm_wa8_nt_m64.hip
+  libhalo/halo_gemm_wa8_tiled.hip
   libhalo/halo_gemm_wpa8i8_tiled.hip
-  libhalo/halo_glm.hip
-  libhalo/halo_gram_accum_fp8.hip
   libhalo/halo_hc_bf16.hip
   libhalo/halo_hc_read.hip
-  libhalo/halo_kda.hip
-  libhalo/halo_kv_resolve.hip
   libhalo/halo_logits_gemm.hip
-  libhalo/halo_mhc.hip
   libhalo/halo_mla.hip
   libhalo/halo_model_bf16.hip
   libhalo/halo_moe_mxfp4.hip
   libhalo/halo_mtp_enter.hip
   libhalo/halo_p2p_copy2d.hip
   libhalo/halo_qk_norm_rope_gate.hip
-  libhalo/halo_qsa_block_key_bf16.hip
   libhalo/halo_qsa_score_bf16.hip
-  libhalo/halo_qsa_select_bf16.hip
-  libhalo/halo_qsa_tail_store_bf16.hip
-  libhalo/halo_qsa_work_bf16.hip
   libhalo/halo_quant_act_fp8.hip
   libhalo/halo_rmsnorm_quant_i8.hip
-  libhalo/halo_router_scatter.hip
-  libhalo/halo_router_sigmoid.h
-  libhalo/halo_router_sigmoid_topk_f32.hip
   libhalo/halo_rows.cpp
-  libhalo/halo_rowtopk_bf16.hip
   libhalo/halo_sam_attn_bf16.hip
-  libhalo/halo_sample_chain_f32.hip
-  libhalo/halo_sample_ngram_f32.hip
-  libhalo/halo_sample_stages_f32.hip
-  libhalo/halo_selftest.cpp
-  libhalo/halo_shapes.cpp
-  libhalo/halo_ssd.hip
   libhalo/halo_vsa.hip
   libquant/lq_ggml_port.cpp
   libquant/lq_ggml_port.h
@@ -286,10 +304,10 @@ Modified (522)
   libquant/lq_grid.cpp
   libquant/lq_grid.h
   libquant/lq_quant.h
-  libr3d/r3d_gemm_nt_f32.hip
   libr3d/r3d_rows.cpp
   libr3d/r3d_selftest.cpp
   libr3d/r3d_shapes.cpp
+  libr3d/r3dh_gemm_w2a8_nt.hip
   libr4d/CMakeLists.txt
   libr4d/README.md
   libr4d/isa/launchreg.hip
@@ -320,6 +338,8 @@ Modified (522)
   libr4d/r4d_attn_paged_gqa8.hip
   libr4d/r4d_attn_paged_h128_gqa2w.hip
   libr4d/r4d_attn_paged_h128_gqa4.hip
+  libr4d/r4d_attn_paged_h128_gqa8w.hip
+  libr4d/r4d_attn_paged_h256_gqa1.hip
   libr4d/r4d_attn_paged_h256_gqa2.hip
   libr4d/r4d_attn_paged_h256_gqa6.hip
   libr4d/r4d_attn_prefill_split.h
@@ -327,25 +347,15 @@ Modified (522)
   libr4d/r4d_attn_vit_h72_bf16.hip
   libr4d/r4d_audio.hip
   libr4d/r4d_chain.h
-  libr4d/r4d_dequant_w4_bf16.hip
   libr4d/r4d_dflash_conv_body.h
-  libr4d/r4d_dflash_markov_bf16.hip
-  libr4d/r4d_dflash_select_bf16.hip
-  libr4d/r4d_dflash_tree_bf16.hip
   libr4d/r4d_ds41_elem.hip
   libr4d/r4d_ds41_sparse.hip
   libr4d/r4d_ds41_walk.hip
   libr4d/r4d_dsa.hip
-  libr4d/r4d_encoder_bf16.hip
   libr4d/r4d_ernie_dsa.hip
-  libr4d/r4d_fp8_layout.cpp
   libr4d/r4d_fuse.cpp
   libr4d/r4d_fused_quant.hip
-  libr4d/r4d_gated_had_quant_i8.hip
   libr4d/r4d_gdn_chunk_scan_k128_v128_c64_bf16.hip
-  libr4d/r4d_gdn_conv_w4_h128_bf16.hip
-  libr4d/r4d_gdn_gated_norm_had_quant_i8.hip
-  libr4d/r4d_gdn_gated_rmsnorm_h128_bf16.hip
   libr4d/r4d_gdn_recurrent_update_k128_v128_bf16_fp32state.hip
   libr4d/r4d_gemm_bf16_nt_m64.hip
   libr4d/r4d_gemm_bf16_nt_tiled.hip
@@ -358,26 +368,18 @@ Modified (522)
   libr4d/r4d_gemm_mxfp4a8_nt_m64.hip
   libr4d/r4d_gemm_mxfp4a8_tiled.hip
   libr4d/r4d_gemm_w2a8_nt.hip
-  libr4d/r4d_gemm_w4a16_nt_m64.hip
-  libr4d/r4d_gemm_w4a8_nt_m64.hip
   libr4d/r4d_gemm_w4a8_prefill.hip
-  libr4d/r4d_gemm_w4a8_tiled.hip
-  libr4d/r4d_gemm_w5a16_nt_m64.hip
-  libr4d/r4d_gemm_w8a16_nt_m64.hip
-  libr4d/r4d_gemm_w8a8_nt_m64.hip
-  libr4d/r4d_gemm_w8a8_tiled.hip
+  libr4d/r4d_gemm_wa16_nt_m64.hip
+  libr4d/r4d_gemm_wa8_nt_m64.hip
+  libr4d/r4d_gemm_wa8_tiled.hip
   libr4d/r4d_gemm_wpa8i8_tiled.hip
   libr4d/r4d_ggml_wmma.hip
-  libr4d/r4d_glm.hip
   libr4d/r4d_gram_accum.hip
   libr4d/r4d_hc_bf16.hip
   libr4d/r4d_hca.hip
   libr4d/r4d_iqr_layout.cpp
-  libr4d/r4d_kda.hip
-  libr4d/r4d_kv_resolve.hip
   libr4d/r4d_latent_mqa_wmma.h
   libr4d/r4d_logits_gemm_i8.hip
-  libr4d/r4d_mhc.hip
   libr4d/r4d_mla.hip
   libr4d/r4d_model_bf16.hip
   libr4d/r4d_moe.hip
@@ -387,24 +389,14 @@ Modified (522)
   libr4d/r4d_moe_sort.h
   libr4d/r4d_plugin.h
   libr4d/r4d_qk_norm_rope_gate.hip
-  libr4d/r4d_qsa_block_key_bf16.hip
   libr4d/r4d_qsa_score_bf16.hip
-  libr4d/r4d_qsa_select_bf16.hip
-  libr4d/r4d_qsa_tail_store_bf16.hip
-  libr4d/r4d_qsa_work_bf16.hip
   libr4d/r4d_quant_act_fp8.hip
   libr4d/r4d_quant_args.h
   libr4d/r4d_rmsnorm_quant_i8.hip
-  libr4d/r4d_rounded_rope.h
   libr4d/r4d_rows.cpp
-  libr4d/r4d_rowtopk_bf16.hip
   libr4d/r4d_sam_attn_bf16.hip
-  libr4d/r4d_sample_chain_f32.hip
-  libr4d/r4d_sample_ngram_f32.hip
-  libr4d/r4d_sample_stages_f32.hip
   libr4d/r4d_selftest.cpp
   libr4d/r4d_shapes.cpp
-  libr4d/r4d_ssd.hip
   libr4d/r4d_vit_bf16.hip
   libr4d/r4d_vsa.hip
   libref/ref_attn.cpp
@@ -417,23 +409,9 @@ Modified (522)
   libref/ref_qsa.cpp
   libref/ref_quant.cpp
   libref/ref_registry.cpp
+  libref/ref_sample.cpp
   libref/ref_shapes.cpp
-  plugin/exl3i/CMakeLists.txt
-  plugin/exl3i/tests/embed_exl3i_gpu_test.hip
-  plugin/exl3i/tests/exl3i_gpu_test.hip
-  plugin/exl3i/tests/exl3i_twopass_host_test.c
-  plugin/exl3i/tests/test_aq.hip
-  plugin/exl3i/tests/test_ks.hip
-  plugin/exl3i/tests/test_moe.hip
-  plugin/exl3i/tests/test_r16.hip
-  plugin/exl3i/tests/test_rerank.hip
-  plugin/exl3i/tests/test_twopass.hip
-  plugin/exl3quant/CMakeLists.txt
-  plugin/exl3quant/exl3_src.h
-  plugin/exl3quant/tests/exl3quant_test.cpp
-  plugin/gemma4_exl3/CMakeLists.txt
   plugin/glm/glm_mla.hip
-  plugin/qwen35_exl3/CMakeLists.txt
   plugin/spechub/spechub.cpp
   plugin/spechub/spechub.h
   tests/ARTIFACTS
@@ -448,6 +426,7 @@ Modified (522)
   tests/chatparse_test.cpp
   tests/checkpoint_test.cpp
   tests/config_test.cpp
+  tests/cputail_test.cpp
   tests/cvec_test.cpp
   tests/dashboard_test.cpp
   tests/data/chat/golden/cases.json
@@ -460,10 +439,10 @@ Modified (522)
   tests/fleet_config_test.cpp
   tests/format_test.cpp
   tests/front_test.cpp
+  tests/gbnf_test.cpp
   tests/gen_lora_test.cpp
   tests/generator_lora_engine_test.cpp
   tests/halo_emu/cfg_host.cpp
-  tests/halo_emu/test_f32.cpp
   tests/harness_test.cpp
   tests/hf_model_test.cpp
   tests/host_container_fill_test.cpp
@@ -504,6 +483,7 @@ Modified (522)
   tests/shipped_plugins_test.cpp
   tests/spark25_validation.py
   tests/spark25_validation_test.py
+  tests/spechub_device_test.cpp
   tests/speech_stream_test.cpp
   tests/speech_test.cpp
   tests/tiny_model.h
@@ -529,10 +509,9 @@ Modified (522)
   vendor/UPSTREAM
   vendor/llama/common/jinja/runtime.cpp
   vendor/llama/common/jinja/value.cpp
-  vendor/llama/common/json-partial.cpp
   vendor/llama/src/unicode.cpp
 
-Added (414)
+Added (436)
 
   .gitattributes
   RADIANCE-README.md
@@ -615,10 +594,10 @@ Added (414)
   libr4d/r4d_log.h
   libr4d/r4d_mbsec.h
   libr4d/r4d_mla_kv_bf16.hip
+  libr4d/r4d_mla_row_front.hip
   libr4d/r4d_mla_sink.hip
   libref/ref_dfly.cpp
   libref/ref_hy4.cpp
-  plugin/exl3i/tests/exl3i_no_card.h
   tests/ar_bytes_test.cpp
   tests/data/chat/hy4flash/LICENSE
   tests/data/chat/hy4flash/NOTICE
@@ -660,6 +639,7 @@ Added (414)
   tests/hyv4flash_calib_test.cpp
   tests/hyv4flash_chat_test.cpp
   tests/hyv4flash_convert_test.cpp
+  tests/ltx2_vocoder_names_test.cpp
   tests/mkhy4mmgolden.py
   tests/ngram_auto_test.cpp
   tests/ngram_prefetch_test.cpp
@@ -689,7 +669,7 @@ Added (414)
   tools/hy4flash_rollback_gate.py
   tools/rad_warm_bench.cpp
   vendor/patches/0023-unicode-a-16-bit-wchar_t-keeps-one-unit-per-codepoint.patch
-  vendor/patches/0024-jinja-str-format-and-none-membership.patch
+  vendor/patches/0025-jinja-str-format-and-none-membership.patch
   win/MEMORY-MANAGEMENT.md
   win/PREVIEW.md
   win/SERVICE.md
@@ -811,10 +791,15 @@ Added (414)
   win/model-licenses/apache-2.0.txt
   win/model-licenses/creativeml-openrail-pp-m.txt
   win/model-licenses/deepseek-mit.txt
+  win/model-licenses/flux-3-klein-iq8r-notice.txt
+  win/model-licenses/flux-kommunity-license.txt
   win/model-licenses/glm-5.3-flash-mit.txt
   win/model-licenses/index.md
+  win/model-licenses/krea-2-community-license.txt
+  win/model-licenses/krea-2-turbo-iq8r-notice.txt
   win/model-licenses/ltx-2.5-distilled-iq8r-notice.txt
   win/model-licenses/ltx-2.x-community-license.txt
+  win/model-licenses/muse-glimmer-usage-policy.txt
   win/model-licenses/nemotron-3.5-rerank-notice.txt
   win/model-licenses/openmdw-1.1.txt
   win/model-licenses/qwen-community-1.0.txt
@@ -832,6 +817,8 @@ Added (414)
   win/profiles/deepseek41-2card.yaml
   win/profiles/deepseek41-4card.yaml
   win/profiles/embeddinggemma2-1card.yaml
+  win/profiles/ernie55-4card-b32.yaml
+  win/profiles/ernie55-4card-ppc-b32.yaml
   win/profiles/ernie55-4card-ppc.yaml
   win/profiles/ernie55-4card.yaml
   win/profiles/ernie55-expert-profile.json
@@ -839,7 +826,9 @@ Added (414)
   win/profiles/flashnext-2card-512k.yaml
   win/profiles/flashnext-2card-fast.yaml
   win/profiles/flashnext-2card.yaml
+  win/profiles/flashnext-4card-b32.yaml
   win/profiles/flashnext-4card.yaml
+  win/profiles/flux3-klein-1card.yaml
   win/profiles/gemma4-12b-1card.yaml
   win/profiles/gemma4-31b-1card.yaml
   win/profiles/glm53-expert-profile.json
@@ -848,11 +837,14 @@ Added (414)
   win/profiles/hy4-2card-dfly.yaml
   win/profiles/hy4-2card-u4.yaml
   win/profiles/hy4-2card.yaml
+  win/profiles/hy4-4card-dfly-u4-b32.yaml
   win/profiles/hy4-4card-dfly-u4.yaml
   win/profiles/hy4-4card-dfly.yaml
   win/profiles/inkling2-mini-iqr-v4-1card.yaml
+  win/profiles/krea2-turbo-1card.yaml
   win/profiles/ltx-2.5-1card.yaml
   win/profiles/minicpm5-2b-1card.yaml
+  win/profiles/muse-glimmer-30b-2card.yaml
   win/profiles/nemotron-rerank-1card.yaml
   win/profiles/qwen-image-1card.yaml
   win/profiles/qwen27-8k-plain.yaml
@@ -861,6 +853,14 @@ Added (414)
   win/profiles/qwen27-preview.yaml
   win/profiles/qwen3-asr-1card.yaml
   win/profiles/qwen36-35b-2card.yaml
+  win/profiles/qwen4-35b-1card-df2-fixed.yaml
+  win/profiles/qwen4-35b-1card-df2-ngram-ram.yaml
+  win/profiles/qwen4-35b-1card-df2-nodraft.yaml
+  win/profiles/qwen4-35b-1card-df2.yaml
+  win/profiles/qwen4-35b-1card-mtp.yaml
+  win/profiles/qwen4-35b-iq4r-2card.yaml
+  win/profiles/qwen4-35b-iq8r-2card.yaml
+  win/profiles/qwen4-35b-iq8r-df2-2card.yaml
   win/profiles/sandbox.yaml
   win/profiles/sdxl-1card.yaml
   win/serve.ps1
@@ -928,6 +928,7 @@ Added (414)
   win/tools/profile-scope.json
   win/tools/qualify_api.py
   win/tools/rank-report.ps1
+  win/tools/reach_sweep.py
   win/tools/reload-server.ps1
   win/tools/replay_chat.py
   win/tools/sampler_fidelity.py

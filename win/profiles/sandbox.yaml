@@ -47,6 +47,9 @@ models:
     max-num-batched-tokens: 4096
     checkpoint-interval: 4096
     ngram-placement: disk
+  flux3-klein-1card:              # profiles/flux3-klein-1card.yaml (its model: flux-3-klein), 1 card
+    model: D:/models/hf/StillDeadcode/radiance-flux-3-klein-iq8r/flux-3-klein-iq8r.rad
+    tp: 1
   gemma4-12b-1card:              # profiles/gemma4-12b-1card.yaml (its model: gemma4-12b), 1 card
     model: D:/models/hf/keptn/gemma4-12b-i8g/gemma4-12b-i8g.rad
     tp: 1
@@ -68,6 +71,9 @@ models:
     num-speculative-tokens: 7
     draft-window: adaptive
     chat-template-kwargs: {"reasoning_effort": "none"}
+  krea2-turbo-1card:              # profiles/krea2-turbo-1card.yaml (its model: krea-2), 1 card
+    model: D:/models/hf/StillDeadcode/krea-2-turbo-radiance-iq8r/krea-2-turbo-iq8r.rad
+    tp: 1
   ltx-2.5-1card:              # profiles/ltx-2.5-1card.yaml (its model: ltx-2.5), 1 card
     model: D:/models/hf/StillDeadcode/radiance-ltx-2.5-distilled-iq8r/ltx-2.5-distilled-iq8r.rad
     tp: 1
@@ -109,6 +115,64 @@ models:
     model: D:/models/hf/Qwen/Qwen3-ASR-1.7B-hf
     tp: 1
     max-num-seqs: 16
+  qwen4-35b-1card-df2:              # profiles/qwen4-35b-1card-df2.yaml (its model: qwen4-35b-a3b), 1 card
+    model: D:/models/hf/davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2/qwen4-35b-a3b-iq4r-v4-df2.rad
+    tp: 1
+    max-num-seqs: 4
+    max-model-len: 200000
+    kv-cache-dtype: i8
+    prefix-cache-mib: 2048
+    checkpoint-slots: 32
+    num-speculative-tokens: auto
+    draft-window: adaptive
+    checkpoint-draft-window: true
+    ngram-placement: disk
+  qwen4-35b-1card-df2-fixed:              # profiles/qwen4-35b-1card-df2-fixed.yaml (its model: qwen4-35b-a3b), 1 card
+    model: D:/models/hf/davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2/qwen4-35b-a3b-iq4r-v4-df2.rad
+    tp: 1
+    max-num-seqs: 4
+    max-model-len: 200000
+    kv-cache-dtype: i8
+    prefix-cache-mib: 2048
+    checkpoint-slots: 32
+    num-speculative-tokens: 7
+    draft-window: fixed
+    checkpoint-draft-window: true
+    ngram-placement: disk
+  qwen4-35b-1card-df2-ngram-ram:              # profiles/qwen4-35b-1card-df2-ngram-ram.yaml (its model: qwen4-35b-a3b), 1 card
+    model: D:/models/hf/davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2/qwen4-35b-a3b-iq4r-v4-df2.rad
+    tp: 1
+    max-num-seqs: 4
+    max-model-len: 200000
+    kv-cache-dtype: i8
+    prefix-cache-mib: 2048
+    checkpoint-slots: 32
+    num-speculative-tokens: auto
+    draft-window: adaptive
+    checkpoint-draft-window: true
+    ngram-placement: ram
+  qwen4-35b-1card-df2-nodraft:              # profiles/qwen4-35b-1card-df2-nodraft.yaml (its model: qwen4-35b-a3b), 1 card
+    model: D:/models/hf/davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2/qwen4-35b-a3b-iq4r-v4-df2.rad
+    tp: 1
+    max-num-seqs: 4
+    max-model-len: 200000
+    kv-cache-dtype: i8
+    prefix-cache-mib: 2048
+    checkpoint-slots: 32
+    num-speculative-tokens: 0
+    draft-window: adaptive
+    ngram-placement: disk
+  qwen4-35b-1card-mtp:              # profiles/qwen4-35b-1card-mtp.yaml (its model: qwen4-35b-a3b), 1 card
+    model: D:/models/hf/davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4/qwen4-35b-a3b-iq4r-v4.rad
+    tp: 1
+    max-num-seqs: 4
+    max-model-len: 200000
+    kv-cache-dtype: i8
+    prefix-cache-mib: 2048
+    checkpoint-slots: 32
+    num-speculative-tokens: 2
+    draft-window: adaptive
+    ngram-placement: disk
   sdxl-1card:              # profiles/sdxl-1card.yaml (its model: sdxl), 1 card
     model: D:/models/hf/stabilityai/stable-diffusion-xl-base-1.0/sdxl-base-1.0-bf16.rad
     tp: 1
@@ -256,6 +320,12 @@ models:
     ngram-placement: disk
     mm-max-patches: 0
     deterministic: true
+  muse-glimmer-30b-2card:              # profiles/muse-glimmer-30b-2card.yaml (its model: muse-glimmer), 2 cards
+    model: D:/models/hf/StillDeadcode/muse-glimmer-30b-iq8r-dflash/muse-glimmer-30b-iq8r-dflash.rad
+    tp: 2
+    max-num-seqs: 4
+    max-model-len: 32768
+    kv-cache-dtype: i8
   qwen27-iq8r-2card:              # profiles/qwen27-iq8r-2card.yaml (its model: qwen3.8-27b), 2 cards
     model: D:/models/hf/StillDeadcode/qwen3.8-27b-iqr-v4/qwen3.8-27b-iq8r-v4.rad
     tp: 2
@@ -271,6 +341,37 @@ models:
     kv-cache-dtype: i8
     # weight-prefetch off: Windows TP2 A/B on flashnext-2card-fast (prefetch-ab, 2026-11-22): update p50 18.2 -> 13.1 ms, combined decode +37%, greedy output identical; same host-staged collective path.
     weight-prefetch: off
+  qwen4-35b-iq4r-2card:              # profiles/qwen4-35b-iq4r-2card.yaml (its model: qwen4-35b-a3b), 2 cards
+    model: D:/models/hf/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4/qwen4-35b-a3b-iq4r-v4.rad
+    tp: 2
+    max-num-seqs: 8
+    max-model-len: 200000
+    kv-cache-dtype: i8
+    num-speculative-tokens: 3
+    checkpoint-slots: 0
+    weight-prefetch: off
+    ngram-placement: disk
+  qwen4-35b-iq8r-2card:              # profiles/qwen4-35b-iq8r-2card.yaml (its model: qwen4-35b-a3b), 2 cards
+    model: D:/models/hf/davetha/Qwen4-35B-A3B-Radiance-IQ8R/qwen4-35b-a3b-iq8r.rad
+    tp: 2
+    max-num-seqs: 8
+    max-model-len: 200000
+    kv-cache-dtype: i8
+    num-speculative-tokens: 3
+    checkpoint-slots: 0
+    weight-prefetch: off
+    ngram-placement: disk
+  qwen4-35b-iq8r-df2-2card:              # profiles/qwen4-35b-iq8r-df2-2card.yaml (its model: qwen4-35b-a3b), 2 cards
+    model: D:/models/hf/StillDeadcode/qwen4-35b-a3b-iq8r-rtn/qwen4-35b-a3b-iq8r-df2.rad
+    tp: 2
+    max-num-seqs: 8
+    max-model-len: 200000
+    kv-cache-dtype: i8
+    checkpoint-slots: 32
+    num-speculative-tokens: auto
+    draft-window: adaptive
+    weight-prefetch: off
+    ngram-placement: disk
   deepseek41-4card:              # profiles/deepseek41-4card.yaml (its model: deepseek-v4.1-flash), 4 cards
     model: D:/models/hf/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad/deepseek-v4.1-flash-1017-uncensored.rad
     tp: 4
@@ -308,7 +409,52 @@ models:
     expert-profile: ernie55-expert-profile.json
     # weight-prefetch off: the setting this profile was checked with, as the other host-tiered profiles; not measured for this model.
     weight-prefetch: off
+  ernie55-4card-b32:              # profiles/ernie55-4card-b32.yaml (its model: ernie-5.5-flash), 4 cards
+    model: D:/models/hf/gostar77/ernie-5.5-flash-iq8r-dspark-radiance/ernie55-iq8r-dspark.rad
+    tp: 4
+    tp-wire: exact
+    p2p: off
+    placement: expert_tiered
+    host-pool-mib: 18432
+    weights-disk-tier: true
+    expert-ram-mib: 49152
+    max-num-seqs: 1
+    max-model-len: 16384
+    max-num-batched-tokens: 2048
+    prefix-cache-mib: 2048
+    override-chat-template: D:/models/hf/gostar77/ernie-5.5-flash-iq8r-dspark-radiance/ernie55-chat-template.jinja
+    num-speculative-tokens: 0
+    deterministic: true
+    prefill-stage: on
+    expert-profile: ernie55-expert-profile.json
+    # weight-prefetch off: the setting this profile was checked with, as the other host-tiered profiles; not measured for this model.
+    weight-prefetch: off
   flashnext-4card:              # profiles/flashnext-4card.yaml (its model: qwen3.8-next-flash), 4 cards
+    model: D:/models/hf/StillDeadcode/qwen3.8-next-flash-iqr-v4/qwen3.8-next-flash-iqr-v4.rad
+    tp: 4
+    placement: all_vram
+    max-num-seqs: 8
+    max-model-len: 262144
+    kv-cache-dtype: bf16
+    checkpoint-slots: 8
+    vision-tower-placement: ram
+    # The drafting stack, as on two cards: up to 5 MTP drafts, coupled drafting, traversal verify,
+    # an adaptive depth that stops at 0.85 and backs off under load. On four R9700s it measured about
+    # 13% faster single-stream decode, with prefill unchanged. Its greedy text is that of a fixed
+    # depth of 3; against decoding without drafts it can differ where two tokens are almost tied,
+    # as it can when other requests share a step (SUPPORT.md, known issues 5 and 8).
+    num-speculative-tokens: 5
+    draft-coupling: on
+    draft-verify: traversal
+    draft-depth: adaptive
+    draft-depth-stop: 0.85
+    draft-depth-load: on
+    max-num-batched-tokens: 6144
+    prefill-span: 3
+    ngram-warm: false
+    # weight-prefetch off: not measured at TP4; same host-staged collective path as TP2, where an A/B (prefetch-ab, 2026-11-22) measured update p50 18.2 -> 13.1 ms, combined decode +37%, greedy output identical. The G6 gate measures it.
+    weight-prefetch: off
+  flashnext-4card-b32:              # profiles/flashnext-4card-b32.yaml (its model: qwen3.8-next-flash), 4 cards
     model: D:/models/hf/StillDeadcode/qwen3.8-next-flash-iqr-v4/qwen3.8-next-flash-iqr-v4.rad
     tp: 4
     placement: all_vram
@@ -376,6 +522,29 @@ models:
     mm-max-patches: 0
     deterministic: true
   hy4-4card-dfly-u4:              # profiles/hy4-4card-dfly-u4.yaml (its model: hy4-flash), 4 cards
+    model: D:/models/hf/keptn/hy4-flash-iqr-v4/hy4-flash-iqr-v4-u4.rad
+    tp: 4
+    tp-wire: exact
+    p2p: off
+    placement: all_vram
+    max-model-len: 65536
+    max-num-seqs: 8
+    max-num-batched-tokens: 8192
+    checkpoint-interval: 4096
+    prefill-span: 2
+    kv-cache-dtype: bf16
+    num-speculative-tokens: 5
+    draft-window: fixed
+    draft-coupling: on
+    draft-verify: traversal
+    draft-depth: adaptive
+    draft-depth-load: on
+    draft-depth-load-from: 1
+    draft-suffix: on
+    ngram-placement: disk
+    mm-max-patches: 0
+    deterministic: true
+  hy4-4card-dfly-u4-b32:              # profiles/hy4-4card-dfly-u4-b32.yaml (its model: hy4-flash), 4 cards
     model: D:/models/hf/keptn/hy4-flash-iqr-v4/hy4-flash-iqr-v4-u4.rad
     tp: 4
     tp-wire: exact

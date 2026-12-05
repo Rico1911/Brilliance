@@ -7,7 +7,8 @@
     "gemma4":   { "bos": "<bos>", "eos": "<eos>",    "media": "<|image|>" },
     "glm53":    { "bos": "",    "eos": "<|endoftext|>", "media": "<|begin_of_image|><|image|><|end_of_image|>" },
     "hy4flash": { "bos": "<｜hy_start:opensource｜>", "eos": "<｜hy_end:opensource｜>",
-                  "media": "<｜hy_image▁start:opensource｜><｜hy_image▁pad:opensource｜><｜hy_image▁end:opensource｜>" }
+                  "media": "<｜hy_image▁start:opensource｜><｜hy_image▁pad:opensource｜><｜hy_image▁end:opensource｜>" },
+    "raon1-mini": { "bos": "",    "eos": "<|end_of_text|>", "media": "" }
   },
   "tools": [
     { "type": "function", "function": { "name": "read", "description": "Read a file.",

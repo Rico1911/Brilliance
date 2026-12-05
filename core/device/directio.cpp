@@ -148,6 +148,75 @@ int DirectFile::open(const char* path, int flags) {
 #endif  /* !_WIN32 */
 }
 
+int DirectFile::open_named(const char* path, int flags) {
+    if (!path || !*path) return RAD_E_INVAL;
+    close();
+
+#if defined(_WIN32)
+    /* Brilliance: CREATE_NEW (Create | Excl) is O_CREAT | O_EXCL; FILE_FLAG_NO_BUFFERING stands in
+     * for O_DIRECT, as in open(). An existing name keeps errno == EEXIST, unlogged, for the
+     * caller's retry with a new name. */
+    const unsigned of = os::File::Read | os::File::Write | os::File::Create | os::File::Excl |
+                        os::File::Private;
+    const bool want_direct = (flags & RAD_DIO_BUFFERED) == 0;
+    f_ = os::File::open(path, want_direct ? (of | os::File::Direct) : of);
+    direct_ = want_direct && f_.valid();
+    if (want_direct && !f_.valid() && (errno == EINVAL || errno == ENOTSUP)) {
+        const int err = errno;
+        (void)os::remove_file(path);
+        if (flags & RAD_DIO_ALLOW_BUFFERED) {
+            f_ = os::File::open(path, of);
+            if (f_.valid())
+                RAD_WARN("directio: %s does not support unbuffered I/O; opened buffered. Checkpoint "
+                         "I/O will go through the file cache.", path);
+        } else {
+            RAD_ERR("directio: cannot create %s unbuffered: %s. The checkpoint directory must be "
+                    "on a volume that supports it.", path, std::strerror(err));
+            errno = err;
+            return RAD_E_IO;
+        }
+    }
+    if (!f_.valid()) {
+        const int err = errno;
+        if (err != EEXIST) RAD_ERR("directio: cannot create %s: %s", path, std::strerror(err));
+        errno = err;
+        return RAD_E_IO;
+    }
+    fd_ = 0;
+    return RAD_OK;
+#else
+    const int base = O_CREAT | O_EXCL | O_RDWR;
+    const bool want_direct = (flags & RAD_DIO_BUFFERED) == 0;
+    fd_ = ::open(path, want_direct ? (base | O_DIRECT) : base, 0600);
+    direct_ = want_direct && fd_ >= 0;
+
+    if (want_direct && fd_ < 0 &&
+        (errno == EINVAL || errno == ENOTSUP || errno == EOPNOTSUPP)) {
+        const int err = errno;
+        /* Some filesystems (e.g. tmpfs) create the inode before rejecting O_DIRECT. */
+        ::unlink(path);
+        if (flags & RAD_DIO_ALLOW_BUFFERED) {
+            fd_ = ::open(path, base, 0600);
+            if (fd_ >= 0)
+                RAD_WARN("directio: %s does not support O_DIRECT; opened buffered. Checkpoint I/O "
+                         "will go through the page cache.", path);
+        } else {
+            RAD_ERR("directio: cannot create %s with O_DIRECT: %s. The checkpoint directory must "
+                    "be on a filesystem that supports O_DIRECT.", path, std::strerror(err));
+            errno = err;
+            return RAD_E_IO;
+        }
+    }
+    if (fd_ < 0) {
+        const int err = errno;
+        if (err != EEXIST) RAD_ERR("directio: cannot create %s: %s", path, std::strerror(err));
+        errno = err;
+        return RAD_E_IO;
+    }
+    return RAD_OK;
+#endif  /* !_WIN32 */
+}
+
 void DirectFile::close() {
 #if defined(_WIN32)
     /* Brilliance: the handle, and a bounce from os::aligned_alloc, which free() cannot take. */

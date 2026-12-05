@@ -2937,6 +2937,12 @@ bool ride_reusable(void*) { return false; }
 int chain_probe(void*, unsigned*, unsigned*, unsigned, unsigned) { return RAD_E_UNSUPPORTED; }
 int chain_marks(void*, unsigned*, unsigned) { return RAD_E_UNSUPPORTED; }
 int chain_asks(void*, const void*, void*, uint64_t, unsigned*, unsigned) { return RAD_E_UNSUPPORTED; }
+/* Whether a stream's launches chain (upstream 2.5.0): never here. */
+int chains(void*) { return 0; }
+/* The command-processor profiler --profile turns on (upstream 2.6.0, Ctx's profiling): it lives in
+ * the AQL backend's queues, which the native backend has none of; --profile's own timings still
+ * run through the stream events. */
+void set_profiling_enabled(bool) {}
 }  /* namespace aql */
 
 }  /* namespace rad */

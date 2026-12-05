@@ -274,11 +274,7 @@ public:
      * skipped (residency_iface.h). */
     void publish(rad_weight w, void* ptr) { begin_transfer(w, ptr, nullptr); }
     void begin_transfer(rad_weight w, void* ptr, RadEvent ready);
-    void settle(rad_weight w) {
-        if ((size_t)w >= slot_.size()) return;
-        slot_[w].ready = nullptr;
-        ++epoch_;
-    }
+    void settle(rad_weight w);
 
 private:
     void note(rad_weight w) {
@@ -291,6 +287,8 @@ private:
     uint64_t                epoch_ = 1;
     std::vector<rad_weight> changed_;
     std::vector<uint8_t>    noted_;
+    std::vector<std::vector<rad_weight>> aliases_;
+    std::vector<int64_t>                 alias_off_;
 };
 
 /* ------------------------------------------------------------------ configuration */
@@ -327,6 +325,11 @@ struct MoverConfig {
      * that sizes the turnover itself gets what it set. */
     bool turnover_adaptive = false;
     int  turnover_floor = RAD_PLACE_SHADOW_SLOTS;
+
+    /* Copyless-resident experts: every movable expert keeps a host copy (a pool slot) for life,
+     * seeded from the slab at load if resident, so a demotion is a copyless drop -- no D2H. The
+     * planner charges both the slab and the host copy. Off by default (classic overflow pool). */
+    bool copyless_residents = false;
 
     /* The container, for the file tier. Empty means no file tier; a unit planned there is then
      * an error. */
@@ -496,6 +499,12 @@ public:
     /* The compute stream this rank issues on. Transfers are ordered against it and the
      * quarantine barrier is recorded on it; without one the mover refuses to move. */
     int bind_compute_stream(RadStream s);
+
+    /* One-time fill of every resident movable unit's host copy from its slab slot, run after the
+     * load phase has written the slabs and the compute stream is bound. Makes the resident's later
+     * demotion a copyless drop (drop) instead of a D2H: all movable experts are one category, each
+     * with a pool slot; residency is just whether they also hold a slab slot. */
+    int seed_host_copies();
 
     /* The mover's stream, to be shared by any subsystem moving bytes off the critical path. Each
      * HIP stream costs a hardware queue, and on RDNA4 a fourth one is expensive: on two R9700s
@@ -794,6 +803,18 @@ public:
     int64_t ram_store_bytes() const { return ram_bytes_; }
     int     relay_threads() const { return relay_threads_; }
 
+    /* ---- dense layers staged into the two-slot slab ring: LayerStager (core/place/stager.h) --
+     *
+     * Reserves `sc.n_stage` fixed slab slots out of `cp.slab` for exclusive LayerStager use so
+     * dynamic placement can never hand them out to another unit, then copies a dense
+     * Site::DeviceStaged unit from HostPinned, HostPageable, or Tier::SSD into the reserved ring
+     * slot (`slab_slot` modulo `layer_stage_slots.size()`) behind `after`, records `done`, and
+     * publishes settled. `republish(unit)` restores the unit's home address (pool_dev, pageable_,
+     * or null for SSD) without Move::Kind::Release quarantine polling. */
+    int   reserve_layer_stage(int32_t klass);
+    int   stage_layer_unit(int32_t unit, int64_t slab_slot, RadEvent after, RadEvent done);
+    void  republish(int32_t unit);
+
     /* A snapshot by value: the counters are atomics read while the rank thread writes them. */
     MoverStats stats() const { return stats_.snapshot(); }
     std::string report() const;
@@ -869,6 +890,8 @@ private:
         int64_t  n_donated = 0;        /* units in lent slots that gave their host copy away
                                         * (Mover::donor_slot); at most n_turn of them */
         std::vector<char*>   flex_ptr;
+        /* Fixed slab slots reserved exclusively for LayerStager (never in `slab`'s free list). */
+        std::vector<int64_t> layer_stage_slots;
         /* One slab segment per lender that carved slots for this class. `need[i]` is the loan,
          * in the lender's measure, that covers the segment's i-th slot; ascending. */
         struct Lent { int lender = 0; int seg = -1; int64_t first = 0; std::vector<int64_t> need; };
@@ -994,6 +1017,7 @@ private:
     std::vector<int64_t>    fat_;          /* the staged units' buffer offsets */
     std::vector<char*>      fbase_;        /* the hot-cache units' slot bases */
     std::vector<int32_t>    frec_;         /* move records whose copies this read issues */
+    std::vector<uint8_t>    fraw_;         /* reusable scratch buffer for relayout_weight() */
     /* The file tier's cache cycle. `file_ok_`: by unit, the file stager reads it back when it is
      * on the file tier (cover_file_units). `layer_file_`: by plan layer, the bytes of its units
      * that are on the file tier or in the hot VRAM cache (which hands them back to the file tier
@@ -1046,10 +1070,11 @@ private:
 
     int  retire(HeatEngine* heat, bool with_held = true);
     int  record_gate();
-    void republish(int32_t unit);
     void* reserve(const char* what, int64_t bytes, int kind);
     int  free_move_record() const;
+    int  relayout_weight(rad_weight wi, const uint8_t* const* planes, void* out) const;
     int  start_stage(int32_t unit, int64_t slab_slot);
+    int  resolve_stage_source(int32_t unit, const void** src_out);
     void release_slot(int32_t unit);
     bool unit_in_flight(int32_t unit) const;
     /* Whether stage_units would copy `unit`: pooled, with no slab slot and no copy in flight. */

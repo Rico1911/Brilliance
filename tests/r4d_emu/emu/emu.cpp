@@ -8,6 +8,18 @@
 #include <memory>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <cstdarg>
+
+/* Brilliance: libgeneric's log line (gen_log, gen_common.h), which its plugin defines in gen_rows.cpp
+ * and the emulator suites, building libgeneric's units without it, answer here: to stderr. */
+extern "C" void gen_log(int level, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::fprintf(stderr, "%c ", level >= 0 && level <= 4 ? "EWIDT"[level] : '?');
+    std::vfprintf(stderr, fmt, ap);
+    std::fputc('\n', stderr);
+    va_end(ap);
+}
 
 #if defined(_WIN32)
 /* Brilliance: the context switch for the Win64 ABI. The callee-saved registers are rbx, rbp, rdi,
@@ -475,28 +487,22 @@ int emu_permlanex16(int, int src, unsigned sel_lo, unsigned sel_hi, bool, bool) 
     const unsigned sel = (r < 8 ? sel_lo >> (4 * r) : sel_hi >> (4 * (r - 8))) & 15u;
     return s[(16 - (l & 16)) | (int)sel];
 }
-/* global_load_tr_b128 (gfx12): an 8x8 transpose of 16-bit elements in each group of eight lanes.
- * Lane i of a group names a 16-byte row; lane j of the group receives element j of each of the
- * eight rows, row i in element i. The addresses go round the wave in two exchanges (a pointer is
- * two words), then every lane reads its column of its group's rows. */
+/* global_load_tr_b128: each lane of the wave loads eight 16-bit elements from its own pointer
+ * (arbitrarily strided); lane j of each 8-lane group receives element j of all eight members'
+ * blocks (r4d_common.h's load_tr_b128). The whole wave must join - one posted block a lane, read
+ * back over the group, as the WMMAs do. */
+static short g_tra[64][2][32][8];
 emu_v8s emu_load_tr_b128(const void* p) {
-    const uint64_t a = (uint64_t)(uintptr_t)p;
-    int l;
-    const int* s = exchange((int)(uint32_t)a, &l, kOpLoadTr);
-    uint32_t lo[8];
-    for (int i = 0; i < 8; ++i) lo[i] = (uint32_t)s[(l & ~7) + i];
-    s = exchange((int)(uint32_t)(a >> 32), &l, kOpLoadTr | 1);
-    emu_v8s v;
-    for (int i = 0; i < 8; ++i) {
-        const uint64_t ai = (uint64_t)lo[i] | (uint64_t)(uint32_t)s[(l & ~7) + i] << 32;
-        if (ai & 15) {
-            std::fprintf(stderr, "emu: global_load_tr_b128 row address %p is not 16-byte aligned (kernel %s)\n",
-                         (void*)(uintptr_t)ai, emu_last_kernel);
-            std::abort();
-        }
-        v[i] = ((const short*)(uintptr_t)ai)[l & 7];
-    }
-    return v;
+    uint16_t in[8];
+    std::memcpy(in, p, 16);
+    const int t = (int)S.f[S.cur].tid.x, w = t >> 5, l = t & 31;
+    const unsigned par = S.xparity[t]++ & 1u;
+    for (int e = 0; e < 8; ++e) g_tra[w][par][l][e] = (short)in[e];
+    wmma_whole_wave(w);
+    wave_barrier(w);
+    emu_v8s d;
+    for (int e = 0; e < 8; ++e) d[e] = g_tra[w][par][(l & 24) + e][l & 7];
+    return d;
 }
 
 /* Dynamic LDS: a mapping whose last page is inaccessible, the buffer placed against it with its

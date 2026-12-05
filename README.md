@@ -8,8 +8,8 @@ It serves Radiance's HTTP API: OpenAI-style Chat Completions and Responses, and 
 A client that lets you set its base URL and model name can use it ([Connect a client](#connect-a-client));
 Open WebUI and OpenCode tool round trips were checked on Qwen3.8-27B.
 
-**This is a new fork, based on Radiance 2.4:** upstream's `v2.4.1` release (`fe12b49a`,
-2026-11-29), with the Windows port on top. It is not a continuation of Brilliance 0.2.2's code. It keeps upstream's YAML
+**This is a new fork, based on Radiance 2.6:** upstream's `v2.6.0` release (`63965a4e`,
+2026-12-05) and its docs commit (`9daa52a9`), with the Windows port on top. It is not a continuation of Brilliance 0.2.2's code. It keeps upstream's YAML
 configuration and model implementations; the port adds a Windows device backend and platform layer, and
 some of upstream's features work differently on Windows or not at all ([Feature parity](#feature-parity)).
 Plugins are built for Windows from a source build's SDK.
@@ -19,15 +19,16 @@ Plugins are built for Windows from a source build's SDK.
   [codeberg.org/Dad_Vibes/Brilliance](https://codeberg.org/Dad_Vibes/Brilliance). Its `.rad` containers do
   not load in this version ([from 0.2.2](#from-brilliance-022);
   [deprecated and unsupported models](#deprecated-and-unsupported-models)).
-- **Brilliance 0.3.4 is this fork's current release: one process a card for the big models, and
-  AMD's ROCm 10.2.** A profile can now run one process for each card, each pinning its own share of
-  host memory: ERNIE-5.5-Flash-Preview decodes about 26.8 tokens/s on four cards
-  (`ernie55-4card-ppc`; about 9 in 0.3.3), and DeepSeek-V4.1 on two cards (`deepseek41-2card`)
-  prefills about nine times faster than 0.3.3's profile. New: GLM-5.3-Flash on four cards, a
-  preview. The package is built with ROCm 10.2.0 (HIP 7.17), on Radiance 2.4.1.
+- **Brilliance 0.4.0-rc1 is this fork's current release, a release candidate for 0.4.0: Radiance 2.6
+  underneath, and Qwen4-35B-A3B on one and two cards.** Qwen4-35B-A3B runs as a preview on one card with the DFlash2 or MTP drafter
+  (`qwen4-35b-1card-df2`, `qwen4-35b-1card-mtp`) and on two cards in three containers. Four
+  four-card profiles gain `-b32` variants that keep the fourth card's memory lower. LTX-2.5's
+  published container loads again. The package is built with ROCm 10.2.0 (HIP 7.17), on Radiance
+  2.6.0. The package, `Brilliance-0.4.0-rc1-<sha>-win64.zip`, is on the
+  [v0.4.0-rc1 release page](https://github.com/adamczhang/Brilliance/releases/tag/v0.4.0-rc1); the previous release, 0.3.4, stays on its
+  [release page](https://github.com/adamczhang/Brilliance/releases/tag/v0.3.4).
   0.3.0 was the first stable release, after five alpha previews (0.3.0-alpha.1 was the first
-  public release). The package, `Brilliance-0.3.4-<sha>-win64.zip`, is on the
-  [v0.3.4 release page](https://github.com/adamczhang/Brilliance/releases/tag/v0.3.4).
+  public release).
   Stable means the release gates passed on the tested hardware; it does not make every model or
   feature qualified. What is qualified, what is a preview and what is not supported is listed below
   and in [win/SUPPORT.md](win/SUPPORT.md).
@@ -52,7 +53,7 @@ Upstream's own README is kept unchanged as [RADIANCE-README.md](RADIANCE-README.
 
 ## Status
 
-Release 0.3.4. What is qualified on Windows today, from [win/SUPPORT.md](win/SUPPORT.md):
+Release 0.4.0-rc1, a release candidate for 0.4.0. What is qualified on Windows today, from [win/SUPPORT.md](win/SUPPORT.md):
 
 - **One card:** Qwen3.8-27B (IQ4R-L-V4 qualified, IQ8R-V4 soak-clean); Gemma 4 31B a4 and Gemma 4
   12B i8g, qualified (chat, tools, pictures and video; audio too on the 12B).
@@ -71,6 +72,10 @@ Release 0.3.4. What is qualified on Windows today, from [win/SUPPORT.md](win/SUP
   (`deepseek41-2card`, every off-card expert pinned and staged to the cards for prefill) about
   27.3 tokens/s decode and 1,330-1,510 tokens/s prefill; in one process (`deepseek41-2card-oneproc`,
   for machines that cannot admit one process a card) about 23.8 and 143-148.
+- **Qwen4-35B-A3B** (new in 0.4.0, Radiance 2.5 and 2.6) runs as a preview on one card with the DFlash2
+  drafter (`qwen4-35b-1card-df2`) or its MTP head (`qwen4-35b-1card-mtp`), and on two cards in
+  three containers (`qwen4-35b-iq8r-2card`, `qwen4-35b-iq8r-df2-2card`, `qwen4-35b-iq4r-2card`):
+  text and tools, not soaked.
 - **Four cards:** Qwen3.8-Flash-Next IQR-V4, supported with every expert on the cards. Long-run
   stability is unproven on the current profile; its stops are bounded without CPU load beside
   them, and a stop beside a large build is untested.
@@ -83,9 +88,9 @@ Release 0.3.4. What is qualified on Windows today, from [win/SUPPORT.md](win/SUP
   the faster profile on two cards.
 - **ERNIE-5.5-Flash-Preview** (IQ8R trunk, MXFP4 experts) runs as a preview on four cards (TP4),
   the experts that do not fit held in host memory: text, thinking, tools and streaming pass;
-  about 18.5 tokens/s decode and 750-760 tokens/s prefill in one process (`ernie55-4card`), and
-  about 26.8 and 1,050 with one process a card (`ernie55-4card-ppc`), the decode-hot experts kept
-  on the cards. Two cards have no profile.
+  on 0.3.4, about 18.5 tokens/s decode and 750-760 tokens/s prefill in one process (`ernie55-4card`),
+  and about 26.8 and 1,050 with one process a card (`ernie55-4card-ppc`), the decode-hot experts kept
+  on the cards (0.4.0's figures come with its speed check). Two cards have no profile.
 - **GLM-5.3-Flash IQR-V4** runs as a preview on four cards (TP4): with one process a card
   (`glm53-flash-4card-ppc`) about 18 tokens/s decode and 900 tokens/s prefill, every off-card
   expert pinned and the decode-hot ones on the cards; in one process (`glm53-flash-4card`, which also
@@ -118,7 +123,7 @@ The main known issues ([all of them](win/SUPPORT.md#known-issues)):
   path uses `BRILLIANCE_H264_ENCODER=h264_mf`. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification)
 - **The Sandbox fleet is preview.** Switching to LTX on one card produced a VRAM-admission 503.
   LTX served a video when loaded first in a fresh Sandbox. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification)
-- **Speech synthesis (TTS) is not supported** in 0.3.4, and **music generation is not served**:
+- **Speech synthesis (TTS) is not supported** in 0.4.0, and **music generation is not served**:
   `/v1/audio/speech`, which both use, answers 501, "not supported in this build", for every model.
   A request for something the loaded model does not do (chat on an image model, say) answers 501 with the
   reason. A path the server does not have answers 404, and a missing key or a malformed request is refused
@@ -164,8 +169,9 @@ Check your hardware before you download anything:
 
 ### 2. Get the package
 
-Download `Brilliance-0.3.4-<sha>-win64.zip` from the
-[v0.3.4 release](https://github.com/adamczhang/Brilliance/releases/tag/v0.3.4), check it
+Download `Brilliance-0.4.0-rc1-<sha>-win64.zip` from the
+[v0.4.0-rc1 release](https://github.com/adamczhang/Brilliance/releases/tag/v0.4.0-rc1) (the previous release,
+`Brilliance-0.3.4-<sha>-win64.zip`, is on the [v0.3.4 release](https://github.com/adamczhang/Brilliance/releases/tag/v0.3.4)), check it
 against the `.sha256` beside it (`Get-FileHash <zip>` in PowerShell), and unzip it anywhere; a path with spaces
 works. You can also [build it from source](#building-from-source). With no usable GPU, the same package serves
 on the CPU: `serve.ps1 -Cpu` ([Serving on the CPU](#serving-on-the-cpu)). A CPU-only package
@@ -201,7 +207,7 @@ them; check the ZIP's hash and follow your organisation's script policy.
 
 ### 3. Get a model
 
-The profiles serve eight model containers. There are two ways in, each on one card:
+The profiles serve the model containers in the table below. There are two ways in, each on one card:
 
 - **A small first run:** MiniCPM5-2B IQ8R, `minicpm5-2b-1card`, a 3.04 GiB text-only model that loads in
   seconds ([below](#a-small-first-run-minicpm5-2b)). Good on a slow link or a small disk.
@@ -220,6 +226,14 @@ Every container is on Hugging Face:
 | `gemma4-31b-a4.rad` | [`keptn/gemma4-31b-a4`](https://huggingface.co/keptn/gemma4-31b-a4) | 19.95 GiB | `gemma4-31b-1card` |
 | `gemma4-12b-i8g.rad` | [`keptn/gemma4-12b-i8g`](https://huggingface.co/keptn/gemma4-12b-i8g) | 13.79 GiB | `gemma4-12b-1card` |
 | `qwen3.6-35b-a3b-iq8r.rad` | [`StillDeadcode/qwen3.6-35b-a3b-iq8r`](https://huggingface.co/StillDeadcode/qwen3.6-35b-a3b-iq8r) | 35.04 GiB | `qwen36-35b-2card` |
+| `qwen4-35b-a3b-iq4r-v4-df2.rad` | [`davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2`](https://huggingface.co/davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2) | 39.85 GiB | `qwen4-35b-1card-df2`, `qwen4-35b-1card-df2-fixed`, `qwen4-35b-1card-df2-nodraft`, `qwen4-35b-1card-df2-ngram-ram` |
+| `qwen4-35b-a3b-iq4r-v4.rad` | [`davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4`](https://huggingface.co/davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4) | 39.80 GiB | `qwen4-35b-1card-mtp` |
+| `qwen4-35b-a3b-iq8r.rad` | [`davetha/Qwen4-35B-A3B-Radiance-IQ8R`](https://huggingface.co/davetha/Qwen4-35B-A3B-Radiance-IQ8R) | 54.52 GiB | `qwen4-35b-iq8r-2card` |
+| `qwen4-35b-a3b-iq8r-df2.rad` | [`StillDeadcode/qwen4-35b-a3b-iq8r-rtn`](https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iq8r-rtn) | 54.20 GiB | `qwen4-35b-iq8r-df2-2card` |
+| `qwen4-35b-a3b-iq4r-v4.rad` (rkcth's) | [`rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4`](https://huggingface.co/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4) | 40.50 GiB | `qwen4-35b-iq4r-2card` |
+| `muse-glimmer-30b-iq8r-dflash.rad` | [`StillDeadcode/muse-glimmer-30b-iq8r-dflash`](https://huggingface.co/StillDeadcode/muse-glimmer-30b-iq8r-dflash) | 35.66 GiB | `muse-glimmer-30b-2card` |
+| `flux-3-klein-iq8r.rad` | [`StillDeadcode/radiance-flux-3-klein-iq8r`](https://huggingface.co/StillDeadcode/radiance-flux-3-klein-iq8r) (gated: accept its licence with your own account) | 9.35 GiB | `flux3-klein-1card` |
+| `krea-2-turbo-iq8r.rad` | [`StillDeadcode/krea-2-turbo-radiance-iq8r`](https://huggingface.co/StillDeadcode/krea-2-turbo-radiance-iq8r) (gated: accept its licence with your own account) | 16.37 GiB | `krea2-turbo-1card` |
 | `qwen-image-2.1-iq8r.rad` | [`StillDeadcode/radiance-qwen-image-2.1-iq8r`](https://huggingface.co/StillDeadcode/radiance-qwen-image-2.1-iq8r) | 16.13 GiB | `qwen-image-1card` |
 | `ltx-2.5-distilled-iq8r.rad` | [`StillDeadcode/radiance-ltx-2.5-distilled-iq8r`](https://huggingface.co/StillDeadcode/radiance-ltx-2.5-distilled-iq8r) (gated: accept its licence with your own account) | 36.86 GiB | `ltx-2.5-1card` |
 | `deepseek-v4.1-flash-1017-uncensored.rad` | [`bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad`](https://huggingface.co/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad) (six parts to join, as its `RUNNING.md` says; `-Fetch` does not join them) | 251.13 GiB | `deepseek41-4card`, `deepseek41-2card`, `deepseek41-2card-oneproc` |
@@ -417,6 +431,7 @@ Select-String -Path .\radiance-qwen27-preview.log -Pattern 'listening on'   # pr
 | `qwen27-iq8r-1card` | Qwen3.8-27B IQ8R-V4 | 1 | **Soak-clean** | 16K (about 55.6K tokens of KV cache in all) | 4 | DFlash2 | int8 |
 | `qwen27-iq8r-2card` | Qwen3.8-27B IQ8R-V4 | 2 (TP2) | **Soak-clean** | 32K | 4 | DFlash2 | bf16 |
 | `flashnext-4card` | Qwen3.8-Flash-Next IQR-V4 | 4 (TP4), every expert on the cards | **Supported**. Long-run stability is unproven on the current profile; its stops are bounded without CPU load beside them, and a stop beside a large build is untested. [Known issues](win/SUPPORT.md#known-issues) | 256K | 8 | MTP, adaptive depth to 5 | bf16 |
+| `flashnext-4card-b32` | Qwen3.8-Flash-Next IQR-V4 | 4 (TP4), every expert on the cards | **Supported**, as `flashnext-4card`: the fourth card in the startup report keeps about 1 GiB more free, and every card's KV cache is about 1 GiB smaller; greedy text identical | 256K | 8 | MTP, adaptive depth to 5 | bf16 |
 | `flashnext-2card` | Qwen3.8-Flash-Next IQR-V4 | 2 (TP2), experts tiered to host memory | **Supported**, recommended safe profile | 256K | 8 | MTP, adaptive depth to 5 | int8 |
 | `flashnext-2card-fast` | Qwen3.8-Flash-Next IQR-V4 | 2 (TP2), experts tiered to host memory | **Runs** (functional smoke), fastest option | 256K | 8 | MTP, adaptive depth to 5 | int8 |
 | `flashnext-2card-512k` | Qwen3.8-Flash-Next IQR-V4, static YaRN | 2 (TP2), experts tiered to host memory | **Runs**: loads and retrieves at 500K and 520K ([SUPPORT.md](win/SUPPORT.md#context-slots-and-the-kv-cache)) | 512K | 2 | MTP, adaptive depth to 5 | int8 |
@@ -425,7 +440,18 @@ Select-String -Path .\radiance-qwen27-preview.log -Pattern 'listening on'   # pr
 | `gemma4-12b-1card` | Gemma 4 12B i8g | 1 | **Qualified** | 32K | 4 | MTP, depth 3 | bf16 |
 | `inkling2-mini-iqr-v4-1card` | Inkling 2 Mini IQ4R-V4, DFlash2 (text, tools, pictures) | 1 | **Preview**: chat, Responses, Messages, streaming, tools and a picture pass the API checks; not soaked | 128K | 4 | DFlash2, depth 7, adaptive window | int8 |
 | `qwen36-35b-2card` | Qwen3.6-35B-A3B IQ8R | 2 (TP2), every expert on the cards | **Qualified** | 32K | 4 | MTP, depth 3 | int8 |
+| `qwen4-35b-1card-df2` | Qwen4-35B-A3B IQ4R-V4 + DFlash2 (text, tools) | 1 | **Preview**: loads and serves; greedy consistency checks pass. Greedy text can vary between runs at near-ties (adaptive draft window) | 200K | 4 | DFlash2, depth 7, adaptive window | int8 |
+| `qwen4-35b-1card-df2-fixed` | Qwen4-35B-A3B IQ4R-V4 + DFlash2 (text, tools) | 1 | **Preview**: as `qwen4-35b-1card-df2`, a fixed draft window; greedy text repeats exactly | 200K | 4 | DFlash2, depth 7, fixed | int8 |
+| `qwen4-35b-1card-df2-nodraft` | Qwen4-35B-A3B IQ4R-V4 + DFlash2 container (text, tools) | 1 | **Preview**: the drafter off | 200K | 4 | off | int8 |
+| `qwen4-35b-1card-df2-ngram-ram` | Qwen4-35B-A3B IQ4R-V4 + DFlash2 (text, tools) | 1 | **Preview**: the n-gram table pinned in host RAM (about 26 GiB of host memory) | 200K | 4 | DFlash2, depth 7, adaptive window | int8 |
+| `qwen4-35b-1card-mtp` | Qwen4-35B-A3B IQ4R-V4 with its MTP head (text, tools) | 1 | **Preview**: loads and serves; greedy consistency checks pass | 200K | 4 | MTP, depth 2, adaptive window | int8 |
+| `qwen4-35b-iq8r-2card` | Qwen4-35B-A3B IQ8R (text, tools) | 2 (TP2) | **Preview**: loads and serves; greedy consistency checks pass | 200K | 8 | MTP, depth 3 | int8 |
+| `qwen4-35b-iq8r-df2-2card` | Qwen4-35B-A3B IQ8R + DFlash2 (text, tools) | 2 (TP2) | **Preview**: loads and serves; greedy consistency checks pass | 200K | 8 | DFlash2, depth 7, adaptive window | int8 |
+| `qwen4-35b-iq4r-2card` | Qwen4-35B-A3B IQ4R-v4, rkcth's (text, tools) | 2 (TP2) | **Preview**: loads and serves; greedy consistency checks pass | 200K | 8 | MTP, depth 3 | int8 |
+| `muse-glimmer-30b-2card` | Muse Glimmer 30B IQ8R + DFlash (text, pictures, video in) | 2 (TP2) | **Preview**: loads and serves; new in 0.4.0 | 32K | 4 | DFlash | int8 |
 | `qwen-image-1card` | Qwen-Image 2.1 IQ8R (pictures) | 1 | **Qualified** for generation; edits: known issue 13 | Pictures to 2048x2048, the default | - | off | - |
+| `flux3-klein-1card` | FLUX.3 [klein] IQ8R (pictures, edits) | 1 | **Preview** for generation and edits; new in 0.4.0; non-commercial licence | Pictures to 2048x2048, 1024x1024 by default | - | off | - |
+| `krea2-turbo-1card` | Krea 2 Turbo IQ8R (pictures) | 1 | **Preview** for generation; new in 0.4.0; Krea 2 Community License | Pictures to 2048x2048, 1024x1024 by default | - | off | - |
 | `ltx-2.5-1card` | LTX-2.5 distilled IQ8R (video with sound) | 1 | **Qualified** for standalone jobs with `h264_mf`. AMD AMF encoding is not yet qualified. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification) | Videos to 6.7 s, 960x544 by default | 1 | off | - |
 | `embeddinggemma2-1card` | EmbeddingGemma 2 bf16 (`/v1/embeddings`) | 1 | **Qualified** | 8,192 tokens an input | 64 | off | - |
 | `qwen3-asr-1card` | Qwen3-ASR 1.7B bf16 (`/v1/audio/transcriptions`, `/v1/realtime`) | 1 | **Qualified** | - | 16 | off | - |
@@ -438,9 +464,12 @@ Select-String -Path .\radiance-qwen27-preview.log -Pattern 'listening on'   # pr
 | `hy4-2card` | Hy4-flash IQR-V4 u3 (text, tools) | 2 (TP2), experts tiered to host memory | **Preview**: loads and serves; smoke and greedy consistency checks pass | 8K | 1 | off | bf16 |
 | `hy4-2card-dfly` | Hy4-flash IQR-V4 u3 (text, tools) | 2 (TP2), experts tiered to host memory | **Preview**: loads and serves; smoke and greedy consistency checks pass; slower on prose than `hy4-2card` | 32K | 2 | DFly2, five positions, adaptive depth | bf16 |
 | `hy4-4card-dfly-u4` | Hy4-flash IQR-V4 u4 (text, tools) | 4 (TP4), every expert on the cards | **Preview**: loads and serves; smoke and API checks pass; pipelined prefill on by default since 0.3.3 (about a third faster prefill from 16K tokens) | 64K | 8 | DFly2, five positions, adaptive depth | bf16 |
+| `hy4-4card-dfly-u4-b32` | Hy4-flash IQR-V4 u4 (text, tools) | 4 (TP4), every expert on the cards | **Preview**, as `hy4-4card-dfly-u4`: the fourth card keeps about 1 GiB more free, and every card's KV cache is about 1 GiB smaller; greedy text identical | 64K | 8 | DFly2, five positions, adaptive depth | bf16 |
 | `hy4-2card-u4` | Hy4-flash IQR-V4 u4 (text, tools) | 2 (TP2), experts tiered to host memory | **Preview**: loads and serves; smoke, API and greedy consistency checks pass; slower than `hy4-2card` (28.7 against 47.3 tokens/s combined decode, one sequence) | 8K | 1 | off | bf16 |
-| `ernie55-4card` | ERNIE-5.5-Flash-Preview IQ8R trunk (text, tools) | 4 (TP4), experts tiered to host memory (a pinned pool and ordinary RAM; none read from the file) | **Preview**: loads and serves; smoke, API and greedy consistency checks pass; about 18.5 tokens/s decode (decode-hot experts on the cards), about 750-760 tokens/s prefill (pooled experts staged for prefill) | 16K | 1 | off (the bundled DSpark drafter gave identical text and slower decode) | bf16 |
-| `ernie55-4card-ppc` | ERNIE-5.5-Flash-Preview IQ8R trunk (text, tools) | 4 (TP4), one process a card ([process-per-card](win/SUPPORT.md#one-process-a-card-process-per-card)), every off-card expert pinned | **Preview**: greedy text bit-identical to one process; soak, stop and rank-fault checks pass; about 26.8 tokens/s decode and about 1,030-1,050 tokens/s prefill (one process: about 18.5 and 753-761) | 16K | 1 | off | bf16 |
+| `ernie55-4card` | ERNIE-5.5-Flash-Preview IQ8R trunk (text, tools) | 4 (TP4), experts tiered to host memory (a pinned pool and ordinary RAM; none read from the file) | **Preview**: loads and serves; smoke, API and greedy consistency checks pass; about 18.5 tokens/s decode on 0.3.4 (decode-hot experts on the cards), about 750-760 tokens/s prefill (pooled experts staged for prefill) | 16K | 1 | off (the bundled DSpark drafter gave identical text and slower decode) | bf16 |
+| `ernie55-4card-ppc` | ERNIE-5.5-Flash-Preview IQ8R trunk (text, tools) | 4 (TP4), one process a card ([process-per-card](win/SUPPORT.md#one-process-a-card-process-per-card)), every off-card expert pinned | **Preview**: greedy text bit-identical to one process; soak, stop and rank-fault checks pass; about 26.8 tokens/s decode and about 1,030-1,050 tokens/s prefill on 0.3.4 (one process: about 18.5 and 753-761) | 16K | 1 | off | bf16 |
+| `ernie55-4card-b32` | ERNIE-5.5-Flash-Preview IQ8R trunk (text, tools) | 4 (TP4), experts tiered to host memory | **Preview**, as `ernie55-4card`: the fourth card keeps about 1 GiB more free and holds about 1 GiB fewer experts; greedy text identical | 16K | 1 | off | bf16 |
+| `ernie55-4card-ppc-b32` | ERNIE-5.5-Flash-Preview IQ8R trunk (text, tools) | 4 (TP4), one process a card, every off-card expert pinned | **Preview**, as `ernie55-4card-ppc`: every card keeps about 1 GiB more free, about 1 GiB of experts a card moved to the pinned pool; greedy text identical | 16K | 1 | off | bf16 |
 | `glm53-flash-4card` | GLM-5.3-Flash IQR-V4 (text, tools, pictures) | 4 (TP4), experts tiered to host memory (a pinned pool and ordinary RAM; none read from the file) | **Preview**: loads and serves; smoke, API, picture and greedy consistency checks pass; about 10.5 tokens/s decode (decode-hot experts on the cards) | 64K | 1 | off (the container has no MTP layer) | int8 |
 | `glm53-flash-4card-ppc` | GLM-5.3-Flash IQR-V4 (text, tools) | 4 (TP4), one process a card ([process-per-card](win/SUPPORT.md#one-process-a-card-process-per-card)), every off-card expert pinned | **Preview**: smoke, API and greedy consistency checks pass; pictures refused (400); about 18 tokens/s decode, 900 tokens/s prefill | 64K | 1 | off (the container has no MTP layer) | int8 |
 
@@ -642,7 +671,7 @@ $env:MY_KEY = Read-Host 'API key'                                 # set the key 
 
 ### 8. Optional: run as a Windows service
 
-The LocalSystem service is a **preview in 0.3.4**. Host tests and dry runs cover setup, simulated
+The LocalSystem service is a **preview in 0.4.0**. Host tests and dry runs cover setup, simulated
 stop controls, and a console-mode health, API-key and stop check with no model loaded. Elevated
 Service Control Manager (SCM) install, key file permissions (ACL), graceful stop and detachment,
 boot and preshutdown, reinstall, and one-restart recovery remain unverified. The launcher's
@@ -689,7 +718,7 @@ embedding coverage. The CPU-only package (`-win64-cpu`) can be built from source
 - **Bugs and questions about the Windows build:** open an issue at
   [github.com/adamczhang/Brilliance/issues](https://github.com/adamczhang/Brilliance/issues). Check
   [win/SUPPORT.md](win/SUPPORT.md)'s known issues first.
-- **Include:** the release (`0.3.4`, or the `MANIFEST.json` commit), the Adrenalin driver version, the
+- **Include:** the release (`0.4.0-rc1`, or the `MANIFEST.json` commit), the Adrenalin driver version, the
   cards and the `-Bus` you gave, the profile and anything you changed in it, the exact command (with any key
   removed), and the server's log from its start to the failure.
 - **A server that stopped making progress:** read it with `bin\brl-stacks.exe` before stopping it
@@ -774,16 +803,19 @@ models, text only.
 | MiniCPM5-2B IQ8R | **Qualified**; **Preview** on the CPU | `minicpm5-2b-1card` (1) |
 | Qwen3.8-27B IQ4R-L-V4 | **Qualified** | `qwen27-preview`, `qwen27-8k-plain` (1) |
 | Qwen3.8-27B IQ8R-V4 | **Soak-clean** | `qwen27-iq8r-1card` (1), `qwen27-iq8r-2card` (2) |
-| Qwen3.8-Flash-Next IQR-V4 | **Supported** on 2 and 4; **Runs**: fast, 512K; **Preview** on 1 | `flashnext-2card` (2, recommended), `flashnext-4card` (4), `flashnext-2card-fast`, `flashnext-2card-512k` (2), `flashnext-1card` (1) |
+| Qwen3.8-Flash-Next IQR-V4 | **Supported** on 2 and 4; **Runs**: fast, 512K; **Preview** on 1 | `flashnext-2card` (2, recommended), `flashnext-4card`, `flashnext-4card-b32` (4), `flashnext-2card-fast`, `flashnext-2card-512k` (2), `flashnext-1card` (1) |
 | Inkling 2 Mini IQ4R-V4 | **Preview** | `inkling2-mini-iqr-v4-1card` (1) |
 | Gemma 4 31B a4, Gemma 4 12B i8g | **Qualified** | `gemma4-31b-1card`, `gemma4-12b-1card` (1) |
 | Qwen3.6-35B-A3B IQ8R | **Qualified** | `qwen36-35b-2card` (2) |
+| Qwen4-35B-A3B (IQ4R-V4, IQ8R) | **Preview** | `qwen4-35b-1card-df2`, `qwen4-35b-1card-df2-fixed`, `qwen4-35b-1card-df2-nodraft`, `qwen4-35b-1card-df2-ngram-ram`, `qwen4-35b-1card-mtp` (1); `qwen4-35b-iq8r-2card`, `qwen4-35b-iq8r-df2-2card`, `qwen4-35b-iq4r-2card` (2) |
 | EmbeddingGemma 2, Qwen3-ASR 1.7B, Nemotron 3.5 Rerank 8B | **Qualified** | `embeddinggemma2-1card`, `qwen3-asr-1card`, `nemotron-rerank-1card` (1) |
 | SDXL base 1.0, Qwen-Image 2.1 IQ8R | **Qualified** for generation | `sdxl-1card`, `qwen-image-1card` (1) |
+| FLUX.3 [klein] IQ8R, Krea 2 Turbo IQ8R (new in 0.4.0) | **Preview** | `flux3-klein-1card`, `krea2-turbo-1card` (1) |
+| Muse Glimmer 30B IQ8R + DFlash (new in 0.4.0) | **Preview** | `muse-glimmer-30b-2card` (2) |
 | LTX-2.5 distilled IQ8R | **Qualified** for standalone jobs with `h264_mf` | `ltx-2.5-1card` (1) |
 | DeepSeek-V4.1-Flash-1017 (bakon3) | **Runs, not yet qualified** (preview) | `deepseek41-4card` (4), `deepseek41-2card` (2, one process a card, faster), `deepseek41-2card-oneproc` (2) |
-| Hy4-flash IQR-V4 u3 and u4 | **Preview** | `hy4-4card-dfly`, `hy4-4card-dfly-u4` (4); `hy4-2card`, `hy4-2card-dfly`, `hy4-2card-u4` (2) |
-| ERNIE-5.5-Flash-Preview | **Preview**, four cards only | `ernie55-4card-ppc` (4, one process a card, faster), `ernie55-4card` (4) |
+| Hy4-flash IQR-V4 u3 and u4 | **Preview** | `hy4-4card-dfly`, `hy4-4card-dfly-u4`, `hy4-4card-dfly-u4-b32` (4); `hy4-2card`, `hy4-2card-dfly`, `hy4-2card-u4` (2) |
+| ERNIE-5.5-Flash-Preview | **Preview**, four cards only | `ernie55-4card-ppc` (4, one process a card, faster), `ernie55-4card` (4), `ernie55-4card-b32`, `ernie55-4card-ppc-b32` (4) |
 | GLM-5.3-Flash IQR-V4 | **Preview**, four cards only | `glm53-flash-4card-ppc` (4, one process a card, faster, text), `glm53-flash-4card` (4, also pictures) |
 | Swift-1.5-Qwen3.8-Flash-Next (frank8465's `-tier-l`, `-tier-s`) | **Not run**: not yet tested on Windows | none |
 | Other upstream models | **Not run** | none |
@@ -805,11 +837,16 @@ The details by card count:
 | Gemma 4 31B a4 ([`keptn/gemma4-31b-a4`](https://huggingface.co/keptn/gemma4-31b-a4), 19.95 GiB) | **Qualified**: chat, Responses and Anthropic Messages, whole and streamed; tools; pictures and video; 32K x 2, bf16 KV, MTP. Audio is refused with a 501 | Not run | Not run |
 | Gemma 4 12B i8g ([`keptn/gemma4-12b-i8g`](https://huggingface.co/keptn/gemma4-12b-i8g), 13.79 GiB) | **Qualified**: chat, Responses and Anthropic Messages, whole and streamed; tools; pictures, audio and video; 32K x 4, bf16 KV, MTP | - | - |
 | Qwen3.6-35B-A3B IQ8R ([`StillDeadcode/qwen3.6-35b-a3b-iq8r`](https://huggingface.co/StillDeadcode/qwen3.6-35b-a3b-iq8r), 35.04 GiB) | - | **Qualified**: chat, Responses and Anthropic Messages, whole and streamed; tools; pictures and video; 32K x 4, int8 KV, MTP; every expert on the cards. It thinks before answering by default. Audio is refused with a 501 | Not run |
+| Qwen4-35B-A3B IQ4R-V4 + DFlash2 ([`davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2`](https://huggingface.co/davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2), 39.85 GiB; Apache 2.0, the DFlash2 drafter's card states no licence) | **Preview**: 200K x 4, int8 KV, DFlash2 at depth 7 (adaptive or fixed window, or off), the n-gram table read from the file or pinned in RAM; text and tools; about 28.7 GiB of the card at its peak and about 7 GiB of host memory. Profiles: `qwen4-35b-1card-df2`, `-df2-fixed`, `-df2-nodraft`, `-df2-ngram-ram` | Not run | Not run |
+| Qwen4-35B-A3B IQ4R-V4 with MTP ([`davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4`](https://huggingface.co/davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4), 39.80 GiB; Apache 2.0) | **Preview**: as above with the MTP head, depth 2; about 29.4 GiB of the card at its peak. Profile: `qwen4-35b-1card-mtp` | Not run | Not run |
+| Qwen4-35B-A3B IQ8R ([`davetha/Qwen4-35B-A3B-Radiance-IQ8R`](https://huggingface.co/davetha/Qwen4-35B-A3B-Radiance-IQ8R), 54.52 GiB; Apache 2.0) | - | **Preview**: 200K x 8, int8 KV, MTP 3; about 29.1 GiB a card. Profile: `qwen4-35b-iq8r-2card` | Not run |
+| Qwen4-35B-A3B IQ8R + DFlash2 ([`StillDeadcode/qwen4-35b-a3b-iq8r-rtn`](https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iq8r-rtn), 54.20 GiB; Apache 2.0, the DFlash2 drafter's card states no licence) | - | **Preview**: 200K x 8, int8 KV, DFlash2 adaptive; about 28.3 GiB a card. Profile: `qwen4-35b-iq8r-df2-2card` | Not run |
+| Qwen4-35B-A3B IQ4R-v4, rkcth's ([`rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4`](https://huggingface.co/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4), 40.50 GiB; Apache 2.0) | - | **Preview**: 200K x 8, int8 KV, MTP 3; about 21.7 GiB a card. Profile: `qwen4-35b-iq4r-2card` | Not run |
 | Qwen-Image 2.1 IQ8R ([`StillDeadcode/radiance-qwen-image-2.1-iq8r`](https://huggingface.co/StillDeadcode/radiance-qwen-image-2.1-iq8r), 16.13 GiB; non-commercial licence) | **Qualified** for generation: `/v1/images/generations`, PNG, JPEG and WebP; a seed repeats its picture byte for byte; sizes from 512x512 to the default 2048x2048. Edits work for most seeds ([known issue 13](win/SUPPORT.md#known-issues)) | Not run | - |
 | DeepSeek-V4.1-Flash-1017, bakon3's uncensored container ([`bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad`](https://huggingface.co/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad), 251.13 GiB; MIT) | - | **Runs, not yet qualified** (preview): experts that do not fit the cards held in host memory. With one process a card (`deepseek41-2card`): every off-card expert in a 32 GiB pinned pool a card, staged to the card for prefill; about 27.3 tokens/s decode and 1,512 / 1,327 tokens/s prefill at 2K / 3.5K; it pins 64 GiB and needs about 80 GiB available to start (Available fell to about 40 GiB while it served). In one process (`deepseek41-2card-oneproc`): a 20 GiB pinned pool a card and about 9 GiB a card in ordinary RAM (about 61-63 GiB less available while it serves); about 23.8 tokens/s decode and 148 / 143 prefill. The two are not bit-identical on prompts longer than one prefill pass. Both match four cards in distribution within a measured numeric tolerance, while greedy text can differ token by token ([known issue 14](win/SUPPORT.md#known-issues)). Send `temperature` with each request. Profiles: `deepseek41-2card`, `deepseek41-2card-oneproc` | **Runs, not yet qualified** (preview): text, chat with thinking on and off; 4K x 1, bf16 KV, no drafting; every routed expert on the cards, the 103 GiB Engram table read from the file. Send `temperature` with each request. Profile: `deepseek41-4card` |
 | Hy4-flash IQR-V4 u3 ([`keptn/hy4-flash-iqr-v4`](https://huggingface.co/keptn/hy4-flash-iqr-v4), 128.61 GiB; Tencent Hy License 1.0) | Not run | **Preview**: 8K x 1, no drafting, experts tiered to a pinned host pool; smoke and greedy consistency checks pass. With DFly2 at 32K x 2, slower on prose. Profiles: `hy4-2card`, `hy4-2card-dfly` | **Preview**: 64K x 8, DFly2 drafting, every expert on the cards; smoke and greedy consistency checks pass. Pipelined prefill on by default since 0.3.3: about a third faster prefill from 16K tokens. Profile: `hy4-4card-dfly` |
 | Hy4-flash IQR-V4 u4 ([`keptn/hy4-flash-iqr-v4`](https://huggingface.co/keptn/hy4-flash-iqr-v4), `hy4-flash-iqr-v4-u4.rad`, 140.11 GiB; the model card's lowest-KL file; Tencent Hy License 1.0) | Not run | **Preview**: `hy4-2card`'s settings (8K x 1, no drafting) with a 21,504 MiB pinned host pool (u4's experts are about 11.5 GiB larger than u3's); smoke, API and greedy consistency checks pass. 28.7 tokens/s combined decode (one sequence), against 47.3 for u3's `hy4-2card`, the faster profile on two cards. Profile: `hy4-2card-u4` | **Preview**: `hy4-4card-dfly`'s settings (64K x 8, DFly2 drafting, every expert on the cards); smoke and API checks pass. About 157 tokens/s combined decode, the same as u3 on four cards. Pipelined prefill on by default since 0.3.3: about a third faster prefill from 16K tokens. Profile: `hy4-4card-dfly-u4` |
-| ERNIE-5.5-Flash-Preview, IQ8R trunk + DSpark ([`gostar77/ernie-5.5-flash-iq8r-dspark-radiance`](https://huggingface.co/gostar77/ernie-5.5-flash-iq8r-dspark-radiance), 154.62 GiB; Apache-2.0) | - | - | **Preview** (TP4): 16K x 1, bf16 KV, drafting off. Each card holds about 19 GiB of experts; the rest sit in an 18 GiB pinned pool and 45 GiB of ordinary RAM, none read from the file. Chat (thinking on and off), raw completions, tools and streaming pass; greedy text repeats exactly. The decode-hot experts stay on the cards (`expert-profile`, shipped beside the profile). About 18.5 tokens/s decode and 750-760 tokens/s prefill at 2K and 8K, the pooled experts staged for prefill (indications). Needs about 80 GiB of free host memory. Profile: `ernie55-4card`. One process a card ([process-per-card](win/SUPPORT.md#one-process-a-card-process-per-card)): `ernie55-4card-ppc` (every off-card expert pinned and staged for prefill; about 26.8 tokens/s decode, prefill about 1.4 times one process's) |
+| ERNIE-5.5-Flash-Preview, IQ8R trunk + DSpark ([`gostar77/ernie-5.5-flash-iq8r-dspark-radiance`](https://huggingface.co/gostar77/ernie-5.5-flash-iq8r-dspark-radiance), 154.62 GiB; Apache-2.0) | - | - | **Preview** (TP4): 16K x 1, bf16 KV, drafting off. Each card holds about 19 GiB of experts; the rest sit in an 18 GiB pinned pool and 45 GiB of ordinary RAM, none read from the file. Chat (thinking on and off), raw completions, tools and streaming pass; greedy text repeats exactly. The decode-hot experts stay on the cards (`expert-profile`, shipped beside the profile). About 18.5 tokens/s decode and 750-760 tokens/s prefill at 2K and 8K on 0.3.4, the pooled experts staged for prefill (indications). Needs about 80 GiB of free host memory. Profile: `ernie55-4card`. One process a card ([process-per-card](win/SUPPORT.md#one-process-a-card-process-per-card)): `ernie55-4card-ppc` (every off-card expert pinned and staged for prefill; about 26.8 tokens/s decode, prefill about 1.4 times one process's) |
 | GLM-5.3-Flash IQR-V4 ([`animusnull/glm-5.3-flash-iqr-v4`](https://huggingface.co/animusnull/glm-5.3-flash-iqr-v4), 158.94 GiB; MIT) | - | - | **Preview** (TP4): 64K x 1, int8 latent cache, no drafting. With one process a card (`glm53-flash-4card-ppc`, text and tools): every off-card expert in a 48 GiB pinned pool, the decode-hot experts on the cards; about 18 tokens/s decode and 910-920 tokens/s prefill at 2K-8K (indications). In one process (`glm53-flash-4card`, also pictures): each card holds about 23.2 GiB of experts and the rest sit in an 18 GiB pinned pool and 33 GiB of ordinary RAM (the container card's 64 GiB pool is for Linux: Windows lets one four-card process pin about 22.9 GiB); about 10.5 tokens/s decode and 525 tokens/s prefill. Chat (thinking at each effort; `reasoning_effort: low` is the nearest to off), raw completions, tools and streaming pass on both; greedy text repeats exactly. The two profiles' greedy text differs: they split the experts differently ([win/SUPPORT.md](win/SUPPORT.md)). Needs about 95 GiB of free host memory (one process) or 70 GiB (one process a card) |
 | Other upstream models | Not run on Windows. The package carries many of upstream's architecture plugins, but no other model has been checked. Speech-synthesis and music models cannot be served by this build | | |
 
@@ -841,6 +878,14 @@ The details by card count:
   streaming, tools and a picture pass the API checks on Windows; not soaked.
 - Qwen3.6-35B-A3B IQ8R, 2 cards, **Qualified**: `qwen36-35b-2card` (32K x 4). It thinks
   before answering by default, and a client's token limit counts the reasoning too.
+- Qwen4-35B-A3B, 1 card, **Preview**: `qwen4-35b-1card-df2` (davetha's IQ4R-V4 container with
+  RadixArk's DFlash2 drafter, 200K x 4, int8 KV), with `-df2-fixed` (a fixed draft window, so greedy
+  text repeats exactly), `-df2-nodraft` and `-df2-ngram-ram` (the n-gram table pinned in host RAM);
+  `qwen4-35b-1card-mtp` (the same base weights with the model's MTP head). About 7 GiB of host
+  memory with the n-gram table read from the file. 2 cards, **Preview**: `qwen4-35b-iq8r-2card`,
+  `qwen4-35b-iq8r-df2-2card` and `qwen4-35b-iq4r-2card` (200K x 8). Text and tools; not soaked.
+  Its decode and prefill paths can pick a different token where two nearly tie, as upstream
+  documents for this model ([known issues](win/SUPPORT.md#known-issues)).
 - Qwen-Image 2.1 IQ8R, 1 card, **Qualified** for generation: `qwen-image-1card`. Some of its edits
   come out with colour noise ([known issue 13](win/SUPPORT.md#known-issues)), and its licence allows
   research and evaluation only ([Licence and credits](#licence-and-credits)).
@@ -876,7 +921,7 @@ Windows: [Community containers tested on Windows](win/SUPPORT.md#community-conta
 
 ## Deprecated and unsupported models
 
-These model files and profiles do not load in Brilliance 0.3.4. Download the file in the last column
+These model files and profiles do not load in Brilliance 0.4.0. Download the file in the last column
 instead; you do not need to convert anything yourself.
 
 `serve.ps1` recognises each one before it loads anything: by its file name, its Hugging Face
@@ -920,9 +965,9 @@ cards, are in [Not supported and refused](win/SUPPORT.md#not-supported-and-refus
 
 ## Feature parity
 
-Radiance 2.4's features, and where each stands on Windows, from [win/SUPPORT.md](win/SUPPORT.md).
+Radiance 2.6's features, and where each stands on Windows, from [win/SUPPORT.md](win/SUPPORT.md).
 
-| Radiance 2.4 feature | On Windows | Note |
+| Radiance 2.6 feature | On Windows | Note |
 |---|---|---|
 | Chat Completions, Responses, Messages; streaming | **Yes** | Qualified on Qwen3.8-27B and for the tested text APIs on one-card MiniCPM5-2B IQ8R. MiniCPM active decode cancellation is unverified. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification) |
 | Tools, reasoning | **Yes** | Both are qualified on Qwen3.8-27B. The tested tool APIs are also qualified on one-card MiniCPM5-2B IQ8R. Open WebUI and OpenCode tool round trips pass. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification) |
@@ -932,10 +977,10 @@ Radiance 2.4's features, and where each stands on Windows, from [win/SUPPORT.md]
 | Embeddings (`/v1/embeddings`) | **Yes** | EmbeddingGemma 2, on one card and on the CPU kernels; batches, `dimensions`, base64 |
 | Rerank | **Yes** | Nemotron 3.5 Rerank 8B, one card; `/rerank` and `/v1/rerank`, text and picture documents |
 | Transcription (`/v1/audio/transcriptions`), realtime | **Yes** | Qwen3-ASR 1.7B, one card; five upload formats, `/v1/realtime` over a WebSocket |
-| Speech synthesis (TTS) | **Not supported in 0.3.4** | `/v1/audio/speech`, `/audio/speech` and `/v1/audio/speech/stream` are refused (501; the socket closes 1008) |
+| Speech synthesis (TTS) | **Not supported in 0.4.0** | `/v1/audio/speech`, `/audio/speech` and `/v1/audio/speech/stream` are refused (501; the socket closes 1008) |
 | Image generation | **Yes** | SDXL base 1.0 bf16, converted on the CPU from the single-file checkpoint plus CLIP's `tokenizer.json` (9.6 s, 6.39 GiB), on one card; PNG, JPEG and WebP as `b64_json`; `url` refused; seeds repeat; `n` 1-8; about 5.4 s at 1024x1024, 28 steps |
 | Video generation | **Qualified with `h264_mf`** | LTX-2.5 distilled IQ8R standalone text and image-reference jobs on one card, including in-progress cancellation. AMD AMF encoding is not yet qualified. MP4s are marked AI-generated in their metadata. [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification) · [H.264](#h264) |
-| Music generation | **Not supported in 0.3.4** | It shares `/v1/audio/speech`, which the Windows build refuses |
+| Music generation | **Not supported in 0.4.0** | It shares `/v1/audio/speech`, which the Windows build refuses |
 | Multi-model fleet, routing, reload | **Yes** | The Sandbox fleet is **preview**. Switching to LTX on one card produced a VRAM-admission 503. Reload by `POST /admin/reload` or `tools\reload-server.ps1` (Windows' SIGHUP). [RC4 evidence](win/SUPPORT.md#alpha5-rc4-qualification) |
 | Model switching | **Yes** | One card visible: by parking. Several cards visible: by unloading and reloading; since 2026-11-18 a reload keeps its VRAM (PAL's resource cache off). Repeated switching at TP2 checked 2026-11-19 (Qwen3.8-Flash-Next and Qwen3.8-27B IQ8R, 40 alternating requests, no memory drift; queued requests and a pinned model's refusal as documented), not qualified. A fleet of several models on more than one card needs `gpu-memory-mib` on each model ([SUPPORT](win/SUPPORT.md), known issue 2) |
 | Parking (HIP virtual memory) | **Partial** | On with exactly one device visible: an elastic KV cache, and parking with no host copies. Off with more than one (rocm-systems#13232) |
@@ -951,10 +996,12 @@ Radiance 2.4's features, and where each stands on Windows, from [win/SUPPORT.md]
 | `rad-convert` | **Partial** | CPU only, by decision; `--gpus` is refused. A real model converted: SDXL, 9.6 s on the CPU |
 | `rad-export` (finetune to container) | **Yes** | With Python 3 (`bin\rad-export.cmd`), which runs the package's converter and recipes ([What you need to run it](#what-you-need-to-run-it)) |
 | Model fetch by repository id | **Yes** | `hfget.ps1`, with curl.exe and PowerShell |
-| Windows service (LocalSystem) | **Preview in 0.3.4** | Host and dry-run setup checks, simulated service controls, and console-mode health, API-key and stop checks. Elevated SCM install, key ACL, graceful stop and detachment, boot and preshutdown, reinstall, and one-restart recovery are unverified. The launcher's no-card guard blocks the no-GPU recovery drill when HIP enumeration succeeds. Start with `-Install -WhatIf`. [Service preview](win/SERVICE.md) |
+| Windows service (LocalSystem) | **Preview in 0.4.0** | Host and dry-run setup checks, simulated service controls, and console-mode health, API-key and stop checks. Elevated SCM install, key ACL, graceful stop and detachment, boot and preshutdown, reinstall, and one-restart recovery are unverified. The launcher's no-card guard blocks the no-GPU recovery drill when HIP enumeration succeeds. Start with `-Install -WhatIf`. [Service preview](win/SERVICE.md) |
 | `--ngram-placement ram=DIR` | **Partial** | Device tests pass; not run end to end |
-| Plugin SDK, out-of-tree plugins | **Partial** | From a source build's install; not in the package. Plugin ABI 46 since 0.3.3 (Radiance 2.4; 0.3.2 was 45, 0.3.1 44): a plugin built out of tree against an earlier release must be rebuilt against this one's SDK |
-| New in Radiance 2.4: the rotated 4- and 6-bit KV caches (`i4r`, `i6r`), `kv-host-tokens`, a live `max-in-flight`, fleet virtual model ids (`pool`), EXL3-V3 routed experts for Qwen3.5/3.6 MoE | **Built, not run** | In the package; not run on Windows cards. ERNIE-5.5-Flash-Preview, also new in 2.4, is a preview on four cards (`ernie55-4card`, `ernie55-4card-ppc`) |
+| Plugin SDK, out-of-tree plugins | **Partial** | From a source build's install; not in the package. Plugin ABI 48 since 0.4.0 (Radiance 2.6; 0.3.3 and 0.3.4 were 46, 0.3.2 45): a plugin built out of tree against an earlier release must be rebuilt against this one's SDK |
+| New in Radiance 2.4: the rotated 4- and 6-bit KV caches (`i4r`, `i6r`), `kv-host-tokens`, a live `max-in-flight`, fleet virtual model ids (`pool`) | **Built, not run** | In the package; not run on Windows cards. ERNIE-5.5-Flash-Preview, also new in 2.4, is a preview on four cards (`ernie55-4card`, `ernie55-4card-ppc`) |
+| New in Radiance 2.5: Qwen4-35B-A3B (`qwen4exp_fp8`), the DFlash2 drafter for it, the IQR-V4 and IQ8R recipes, the shared kernel library `libgeneric` | **Preview** for Qwen4-35B-A3B on one and two cards (`qwen4-35b-1card-df2` and the other `qwen4-35b-*` profiles) | `libgeneric.dll` ships beside `libr4d.dll`. The EXL3-V3 plugins left upstream's tree in 2.5 and are no longer in the package |
+| New in Radiance 2.6: GPT-OSS and Raon-1 mini, disaggregated prefill (`prefill-model`, handoff parcels), a disk-backed checkpoint store (`checkpoint-dir`), `prefix-cache-save`, copyless residents, a dense layer stager, trunk and attention sharding (`shard-trunk`, `shard-attn`), the scheduler's throughput policy, the CPU tail (`RADIANCE_CPU_TAIL`) | **Built, not run** | In the package, not run on Windows cards; the Windows ports of their file, process and wait calls are built. 2.6's bounded all-reduce scratch is not used on Windows, where the collectives run through Brilliance's host-memory path. The kernel libraries for other cards (libv20, libcdna) are not built for this package |
 | Linux `scripts/` (measurement, traces, Docker) | **Not on Windows** | `win/tools` has the Windows tools |
 | Cards other than `gfx1201` | **Not on Windows** | The toolchain is pinned to `gfx1201` |
 | Tensor parallel, 3 and 8 cards ([docs/TP3.md](docs/TP3.md); eight cards on unequal links, [upstream's guide through 2.4.0](https://codeberg.org/StillDeadcode/radiance/src/tag/v2.4.0/docs/GUIDE.md) section 4.7) | Three cards: ERNIE-5.5-Flash-Preview loaded on three (upstream's split, an experts-only third rank) but its start warned (experts read from the drive, KV tiers off), so it ships on four (`ernie55-4card`); no three-card profile. Eight cards: not run | The test machine has four cards. Flash-Next on three would need its experts tiered to host memory, a layout not run here |
@@ -1055,7 +1102,7 @@ runtime.
 
 What ships for H.264 ([THIRD-PARTY.md, "H.264"](win/licenses/THIRD-PARTY.md#h264), has the whole of it):
 
-- **No H.264 encoder implementation ships in Brilliance 0.3.4.** OpenH264 and x264 are not included.
+- **No H.264 encoder implementation ships in Brilliance 0.4.0.** OpenH264 and x264 are not included.
 - **The bundled FFmpeg keeps exactly two H.264 encoders**, both thin wrappers over encoders their makers
   license:
   - `h264_amf`: AMD's hardware encoder, through AMF, whose runtime comes with the AMD driver;
@@ -1068,7 +1115,7 @@ What ships for H.264 ([THIRD-PARTY.md, "H.264"](win/licenses/THIRD-PARTY.md#h264
   encoders, and so does image to video's first-frame round trip. It works on one card and is not yet
   qualified. `h264_amf` encodes on the first display adapter Windows lists: on a machine with an AMD
   integrated GPU, the integrated GPU, not the card that runs the model.
-- **Speech synthesis (TTS) is not supported** in 0.3.4; its endpoint answers 501. Music
+- **Speech synthesis (TTS) is not supported** in 0.4.0; its endpoint answers 501. Music
   generation, which shares that endpoint, is not served either (no model yet); it writes WAV
   or raw PCM and needs no encoder.
 - **Decoding H.264 input** (video sent in requests) uses FFmpeg's built-in decoder. H.264 decoding is

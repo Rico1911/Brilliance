@@ -8,6 +8,7 @@
 #include <winioctl.h>
 #include <psapi.h>
 #include <sddl.h>
+#include <aclapi.h>
 #include <shlobj.h>
 #include <knownfolders.h>
 #include <restartmanager.h>
@@ -691,6 +692,101 @@ bool is_dir(const std::string& p) {
 bool is_file(const std::string& p) {
     const DWORD a = GetFileAttributesW(widen(p).c_str());
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+int create_private_fd(const std::string& path) {
+    OwnerOnlySd sd(false);
+    if (!sd.get()) return fail(GetLastError());
+    const HANDLE h = CreateFileW(widen(path).c_str(), GENERIC_WRITE,
+                                 FILE_SHARE_READ | FILE_SHARE_DELETE, sd.get(), CREATE_NEW,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return fail();
+    const int fd = _open_osfhandle((intptr_t)h, _O_WRONLY | _O_BINARY | _O_NOINHERIT);
+    if (fd < 0) {
+        CloseHandle(h);
+        errno = EMFILE;
+        return -1;
+    }
+    return fd;
+}
+
+bool owner_only_file(int fd) {
+    const HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        errno = EBADF;
+        return false;
+    }
+    PSID owner = nullptr;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    DWORD e = GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                              &owner, nullptr, &dacl, nullptr, &sd);
+    if (e != ERROR_SUCCESS) {
+        fail(e);
+        return false;
+    }
+    struct Free { PSECURITY_DESCRIPTOR p; ~Free() { if (p) LocalFree(p); } } free_sd{sd};
+    /* This process's user. */
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+        fail(GetLastError());
+        return false;
+    }
+    alignas(8) unsigned char buf[512];
+    DWORD got = 0;
+    const BOOL ok = GetTokenInformation(tok, TokenUser, buf, sizeof buf, &got);
+    CloseHandle(tok);
+    if (!ok) {
+        fail(GetLastError());
+        return false;
+    }
+    const PSID me = ((TOKEN_USER*)buf)->User.Sid;
+    if (!owner || !EqualSid(owner, me)) return false;
+    if (!dacl) return false;   /* a null DACL grants everyone everything */
+    unsigned char sys_buf[SECURITY_MAX_SID_SIZE], ow_buf[SECURITY_MAX_SID_SIZE],
+                  co_buf[SECURITY_MAX_SID_SIZE];
+    DWORD n1 = sizeof sys_buf, n2 = sizeof ow_buf, n3 = sizeof co_buf;
+    const bool sids = CreateWellKnownSid(WinLocalSystemSid, nullptr, sys_buf, &n1) &&
+                      CreateWellKnownSid(WinCreatorOwnerRightsSid, nullptr, ow_buf, &n2) &&
+                      CreateWellKnownSid(WinCreatorOwnerSid, nullptr, co_buf, &n3);
+    if (!sids) {
+        fail(GetLastError());
+        return false;
+    }
+    const ACCESS_MASK writes = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA |
+                               FILE_WRITE_ATTRIBUTES | WRITE_DAC | WRITE_OWNER | DELETE |
+                               GENERIC_WRITE | GENERIC_ALL;
+    for (DWORD i = 0; i < dacl->AceCount; ++i) {
+        void* ace = nullptr;
+        if (!GetAce(dacl, i, &ace)) return false;
+        const ACE_HEADER* hd = (const ACE_HEADER*)ace;
+        if (hd->AceFlags & INHERIT_ONLY_ACE) continue;
+        if (hd->AceType != ACCESS_ALLOWED_ACE_TYPE) continue;   /* deny ACEs only narrow it */
+        const ACCESS_ALLOWED_ACE* a = (const ACCESS_ALLOWED_ACE*)ace;
+        if ((a->Mask & writes) == 0) continue;
+        const PSID who = (PSID)&a->SidStart;
+        if (EqualSid(who, me) || EqualSid(who, owner) || EqualSid(who, (PSID)sys_buf) ||
+            EqualSid(who, (PSID)ow_buf) || EqualSid(who, (PSID)co_buf))
+            continue;
+        return false;
+    }
+    return true;
+}
+
+void futex_wait(volatile uint32_t* addr, uint32_t v, long ms) {
+    (void)WaitOnAddress(addr, &v, sizeof v, ms < 0 ? INFINITE : (DWORD)ms);
+}
+
+void futex_wake_all(volatile uint32_t* addr) {
+    WakeByAddressAll((PVOID)addr);
+}
+
+int pin_this_thread(int cpu) {
+    if (cpu < 0 || cpu >= 64) {
+        errno = EINVAL;
+        return -1;
+    }
+    return SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << cpu) != 0 ? 0 : fail();
 }
 
 int make_dirs(const std::string& p, bool owner_only) {

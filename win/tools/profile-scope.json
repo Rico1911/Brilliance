@@ -1,6 +1,129 @@
 {
   "schema": "brilliance-profile-scope/1",
   "models": {
+      "muse-glimmer-30b": {
+        "file": "StillDeadcode/muse-glimmer-30b-iq8r-dflash/muse-glimmer-30b-iq8r-dflash.rad",
+        "licence": "apache-2.0",
+        "notices": [
+          "muse-glimmer-usage-policy"
+        ],
+        "gated": false,
+        "index_row": "Muse Glimmer 30B",
+        "use_restrictions": [
+          "Follow Meta's Muse Glimmer Usage Policy, and do not allow others to use the model for its prohibited uses."
+        ],
+        "terms": {
+          "heading": "Muse Glimmer 30B",
+          "required_text": [
+            "By using Muse Glimmer here you agree to follow the Muse Glimmer Usage Policy",
+            "/terms/licenses/muse-glimmer-usage-policy"
+          ]
+        }
+      },
+      "flux-3-klein": {
+        "file": "StillDeadcode/radiance-flux-3-klein-iq8r/flux-3-klein-iq8r.rad",
+        "licence": "flux-kommunity-license",
+        "notices": [
+          "flux-3-klein-iq8r-notice",
+          "apache-2.0"
+        ],
+        "gated": true,
+        "index_row": "FLUX.3 [klein] (pictures)",
+        "use_restrictions": [
+          "Non-commercial use only, except a Qualifying User's commercial use of outputs under sections 2.a and 2.e.",
+          "Pass through section 4's restrictions.",
+          "Content filtering or review, and AI disclosure where the law requires it, for a Qualifying User's outputs."
+        ],
+        "terms": {
+          "heading": "FLUX.3 [klein] (pictures)",
+          "required_text": [
+            "By using FLUX.3 [klein] here you agree to its licence",
+            "This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License."
+          ],
+          "quoted_licence_sections": [
+            [
+              "b. Non-Commercial Use Only.",
+              "c. Reserved Rights."
+            ],
+            [
+              "e. You may access, use, Distribute, or create Output",
+              "3\\. Distribution."
+            ],
+            [
+              "4\\. Restrictions.",
+              "5\\. DISCLAIMERS."
+            ]
+          ]
+        }
+      },
+      "krea-2-turbo": {
+        "file": "StillDeadcode/krea-2-turbo-radiance-iq8r/krea-2-turbo-iq8r.rad",
+        "licence": "krea-2-community-license",
+        "notices": [
+          "krea-2-turbo-iq8r-notice",
+          "apache-2.0"
+        ],
+        "gated": true,
+        "index_row": "Krea 2 Turbo (pictures)",
+        "use_restrictions": [
+          "Commercial use only for an organisation under US$1M a year in revenue, otherwise an enterprise licence.",
+          "Pass through section 4, including content filtering and Krea's Acceptable Use Policy.",
+          "AI disclosure where the law or a platform requires it."
+        ],
+        "terms": {
+          "heading": "Krea 2 Turbo (pictures)",
+          "required_text": [
+            "By using Krea 2 Turbo here you agree to that licence and that policy",
+            "https://www.krea.ai/krea-2-use-policy",
+            "Krea 2 is licensed under the Krea 2 Community License Agreement."
+          ],
+          "quoted_licence_sections": [
+            [
+              "2.3 Revenue Threshold for Commercial Use.",
+              "3. DISTRIBUTION REQUIREMENTS"
+            ],
+            [
+              "4. RESTRICTIONS AND PROHIBITED USES",
+              "5. INTELLECTUAL PROPERTY"
+            ]
+          ]
+        }
+      },
+    "qwen4-35b-iq4r-v4-df2": {
+      "file": "davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2/qwen4-35b-a3b-iq4r-v4-df2.rad",
+      "licence": "apache-2.0",
+      "gated": false,
+      "index_row": "Qwen4-35B-A3B",
+      "use_restrictions": []
+    },
+    "qwen4-35b-iq4r-v4-mtp": {
+      "file": "davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4/qwen4-35b-a3b-iq4r-v4.rad",
+      "licence": "apache-2.0",
+      "gated": false,
+      "index_row": "Qwen4-35B-A3B",
+      "use_restrictions": []
+    },
+    "qwen4-35b-iq8r": {
+      "file": "davetha/Qwen4-35B-A3B-Radiance-IQ8R/qwen4-35b-a3b-iq8r.rad",
+      "licence": "apache-2.0",
+      "gated": false,
+      "index_row": "Qwen4-35B-A3B",
+      "use_restrictions": []
+    },
+    "qwen4-35b-iq8r-df2": {
+      "file": "StillDeadcode/qwen4-35b-a3b-iq8r-rtn/qwen4-35b-a3b-iq8r-df2.rad",
+      "licence": "apache-2.0",
+      "gated": false,
+      "index_row": "Qwen4-35B-A3B",
+      "use_restrictions": []
+    },
+    "qwen4-35b-iq4r-v4-rkcth": {
+      "file": "rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4/qwen4-35b-a3b-iq4r-v4.rad",
+      "licence": "apache-2.0",
+      "gated": false,
+      "index_row": "Qwen4-35B-A3B",
+      "use_restrictions": []
+    },
     "deepseek-v4.1-flash": {
       "file": "bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad/deepseek-v4.1-flash-1017-uncensored.rad",
       "licence": "deepseek-mit",
@@ -225,6 +348,96 @@
     }
   },
   "profiles": {
+    "muse-glimmer-30b-2card": {
+      "support": "Preview",
+      "models": {
+        "muse-glimmer": "muse-glimmer-30b"
+      }
+    },
+    "flux3-klein-1card": {
+      "support": "Preview",
+      "models": {
+        "flux-3-klein": "flux-3-klein"
+      }
+    },
+    "krea2-turbo-1card": {
+      "support": "Preview",
+      "models": {
+        "krea-2": "krea-2-turbo"
+      }
+    },
+    "qwen4-35b-1card-df2": {
+      "support": "Preview",
+      "models": {
+        "qwen4-35b-a3b": "qwen4-35b-iq4r-v4-df2"
+      }
+    },
+    "qwen4-35b-1card-df2-fixed": {
+      "support": "Preview",
+      "models": {
+        "qwen4-35b-a3b": "qwen4-35b-iq4r-v4-df2"
+      }
+    },
+    "qwen4-35b-1card-df2-nodraft": {
+      "support": "Preview",
+      "models": {
+        "qwen4-35b-a3b": "qwen4-35b-iq4r-v4-df2"
+      }
+    },
+    "qwen4-35b-1card-df2-ngram-ram": {
+      "support": "Preview",
+      "models": {
+        "qwen4-35b-a3b": "qwen4-35b-iq4r-v4-df2"
+      }
+    },
+    "qwen4-35b-1card-mtp": {
+      "support": "Preview",
+      "models": {
+        "qwen4-35b-a3b": "qwen4-35b-iq4r-v4-mtp"
+      }
+    },
+    "qwen4-35b-iq8r-2card": {
+      "support": "Preview",
+      "models": {
+        "qwen4-35b-a3b": "qwen4-35b-iq8r"
+      }
+    },
+    "qwen4-35b-iq8r-df2-2card": {
+      "support": "Preview",
+      "models": {
+        "qwen4-35b-a3b": "qwen4-35b-iq8r-df2"
+      }
+    },
+    "qwen4-35b-iq4r-2card": {
+      "support": "Preview",
+      "models": {
+        "qwen4-35b-a3b": "qwen4-35b-iq4r-v4-rkcth"
+      }
+    },
+    "flashnext-4card-b32": {
+      "support": "Supported",
+      "models": {
+        "qwen3.8-next-flash": "qwen3.8-next-flash"
+      }
+    },
+    "hy4-4card-dfly-u4-b32": {
+      "support": "Preview",
+      "models": {
+        "hy4-flash": "hy4-flash-iqr-v4-u4"
+      }
+    },
+    "ernie55-4card-b32": {
+      "support": "Preview",
+      "models": {
+        "ernie-5.5-flash": "ernie55-iq8r-dspark"
+      }
+    },
+    "ernie55-4card-ppc-b32": {
+      "support": "Preview",
+      "models": {
+        "ernie-5.5-flash": "ernie55-iq8r-dspark"
+      }
+    },
     "embeddinggemma2-1card": {
       "support": "Qualified",
       "models": {
@@ -420,6 +633,20 @@
     "sandbox": {
       "support": "Preview",
       "models": {
+        "muse-glimmer-30b-2card": "muse-glimmer-30b",
+        "flux3-klein-1card": "flux-3-klein",
+        "krea2-turbo-1card": "krea-2-turbo",
+        "qwen4-35b-1card-df2": "qwen4-35b-iq4r-v4-df2",
+        "qwen4-35b-1card-df2-fixed": "qwen4-35b-iq4r-v4-df2",
+        "qwen4-35b-1card-df2-nodraft": "qwen4-35b-iq4r-v4-df2",
+        "qwen4-35b-1card-df2-ngram-ram": "qwen4-35b-iq4r-v4-df2",
+        "qwen4-35b-1card-mtp": "qwen4-35b-iq4r-v4-mtp",
+        "qwen4-35b-iq8r-2card": "qwen4-35b-iq8r",
+        "qwen4-35b-iq8r-df2-2card": "qwen4-35b-iq8r-df2",
+        "qwen4-35b-iq4r-2card": "qwen4-35b-iq4r-v4-rkcth",
+        "flashnext-4card-b32": "qwen3.8-next-flash",
+        "hy4-4card-dfly-u4-b32": "hy4-flash-iqr-v4-u4",
+        "ernie55-4card-b32": "ernie55-iq8r-dspark",
         "deepseek41-2card-oneproc": "deepseek-v4.1-flash",
         "embeddinggemma2-1card": "embeddinggemma2",
         "nemotron-rerank-1card": "nemotron-3.5-rerank-8b",

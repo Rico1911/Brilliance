@@ -1,0 +1,33 @@
+# Brilliance profile: FLUX.3 [klein] IQ8R (pictures) on one Radeon AI PRO R9700. OpenAI's images API:
+# /v1/images/generations and /v1/images/edits (up to ten reference pictures), 16 unguided steps, sizes
+# up to 2048x2048 with sides a multiple of 16, 1024x1024 by default; chat answers 501. Black Forest
+# Labs recommend running each prompt through a prompt upsampler first; the server reads it as given.
+# New in Brilliance 0.4.0 (Radiance 2.6). Checked on Windows (2026-12-05): loads in about 7 s; a
+# 512x512 picture in about 1.3 s.
+#
+#   .\serve.ps1 flux3-klein-1card -Bus 6
+#
+# The model file: StillDeadcode/radiance-flux-3-klein-iq8r on Hugging Face (revision 24ab485221),
+# flux-3-klein-iq8r.rad, 9.35 GiB (10,044,059,904 bytes), SHA-256
+# d1f10ea160e293a7715f16b8d5c4be3c10fbd00f4fccee8aa5e6bb0affd4a800. Point `model:` at where it is.
+# The repository is gated: accept the licence on its page with your own account and download with
+# your own token (HF_TOKEN for libexec\brilliance\hfget.ps1).
+#
+# LICENCE: the FLUX Kommunity License of Black Forest Labs: non-commercial use only, except that a
+# Qualifying User (with affiliates, under US$5M a year in revenue) may use the pictures commercially,
+# with content filtering or review and AI disclosure where the law requires it. Its section 4
+# restrictions apply, and whoever serves it must not let others break them. The server shows the
+# licence at /terms/licenses/flux-kommunity-license, and the terms template (TERMS-OF-USE.md) passes the
+# restrictions on; read it before serving the model to anyone.
+#
+# The card: name ONE card with serve.ps1's -Bus (its PCI bus) or -Device (its HIP index).
+#
+# Loopback only and no key. To serve the local network: .\serve.ps1 flux3-klein-1card -Bus 6
+# -Listen 0.0.0.0 -ApiKey env:NAME (or -ApiKey off), and allow the port for the private network only.
+server:
+  host: 127.0.0.1
+  port: 8000
+models:
+  flux-3-klein:
+    model: D:/models/hf/StillDeadcode/radiance-flux-3-klein-iq8r/flux-3-klein-iq8r.rad
+    tp: 1

@@ -8,7 +8,8 @@
  * out here bit for bit, on random and on tied ranks, with the outputs' pitch padding untouched. */
 #include "rad_abi.h"
 #include "rad_plugin.h"
-#include "r4d_plugin.h"
+#include "gen_plugin.h"
+#include "emu_backend.h"
 #include "ref_host.h"
 #include <cmath>
 #include <cstdio>
@@ -121,7 +122,7 @@ static void router_cases(std::mt19937& rng, int& cases, int& fails) {
         t[2].data = ids.data();
         t[3].data = w.data();
         ++cases;
-        const int rc = r4d_rad_router_sigmoid_topk(&a, nullptr);
+        const int rc = gen_rad_router_sigmoid_topk(&a, nullptr);
         int bad = 0;
         for (int r = 0; r < M && rc == RAD_OK; ++r) {
             int mi[32];
@@ -201,7 +202,7 @@ int main() {
         std::vector<float> y((size_t)M * yp, -7.25f);
         t[2].data = y.data();
         ++cases;
-        const int rc = r4d_rad_gemm_nt_f32(&a, nullptr);
+        const int rc = gen_rad_gemm_nt_f32(&a, nullptr);
         int bad = 0;
         for (int r = 0; r < M && rc == RAD_OK; ++r) {
             for (int c = 0; c < N; ++c) {
@@ -218,7 +219,7 @@ int main() {
         p[4] = { "weight_bf16", RAD_P_INT, 1 };
         a.n_p = 5;
         t[2].data = packed_y.data();
-        const int packed_rc = r4d_rad_gemm_nt_f32(&a, nullptr);
+        const int packed_rc = gen_rad_gemm_nt_f32(&a, nullptr);
         bad += packed_rc != RAD_OK || std::memcmp(y.data(), packed_y.data(), y.size() * sizeof(float));
         if (rc != RAD_OK || bad) {
             std::printf("FAIL %s at M=%d N=%d K=%d against its model (rc %d): %d words\n",

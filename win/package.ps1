@@ -70,7 +70,7 @@ $version = 'dev'
 $m = Select-String -Path $cache -Pattern '^BRILLIANCE_VERSION:INTERNAL=(.+)$' | Select-Object -First 1
 if ($m) { $version = $m.Matches[0].Groups[1].Value }
 # The upstream pin, as the binaries report it (win/cmake/RadWindows.cmake, BRILLIANCE_UPSTREAM).
-$upstreamPin = 'v2.4.1 fe12b49a610b6b7f57f747a84369441a258fabe3'
+$upstreamPin = 'v2.6.0-1-g9daa52a9 9daa52a91e309dd98982d2e9cb3209eae2bbc734'
 $m = Select-String -Path $cache -Pattern '^BRILLIANCE_UPSTREAM:INTERNAL=(.+)$' | Select-Object -First 1
 if ($m) { $upstreamPin = $m.Matches[0].Groups[1].Value }
 $sha = (& git -C $repo rev-parse HEAD).Trim()
@@ -113,6 +113,15 @@ foreach ($p in 'include', 'lib', 'libexec\radiance') {
   $x = Join-Path $stage $p
   if (Test-Path $x) { Remove-Item -Recurse -Force $x }
 }
+# rad-tune (upstream's kernel-tuning tool) is left out of the package for now (the owner, 2026-12-05):
+# Windows Defender's machine-learning heuristic reports the HIP build of Radiance 2.5.0's rad-tune.exe
+# as Trojan:Win32/Phonzy.A!ml and quarantines it on unpack. No profile, doc step or script uses it; a
+# source build still installs it.
+foreach ($p in 'bin\rad-tune.exe', 'bin\rad-tune.pdb', 'bin\rad-tune.map') {
+  $x = Join-Path $stage $p
+  if (Test-Path $x) { Remove-Item -Force $x }
+}
+if (Test-Path (Join-Path $stage 'bin\rad-tune.exe')) { throw 'bin\rad-tune.exe is still staged' }
 
 # VC++ runtime, app-local. The whole CRT folder: the STL's satellites (msvcp140_atomic_wait, ...)
 # are imported by whichever module uses that part of the library; the import check holds the

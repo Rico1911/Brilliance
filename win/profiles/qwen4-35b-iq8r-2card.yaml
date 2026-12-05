@@ -1,0 +1,60 @@
+# Brilliance profile: Qwen4-35B-A3B IQ8R (davetha's container) on two Radeon AI PRO R9700s, tensor
+# parallel (TP2), with the native MTP head. Data-free: rotated int8 trunk and routed experts, E4M3
+# hyper-connection mixers and n-gram table, an int8 lm_head, the vision tower and the MTP layer kept.
+# Settings from the container's README (tp 2, int8 KV, MTP three drafts, checkpoint slots 0) at eight
+# requests. Upstream measured on two R9700s (Linux, 2.4.1 + PR 801): about 205 tok/s prose and 289 JSON
+# single-stream, about 12K tok/s prefill at 2K.
+# Checked on Windows (2026-12-05, Brilliance 0.4.0): loads, every greedy check answers, repeats
+# bit-identical; MTP acceptance about 47% at depth 3 on the checked prompts.
+# The README's patch (the qwen4_moe alias, the 8-query-heads-per-KV paged attention) is in 2.5.0.
+#
+# What the settings do:
+#   tp: 2                         each card holds about 17.7 GiB of weights (estimate: 54.52 GiB less
+#                                 the 19.07 GiB n-gram table and the token embedding, halved).
+#   max-model-len 200000 x 8      eight requests; about 1 GiB of int8 KV a card per full-length request.
+#   num-speculative-tokens: 3     the MTP layer, three chained drafts.
+#   checkpoint-slots: 0           as the README: auto pinned 19.8 GiB at tp 2 upstream and the driver
+#                                 kept evicting the GPU queues (20-55 s stalls on Linux).
+#   weight-prefetch: off          as our other TP2 profiles on Windows; not measured on this model.
+#   ngram-placement: disk         the 19.07 GiB n-gram table is read from the file mapping (the default
+#                                 for these profiles).
+#
+# Memory (measured 2026-12-05, buses 6+32): the cards 27.5 GiB each without drafts, 29.1 GiB with MTP 3
+# (the plan: 17.89 GiB weights and 9.99 GiB KV a card, 1.88 GiB unclaimed; under the 30.5 GiB bus-32
+# limit); pinned about 1 GiB (the token embedding) of the about 47.8 GiB one process seeing two cards
+# may pin. Host RAM: Windows' Available fell about 3.6 GiB when the server started alone. Its private
+# bytes read 60-63 GiB: with two cards visible HIP's virtual memory is off and Windows charges every
+# VRAM allocation to the process's commit (private bytes = both cards' VRAM + about 5.1 GiB). That
+# commit counts against the commit limit (RAM + page file), not against RAM. The table's rows read from
+# the file sit in the file cache besides (up to 19 GiB, standby memory Windows can reclaim).
+#
+#   .\serve.ps1 qwen4-35b-iq8r-2card -Bus 3,9 -Advise
+#   .\serve.ps1 qwen4-35b-iq8r-2card -Bus 3,9
+#
+# The model file: davetha/Qwen4-35B-A3B-Radiance-IQ8R on Hugging Face (revision 91019476),
+# qwen4-35b-a3b-iq8r.rad, 54.52 GiB (58,538,754,048 bytes), SHA-256
+# 5d259c98bdb8df3e6deb91dc49e0cb2075c4bff48054e616bbcb7b4232e85c9f. Apache 2.0. Point `model:` at
+# where it is.
+#
+# The cards: name TWO with -Bus. Cards talk through pinned host memory (no peer-to-peer on Windows).
+#
+# Loopback only and no key. To serve the local network: .\serve.ps1 qwen4-35b-iq8r-2card -Bus 3,9
+# -Listen 0.0.0.0 -ApiKey env:NAME (or -ApiKey off), and allow the port for the private network only.
+server:
+  host: 127.0.0.1
+  port: 8000
+memory:
+  gpu-headroom-mib: 768
+scheduler:
+  load-timeout: 600s
+models:
+  qwen4-35b-a3b:
+    model: D:/models/hf/davetha/Qwen4-35B-A3B-Radiance-IQ8R/qwen4-35b-a3b-iq8r.rad
+    tp: 2
+    max-num-seqs: 8
+    max-model-len: 200000
+    kv-cache-dtype: i8
+    num-speculative-tokens: 3
+    checkpoint-slots: 0
+    weight-prefetch: off
+    ngram-placement: disk

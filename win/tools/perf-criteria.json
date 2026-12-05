@@ -1,9 +1,15 @@
 {
   "schema": "brilliance-perf-criteria/1",
   "previous_release": {
-    "tag": "v0.3.0-alpha.5",
-    "public_commit": "88bd8fc01021b7d2949101301fc69f3c65fa9d92",
-    "zip_sha256": "aaa641e51781d032d071e4a73a92daa3e05eb412e0cfc47d39278c26d1d0d0fe"
+    "tag": "v0.3.4",
+    "public_commit": "006a333a9fce0d1ae3928548f25b4aafb2b0c16a",
+    "zip_sha256": "682a1e0d4743030fef0fdee342c2631278d90fac51fd30890bffa10122d5e11d",
+    "note": "0.4.0's G6 (the owner's trimmed G6, 2026-12-05) compares flashnext-2card (3+9) and flashnext-4card (3+6+9+32, bus 32's link state recorded) against 0.3.4's own G6. The cases after the g6_040_* and qwen4_* ones keep alpha.5's references and protocols as history (mode historical, gating_until their earlier mode); they no longer gate.",
+    "earlier": {
+      "tag": "v0.3.0-alpha.5",
+      "public_commit": "88bd8fc01021b7d2949101301fc69f3c65fa9d92",
+      "zip_sha256": "aaa641e51781d032d071e4a73a92daa3e05eb412e0cfc47d39278c26d1d0d0fe"
+    }
   },
   "run_conditions": {
     "run_class": "M",
@@ -17,21 +23,16 @@
       "vram_mhz": 2518
     },
     "reboot_after_tuning_write_before_prefill_tokens_at_least": 32768,
-    "min_available_host_ram_gib": 24,
+    "min_available_host_ram_gib": 6,
     "host": "127.0.0.1",
-    "port": 8020,
+    "port": 8050,
     "card_sets": {
-      "tp2": [
-        3,
-        9
-      ],
-      "tp4": [
-        3,
-        6,
-        9,
-        32
-      ]
-    }
+      "tp2": [3, 9],
+      "tp4": [3, 6, 9, 32],
+      "tp1": [3]
+    },
+    "bus32_vram_limit_gib": 30.5,
+    "link_state_rule": "Four-card throughput depends on bus 32's link (PCIe 5.0 x4 or 4.0 x4 on the test machine). Record each four-card arm's link probe; a four-card shortfall at a slower link than the reference's needs a written verdict, not a numeric fail."
   },
   "models": {
     "flash_next": {
@@ -44,6 +45,28 @@
       "repository": "bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad",
       "file": "deepseek-v4.1-flash-1017-uncensored.rad",
       "size_bytes": 269650269832
+    },
+    "hy4_flash_u4": {
+      "repository": "keptn/hy4-flash-iqr-v4",
+      "file": "hy4-flash-iqr-v4-u4.rad"
+    },
+    "qwen4_iq4r_df2": {
+      "repository": "davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2",
+      "revision": "7cec5d62",
+      "file": "qwen4-35b-a3b-iq4r-v4-df2.rad",
+      "sha256": "4c352ed3c09b60c9f5846059f29b21cf05da381ecc34822845ef3a1cf98924d1"
+    },
+    "qwen4_iq4r_mtp": {
+      "repository": "davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4",
+      "revision": "f661a889",
+      "file": "qwen4-35b-a3b-iq4r-v4.rad",
+      "sha256": "3e76979973a51a92bbe39a61369cee6d894073d73636d90eeea693e4591f70f5"
+    },
+    "qwen4_iq8r_df2": {
+      "repository": "StillDeadcode/qwen4-35b-a3b-iq8r-rtn",
+      "revision": "7e3f4bfd8a",
+      "file": "qwen4-35b-a3b-iq8r-df2.rad",
+      "sha256": "0d1e5635e201971665c6e304e85fe039d8a2bbbe8d857a19f70318e9b0428494"
     }
   },
   "profiles": {
@@ -81,27 +104,54 @@
       "card_set": "tp2",
       "wire": "exact",
       "sdma": false
+    },
+    "hy4-4card-dfly-u4": {
+      "config": "profiles/hy4-4card-dfly-u4.yaml",
+      "model": "hy4_flash_u4",
+      "card_set": "tp4"
+    },
+    "qwen4-35b-1card-df2": {
+      "config": "profiles/qwen4-35b-1card-df2.yaml",
+      "model": "qwen4_iq4r_df2",
+      "card_set": "tp1"
+    },
+    "qwen4-35b-1card-df2-fixed": {
+      "config": "profiles/qwen4-35b-1card-df2-fixed.yaml",
+      "model": "qwen4_iq4r_df2",
+      "card_set": "tp1"
+    },
+    "qwen4-35b-1card-df2-nodraft": {
+      "config": "profiles/qwen4-35b-1card-df2-nodraft.yaml",
+      "model": "qwen4_iq4r_df2",
+      "card_set": "tp1"
+    },
+    "qwen4-35b-1card-df2-ngram-ram": {
+      "config": "profiles/qwen4-35b-1card-df2-ngram-ram.yaml",
+      "model": "qwen4_iq4r_df2",
+      "card_set": "tp1"
+    },
+    "qwen4-35b-1card-mtp": {
+      "config": "profiles/qwen4-35b-1card-mtp.yaml",
+      "model": "qwen4_iq4r_mtp",
+      "card_set": "tp1"
+    },
+    "qwen4-35b-iq8r-df2-2card": {
+      "config": "profiles/qwen4-35b-iq8r-df2-2card.yaml",
+      "model": "qwen4_iq8r_df2",
+      "card_set": "tp2"
     }
   },
   "protocols": {
     "fixed_text": {
       "tool": "win/tools/prefill_bench.py",
-      "prompt_tokens": [
-        32768,
-        65536,
-        131072
-      ],
+      "prompt_tokens": [32768, 65536, 131072],
       "seed": 20261120,
       "warmup_passes": 1,
       "repeats_per_size": 5,
       "concurrency": 1,
       "max_output_tokens": 1,
       "stats": true,
-      "off_on_off_order": [
-        "A1",
-        "B",
-        "A2"
-      ]
+      "off_on_off_order": ["A1", "B", "A2"]
     },
     "ttft_c8": {
       "tool": "win/tools/ttft_probe.py",
@@ -126,21 +176,11 @@
         "runs_per_category": 20,
         "unique_nonce": true,
         "run_single_stream": true,
-        "concurrency_levels": [
-          1,
-          8
-        ],
+        "concurrency_levels": [1, 8],
         "concurrency_requests": 48,
         "run_concurrency": true,
         "run_prefill": true,
-        "prefill_depths": [
-          2000,
-          8000,
-          16000,
-          32000,
-          64000,
-          128000
-        ],
+        "prefill_depths": [2000, 8000, 16000, 32000, 64000, 128000],
         "prefill_runs": 5,
         "prefill_warmup": 1,
         "prefill_max_tokens": 16,
@@ -161,11 +201,7 @@
         "timeout_s": 1800
       },
       "greedy_probe_prompts": 8,
-      "greedy_probe_order": [
-        "discarded_warmup",
-        "pre",
-        "post"
-      ],
+      "greedy_probe_order": ["discarded_warmup", "pre", "post"],
       "separate_prefill_warmup_passes": 0,
       "repeats_per_mode": 1,
       "confirmation_starts_per_mode": 2,
@@ -176,24 +212,13 @@
       "concurrency": 1,
       "discarded_warmup_requests": 0,
       "repeats_per_mode": 1,
-      "decode_prompt_tokens": [
-        22,
-        26,
-        21,
-        23
-      ],
+      "decode_prompt_tokens": [22, 26, 21, 23],
       "decode_repeats": 4,
       "decode_output_tokens": 400,
       "prefill_target_tokens": 3500,
-      "prefill_recorded_prompt_tokens": [
-        3519,
-        3506
-      ],
+      "prefill_recorded_prompt_tokens": [3519, 3506],
       "prefill_repeats": 2,
-      "prefill_filler_seeds": [
-        7,
-        11
-      ],
+      "prefill_filler_seeds": [7, 11],
       "prefill_max_output_tokens": 8,
       "temperature": 0,
       "top_p": 1,
@@ -211,10 +236,7 @@
       "unique_nonce": true,
       "separate_start_warmup_requests": 0,
       "prefill_warmup_per_size": 2,
-      "prefill_repeats_per_size": [
-        8,
-        6
-      ],
+      "prefill_repeats_per_size": [8, 6],
       "tp2_concurrency_requests": {
         "1": 20,
         "4": 32
@@ -224,33 +246,16 @@
         "4": 32,
         "8": 48
       },
-      "tp2_starts_per_arm": [
-        2,
-        2
-      ],
-      "tp4_starts_per_arm": [
-        4,
-        2,
-        2
-      ],
+      "tp2_starts_per_arm": [2, 2],
+      "tp4_starts_per_arm": [4, 2, 2],
       "tp2_config": "fn-tp2-upstream.yaml",
       "tp4_config": "fn-tp4-nospec.yaml",
-      "tp2_prefill_target_depths": [
-        519
-      ],
-      "tp4_prefill_target_depths": [
-        519,
-        2048
-      ]
+      "tp2_prefill_target_depths": [519],
+      "tp4_prefill_target_depths": [519, 2048]
     },
     "wire_study": {
       "tool": "win/tools/prefill_bench.py",
-      "prompt_tokens": [
-        8192,
-        32768,
-        65536,
-        131072
-      ],
+      "prompt_tokens": [8192, 32768, 65536, 131072],
       "seed": 20261120,
       "warmup_passes": 1,
       "repeats_per_size": 4,
@@ -313,170 +318,804 @@
       "prompt_tokens": [],
       "discarded_warmup_requests": 0,
       "starts_per_setting": 1
+    },
+    "betterbench_standard_031": {
+      "tool": "BetterBench 0.6.1 standard, 0.3.1's settings (artifacts/pm/r034/rc/bench/bb-standard.json: temperature 0.7, top_p 0.95, top_k 20, 3 warm-ups, 20 runs a category, c1 and c8 with 48 requests, prefill 2K-128K with 1 warm-up and 5 runs)",
+      "start": "a fresh server per arm from the RC's verified unpack: serve.ps1 <profile> -Bus <set> -Port 8050 -Background; greedy 8-prompt probe before and after; Ctrl-Break stop with exit status 0",
+      "summary": "weighted decode (the category weights), c1 and c8 aggregate tok/s, weighted TTFT p50 and update p99, prefill tok/s at each depth"
+    },
+    "qwen4_dflash2_kit": {
+      "tool": "artifacts/pm/r040/qwen4-bringup/measure (measure.ps1, measure.py, prefill_bench.py, ttft_probe.py)",
+      "arms": "A DFlash2 adaptive (qwen4-35b-1card-df2), B DFlash2 fixed depth 7, C MTP (qwen4-35b-1card-mtp), D no drafter, E DFlash2 with the n-gram table in RAM; PA and PD untimed per-op profiles",
+      "per_arm": "one discarded decode pass, then two passes of c1 decode on the mixed golden set (with acceptance and tokens a step from the server's counters), prefill 2K/8K/32K (fresh text, 3 repeats), and a c8 probe (120 s, 192 tokens; the profiles serve 4 at once)",
+      "bus": 3
     }
   },
   "cases": [
+    {
+      "id": "g6_040_tp2",
+      "profile": "flashnext-2card",
+      "protocol": "betterbench_standard_031",
+      "comparison": "previous_release",
+      "mode": "measured",
+      "pipeline": "off",
+      "evidence": "rc034_g6",
+      "metrics": [
+        {
+          "id": "decode_weighted",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 233.8,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "aggregate_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 546.6,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "ttft_p50_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 77.0,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "update_p99_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 17.2,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_2000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 5470.7,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_8000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6343.2,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_16000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6431.6,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_32000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 5991.7,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_64000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6024.6,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_128000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 5955.7,
+          "noise_floor_pct": 3.0
+        }
+      ]
+    },
+    {
+      "id": "g6_040_tp4",
+      "profile": "flashnext-4card",
+      "protocol": "betterbench_standard_031",
+      "comparison": "previous_release",
+      "mode": "measured",
+      "pipeline": "off",
+      "evidence": "rc034_g6",
+      "metrics": [
+        {
+          "id": "decode_weighted",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 265.0,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "c1",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 234.7,
+          "noise_floor_pct": 3.89
+        },
+        {
+          "id": "aggregate_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 537.5,
+          "noise_floor_pct": 9.51
+        },
+        {
+          "id": "ttft_p50_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 76.0,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "update_p99_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 14.8,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_2000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 3983.9,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_8000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 5367.6,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_16000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 5849.8,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_32000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 4856.8,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_64000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 4877.9,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_128000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 4923.7,
+          "noise_floor_pct": 3.0
+        }
+      ]
+    },
+    {
+      "id": "g6_040_hy4u4",
+      "profile": "hy4-4card-dfly-u4",
+      "protocol": "betterbench_standard_031",
+      "comparison": "previous_release",
+      "mode": "not_run",
+      "pipeline": "off",
+      "evidence": "rc034_g6",
+      "metrics": [
+        {
+          "id": "decode_weighted",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 144.1,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "c1",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 138.5,
+          "noise_floor_pct": 3.89
+        },
+        {
+          "id": "aggregate_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 396.5,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "ttft_p50_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 101.0,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "update_p99_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 32.6,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_2000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 2589.8,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_8000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 3136.7,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_16000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 3544.8,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_32000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 3527.3,
+          "noise_floor_pct": 3.0
+        },
+        {
+          "id": "prefill_64000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 3445.5,
+          "noise_floor_pct": 3.0
+        }
+      ],
+      "note": "Dropped from 0.4.0's G6 by the owner's trimmed G6 (2026-12-05): TP2 and flashnext-4card only."
+    },
+    {
+      "id": "qwen4_1card_dflash2",
+      "profile": "qwen4-35b-1card-df2",
+      "protocol": "qwen4_dflash2_kit",
+      "comparison": "none",
+      "mode": "first_measurement",
+      "evidence": "rc040_g6",
+      "what": "arms A-E of the kit on bus 3; A is the shipped profile",
+      "note": "0.4.0: qwen4-bringup's quick DFlash2 benchmark, run in parallel with other work and one pass, not in the solo window; reported as 'parallel benchmark, one pass'. No floors.",
+      "metrics": [
+        {
+          "id": "decode_c1",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "aggregate_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_2000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_8000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_32000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "draft_acceptance",
+          "unit": "ratio",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        }
+      ]
+    },
+    {
+      "id": "qwen4_2card_iq8r_df2",
+      "profile": "qwen4-35b-iq8r-df2-2card",
+      "protocol": "betterbench_standard_031",
+      "comparison": "none",
+      "mode": "not_run",
+      "evidence": "rc040_g6",
+      "what": "the two-card DFlash2 profile on buses 3 and 9",
+      "note": "Dropped from 0.4.0's G6 by the owner's trimmed G6 (2026-12-05).",
+      "metrics": [
+        {
+          "id": "decode_c1",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "aggregate_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_2000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_8000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_32000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "draft_acceptance",
+          "unit": "ratio",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        }
+      ]
+    },
     {
       "id": "flashnext_tp2_default_prefill",
       "profile": "flashnext-2card",
       "protocol": "fixed_text",
       "comparison": "previous_release",
-      "mode": "measured",
+      "mode": "historical",
       "pipeline": "off",
       "evidence": "rc4_exact",
       "metrics": [
-        { "id": "prefill_32768", "unit": "tok/s", "direction": "higher", "target": 5944.33, "noise_floor_pct": 3.58 },
-        { "id": "prefill_65536", "unit": "tok/s", "direction": "higher", "target": 5878.23, "noise_floor_pct": 3 },
-        { "id": "prefill_131072", "unit": "tok/s", "direction": "higher", "target": 5857.42, "noise_floor_pct": 3 }
-      ]
+        {
+          "id": "prefill_32768",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 5944.33,
+          "noise_floor_pct": 3.58
+        },
+        {
+          "id": "prefill_65536",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 5878.23,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "prefill_131072",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 5857.42,
+          "noise_floor_pct": 3
+        }
+      ],
+      "gating_until": "measured"
     },
     {
       "id": "flashnext_tp2_default_decode",
       "profile": "flashnext-2card",
       "protocol": "ttft_c8",
       "comparison": "previous_release",
-      "mode": "measured",
+      "mode": "historical",
       "pipeline": "off",
       "evidence": "rc4_c8",
       "metrics": [
-        { "id": "output_c8", "unit": "tok/s", "direction": "higher", "target": 559.36, "noise_floor_pct": 3 },
-        { "id": "client_ttft_p50_c8", "unit": "ms", "direction": "lower", "target": 97.18, "noise_floor_pct": 4.97 },
-        { "id": "client_ttft_p99_c8", "unit": "ms", "direction": "lower", "target": 135.29, "noise_floor_pct": 3 }
-      ]
+        {
+          "id": "output_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 559.36,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "client_ttft_p50_c8",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 97.18,
+          "noise_floor_pct": 4.97
+        },
+        {
+          "id": "client_ttft_p99_c8",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 135.29,
+          "noise_floor_pct": 3
+        }
+      ],
+      "gating_until": "measured"
     },
     {
       "id": "flashnext_tp2_fast_prefill",
       "profile": "flashnext-2card-fast",
       "protocol": "fixed_text",
       "comparison": "previous_release",
-      "mode": "measured",
+      "mode": "historical",
       "pipeline": "off",
       "evidence": "rc4_fast",
       "metrics": [
-        { "id": "prefill_32768", "unit": "tok/s", "direction": "higher", "target": 6758.13, "noise_floor_pct": 5.37 },
-        { "id": "prefill_65536", "unit": "tok/s", "direction": "higher", "target": 6677.71, "noise_floor_pct": 6.32 },
-        { "id": "prefill_131072", "unit": "tok/s", "direction": "higher", "target": 6632.15, "noise_floor_pct": 3.51 }
-      ]
+        {
+          "id": "prefill_32768",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6758.13,
+          "noise_floor_pct": 5.37
+        },
+        {
+          "id": "prefill_65536",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6677.71,
+          "noise_floor_pct": 6.32
+        },
+        {
+          "id": "prefill_131072",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6632.15,
+          "noise_floor_pct": 3.51
+        }
+      ],
+      "gating_until": "measured"
     },
     {
       "id": "flashnext_tp2_fast_standard",
       "profile": "flashnext-2card-fast",
       "protocol": "betterbench_standard",
       "comparison": "previous_release",
-      "mode": "screen",
+      "mode": "historical",
       "pipeline": "off",
       "evidence": "rc4_bb_off",
       "metrics": [
-        { "id": "weighted_decode", "unit": "tok/s", "direction": "higher", "target": 170.7, "noise_floor_pct": 3.7 },
-        { "id": "aggregate_c8", "unit": "tok/s", "direction": "higher", "target": 518.4, "noise_floor_pct": 5.32 },
-        { "id": "weighted_ttft_p50", "unit": "ms", "direction": "lower", "target": 76, "noise_floor_pct": 3 },
-        { "id": "weighted_update_p99", "unit": "ms", "direction": "lower", "target": 22, "noise_floor_pct": 3 },
-        { "id": "prefill_32000", "unit": "tok/s", "direction": "higher", "target": 6798.2, "noise_floor_pct": 11.33 },
-        { "id": "prefill_64000", "unit": "tok/s", "direction": "higher", "target": 6757.72, "noise_floor_pct": 4.84 },
-        { "id": "prefill_128000", "unit": "tok/s", "direction": "higher", "target": 6659.66, "noise_floor_pct": 3 }
-      ]
+        {
+          "id": "weighted_decode",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 170.7,
+          "noise_floor_pct": 3.7
+        },
+        {
+          "id": "aggregate_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 518.4,
+          "noise_floor_pct": 5.32
+        },
+        {
+          "id": "weighted_ttft_p50",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 76,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "weighted_update_p99",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 22,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "prefill_32000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6798.2,
+          "noise_floor_pct": 11.33
+        },
+        {
+          "id": "prefill_64000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6757.72,
+          "noise_floor_pct": 4.84
+        },
+        {
+          "id": "prefill_128000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6659.66,
+          "noise_floor_pct": 3
+        }
+      ],
+      "gating_until": "screen"
     },
     {
       "id": "flashnext_tp2_exact_pipeline_prefill",
       "profile": "flashnext-2card",
       "protocol": "fixed_text",
       "comparison": "previous_release",
-      "mode": "measured",
+      "mode": "historical",
       "pipeline": "on",
       "evidence": "rc4_exact",
       "metrics": [
-        { "id": "prefill_32768", "unit": "tok/s", "direction": "higher", "target": 6629.98, "noise_floor_pct": 3.58 },
-        { "id": "prefill_65536", "unit": "tok/s", "direction": "higher", "target": 6549.89, "noise_floor_pct": 3 },
-        { "id": "prefill_131072", "unit": "tok/s", "direction": "higher", "target": 6528.81, "noise_floor_pct": 3 }
-      ]
+        {
+          "id": "prefill_32768",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6629.98,
+          "noise_floor_pct": 3.58
+        },
+        {
+          "id": "prefill_65536",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6549.89,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "prefill_131072",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6528.81,
+          "noise_floor_pct": 3
+        }
+      ],
+      "gating_until": "measured"
     },
     {
       "id": "flashnext_tp2_exact_pipeline_gain",
       "profile": "flashnext-2card",
       "protocol": "fixed_text",
       "comparison": "pipeline_bracket",
-      "mode": "claim",
+      "mode": "historical",
       "pipeline": "off_on_off",
       "evidence": "rc4_exact",
       "metrics": [
-        { "id": "gain_32768", "unit": "percent", "direction": "higher", "target": 10, "noise_floor_pct": 3.58, "recorded_value": 11.63 },
-        { "id": "gain_65536", "unit": "percent", "direction": "higher", "target": 10, "noise_floor_pct": 3, "recorded_value": 11.49 },
-        { "id": "gain_131072", "unit": "percent", "direction": "higher", "target": 10, "noise_floor_pct": 3, "recorded_value": 11.52 }
-      ]
+        {
+          "id": "gain_32768",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 10,
+          "noise_floor_pct": 3.58,
+          "recorded_value": 11.63
+        },
+        {
+          "id": "gain_65536",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 10,
+          "noise_floor_pct": 3,
+          "recorded_value": 11.49
+        },
+        {
+          "id": "gain_131072",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 10,
+          "noise_floor_pct": 3,
+          "recorded_value": 11.52
+        }
+      ],
+      "gating_until": "claim"
     },
     {
       "id": "flashnext_tp2_exact_pipeline_decode",
       "profile": "flashnext-2card",
       "protocol": "ttft_c8",
       "comparison": "previous_release",
-      "mode": "measured",
+      "mode": "historical",
       "pipeline": "on",
       "evidence": "rc4_c8",
       "metrics": [
-        { "id": "output_c8", "unit": "tok/s", "direction": "higher", "target": 554.88, "noise_floor_pct": 3 },
-        { "id": "client_ttft_p50_c8", "unit": "ms", "direction": "lower", "target": 96.04, "noise_floor_pct": 4.97 },
-        { "id": "client_ttft_p99_c8", "unit": "ms", "direction": "lower", "target": 132.93, "noise_floor_pct": 3 }
-      ]
+        {
+          "id": "output_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 554.88,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "client_ttft_p50_c8",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 96.04,
+          "noise_floor_pct": 4.97
+        },
+        {
+          "id": "client_ttft_p99_c8",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 132.93,
+          "noise_floor_pct": 3
+        }
+      ],
+      "gating_until": "measured"
     },
     {
       "id": "flashnext_tp2_exact_pipeline_decode_screen",
       "profile": "flashnext-2card",
       "protocol": "ttft_c8",
       "comparison": "pipeline_off",
-      "mode": "measured",
+      "mode": "historical",
       "pipeline": "off_on",
       "evidence": "rc4_c8",
       "metrics": [
-        { "id": "output_c8", "unit": "tok/s", "direction": "higher", "target": 559.36, "noise_floor_pct": 3 },
-        { "id": "client_ttft_p50_c8", "unit": "ms", "direction": "lower", "target": 97.18, "noise_floor_pct": 4.97 },
-        { "id": "client_ttft_p99_c8", "unit": "ms", "direction": "lower", "target": 135.29, "noise_floor_pct": 3 }
-      ]
+        {
+          "id": "output_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 559.36,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "client_ttft_p50_c8",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 97.18,
+          "noise_floor_pct": 4.97
+        },
+        {
+          "id": "client_ttft_p99_c8",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 135.29,
+          "noise_floor_pct": 3
+        }
+      ],
+      "gating_until": "measured"
     },
     {
       "id": "flashnext_tp2_fast_pipeline_prefill",
       "profile": "flashnext-2card-fast",
       "protocol": "fixed_text",
       "comparison": "previous_release",
-      "mode": "measured",
+      "mode": "historical",
       "pipeline": "on",
       "evidence": "rc4_fast",
       "metrics": [
-        { "id": "prefill_32768", "unit": "tok/s", "direction": "higher", "target": 7149.76, "noise_floor_pct": 5.37 },
-        { "id": "prefill_65536", "unit": "tok/s", "direction": "higher", "target": 7064.61, "noise_floor_pct": 6.32 },
-        { "id": "prefill_131072", "unit": "tok/s", "direction": "higher", "target": 7004.77, "noise_floor_pct": 3.51 }
-      ]
+        {
+          "id": "prefill_32768",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 7149.76,
+          "noise_floor_pct": 5.37
+        },
+        {
+          "id": "prefill_65536",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 7064.61,
+          "noise_floor_pct": 6.32
+        },
+        {
+          "id": "prefill_131072",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 7004.77,
+          "noise_floor_pct": 3.51
+        }
+      ],
+      "gating_until": "measured"
     },
     {
       "id": "flashnext_tp2_fast_pipeline_gain",
       "profile": "flashnext-2card-fast",
       "protocol": "fixed_text",
       "comparison": "pipeline_bracket",
-      "mode": "claim",
+      "mode": "historical",
       "pipeline": "off_on_off",
       "evidence": "rc4_fast",
       "metrics": [
-        { "id": "gain_32768", "unit": "percent", "direction": "higher", "target": 5, "noise_floor_pct": 5.37, "recorded_value": 5.69 },
-        { "id": "gain_65536", "unit": "percent", "direction": "higher", "target": 5, "noise_floor_pct": 6.32, "recorded_value": 5.66, "claim_required": false },
-        { "id": "gain_131072", "unit": "percent", "direction": "higher", "target": 5, "noise_floor_pct": 3.51, "recorded_value": 5.5 }
-      ]
+        {
+          "id": "gain_32768",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 5,
+          "noise_floor_pct": 5.37,
+          "recorded_value": 5.69
+        },
+        {
+          "id": "gain_65536",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 5,
+          "noise_floor_pct": 6.32,
+          "recorded_value": 5.66,
+          "claim_required": false
+        },
+        {
+          "id": "gain_131072",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 5,
+          "noise_floor_pct": 3.51,
+          "recorded_value": 5.5
+        }
+      ],
+      "gating_until": "claim"
     },
     {
       "id": "flashnext_tp2_fast_pipeline_standard",
       "profile": "flashnext-2card-fast",
       "protocol": "betterbench_standard",
       "comparison": "previous_release",
-      "mode": "screen",
+      "mode": "historical",
       "pipeline": "on",
       "evidence": "rc4_bb_on",
       "metrics": [
-        { "id": "weighted_decode", "unit": "tok/s", "direction": "higher", "target": 172.6, "noise_floor_pct": 3.7 },
-        { "id": "aggregate_c8", "unit": "tok/s", "direction": "higher", "target": 514.8, "noise_floor_pct": 5.32 },
-        { "id": "weighted_ttft_p50", "unit": "ms", "direction": "lower", "target": 77, "noise_floor_pct": 3 },
-        { "id": "weighted_update_p99", "unit": "ms", "direction": "lower", "target": 22.5, "noise_floor_pct": 3 },
-        { "id": "prefill_32000", "unit": "tok/s", "direction": "higher", "target": 7050.44, "noise_floor_pct": 11.33 },
-        { "id": "prefill_64000", "unit": "tok/s", "direction": "higher", "target": 7074.25, "noise_floor_pct": 4.84 },
-        { "id": "prefill_128000", "unit": "tok/s", "direction": "higher", "target": 7010.59, "noise_floor_pct": 3 }
-      ]
+        {
+          "id": "weighted_decode",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 172.6,
+          "noise_floor_pct": 3.7
+        },
+        {
+          "id": "aggregate_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 514.8,
+          "noise_floor_pct": 5.32
+        },
+        {
+          "id": "weighted_ttft_p50",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 77,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "weighted_update_p99",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 22.5,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "prefill_32000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 7050.44,
+          "noise_floor_pct": 11.33
+        },
+        {
+          "id": "prefill_64000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 7074.25,
+          "noise_floor_pct": 4.84
+        },
+        {
+          "id": "prefill_128000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 7010.59,
+          "noise_floor_pct": 3
+        }
+      ],
+      "gating_until": "screen"
     },
     {
       "id": "flashnext_tp2_fast_pipeline_standard_delta",
@@ -487,13 +1126,57 @@
       "pipeline": "off_on",
       "evidence": "rc4_bb_on",
       "metrics": [
-        { "id": "weighted_decode", "unit": "tok/s", "direction": "higher", "target": 170.7, "noise_floor_pct": 3.7, "recorded_change_pct": 1.1 },
-        { "id": "aggregate_c8", "unit": "tok/s", "direction": "higher", "target": 518.4, "noise_floor_pct": 5.32, "recorded_change_pct": -0.7 },
-        { "id": "weighted_ttft_p50", "unit": "ms", "direction": "lower", "target": 76, "noise_floor_pct": 3 },
-        { "id": "weighted_update_p99", "unit": "ms", "direction": "lower", "target": 22, "noise_floor_pct": 3 },
-        { "id": "gain_32000", "unit": "percent", "direction": "higher", "target": 3.7, "noise_floor_pct": 11.33 },
-        { "id": "gain_64000", "unit": "percent", "direction": "higher", "target": 4.7, "noise_floor_pct": 4.84 },
-        { "id": "gain_128000", "unit": "percent", "direction": "higher", "target": 5.3, "noise_floor_pct": 3 }
+        {
+          "id": "weighted_decode",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 170.7,
+          "noise_floor_pct": 3.7,
+          "recorded_change_pct": 1.1
+        },
+        {
+          "id": "aggregate_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 518.4,
+          "noise_floor_pct": 5.32,
+          "recorded_change_pct": -0.7
+        },
+        {
+          "id": "weighted_ttft_p50",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 76,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "weighted_update_p99",
+          "unit": "ms",
+          "direction": "lower",
+          "target": 22,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "gain_32000",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 3.7,
+          "noise_floor_pct": 11.33
+        },
+        {
+          "id": "gain_64000",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 4.7,
+          "noise_floor_pct": 4.84
+        },
+        {
+          "id": "gain_128000",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 5.3,
+          "noise_floor_pct": 3
+        }
       ]
     },
     {
@@ -501,95 +1184,223 @@
       "profile": "flashnext-4card",
       "protocol": "betterbench_standard",
       "comparison": "matched_previous_release",
-      "mode": "matched",
+      "mode": "historical",
       "pipeline": "off",
       "evidence": "alpha1_tp4",
       "metrics": [
-        { "id": "weighted_decode", "unit": "tok/s", "direction": "higher", "target": null, "noise_floor_pct": null },
-        { "id": "aggregate_c8", "unit": "tok/s", "direction": "higher", "target": null, "noise_floor_pct": null },
-        { "id": "weighted_ttft_p50", "unit": "ms", "direction": "lower", "target": null, "noise_floor_pct": null },
-        { "id": "weighted_update_p99", "unit": "ms", "direction": "lower", "target": null, "noise_floor_pct": null },
-        { "id": "prefill_32000", "unit": "tok/s", "direction": "higher", "target": null, "noise_floor_pct": null },
-        { "id": "prefill_64000", "unit": "tok/s", "direction": "higher", "target": null, "noise_floor_pct": null },
-        { "id": "prefill_128000", "unit": "tok/s", "direction": "higher", "target": null, "noise_floor_pct": null }
-      ]
+        {
+          "id": "weighted_decode",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "aggregate_c8",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "weighted_ttft_p50",
+          "unit": "ms",
+          "direction": "lower",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "weighted_update_p99",
+          "unit": "ms",
+          "direction": "lower",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_32000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_64000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_128000",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": null,
+          "noise_floor_pct": null
+        }
+      ],
+      "gating_until": "matched"
     },
     {
       "id": "flashnext_tp4_weighted_prefill",
       "profile": "flashnext-4card",
       "protocol": "fixed_text",
       "comparison": "tp4_even_baseline",
-      "mode": "measured",
+      "mode": "historical",
       "pipeline": "off",
       "evidence": "tp4_measure_even",
       "about": "The weighted four-card all-reduce (BRILLIANCE_AR4_SHARD_WEIGHTS=auto, the default), fixed-text prefill against two even-split starts A1/A2 of a build before the setting existed (same protocol, same buses, 2026-11-22). Targets are the A1/A2 midpoints: a candidate below them by more than the floor fails as a regression. The gain is reported with its own verdict, not required. The candidate's startup line 'four-rank two-shot shards weighted ...' with the table and measured rates goes into the evidence. A1/A2 ran before TP4 drafting; two drafting starts D1/D2 in the same window prefilled within 0.25% of them (6,073.5 / 6,016.5 / 5,993), so drafting does not move the comparison.",
-      "baseline": { "build": "a development build before BRILLIANCE_AR4_SHARD_WEIGHTS, 2026-11-22",
-                    "shard_weights": "even (before the setting existed)",
-                    "a1_tok_s": [6092, 6032, 6010], "a2_tok_s": [6085, 6029, 5999],
-                    "within_arm_spread_pct_max": 0.6, "drift_pct": [0.12, 0.05, 0.18] },
+      "baseline": {
+        "build": "a development build before BRILLIANCE_AR4_SHARD_WEIGHTS, 2026-11-22",
+        "shard_weights": "even (before the setting existed)",
+        "a1_tok_s": [6092, 6032, 6010],
+        "a2_tok_s": [6085, 6029, 5999],
+        "within_arm_spread_pct_max": 0.6,
+        "drift_pct": [0.12, 0.05, 0.18]
+      },
       "expected_gain_pct": [5, 10],
       "claim_required": false,
       "if_level_or_lower": "Check the startup weights line first; then, if the window allows, one bracket with -Env BRILLIANCE_AR4_SHARD_WEIGHTS=off on the candidate to separate the weights from the rest of the release.",
       "metrics": [
-        { "id": "prefill_32768", "unit": "tok/s", "direction": "higher", "target": 6088.5, "noise_floor_pct": 3 },
-        { "id": "prefill_65536", "unit": "tok/s", "direction": "higher", "target": 6030.5, "noise_floor_pct": 3 },
-        { "id": "prefill_131072", "unit": "tok/s", "direction": "higher", "target": 6004.5, "noise_floor_pct": 3 }
-      ]
+        {
+          "id": "prefill_32768",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6088.5,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "prefill_65536",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6030.5,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "prefill_131072",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 6004.5,
+          "noise_floor_pct": 3
+        }
+      ],
+      "gating_until": "measured"
     },
     {
       "id": "deepseek_tp4",
       "profile": "deepseek41-4card",
       "protocol": "deepseek_probe",
       "comparison": "previous_release",
-      "mode": "screen",
+      "mode": "historical",
       "pipeline": "off",
       "evidence": "rc4_ds4",
       "metrics": [
-        { "id": "decode_c1", "unit": "tok/s", "direction": "higher", "target": 54.29, "noise_floor_pct": 13.41 },
+        {
+          "id": "decode_c1",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 54.29,
+          "noise_floor_pct": 13.41
+        },
         {
           "id": "prefill_3500",
           "unit": "tok/s",
           "direction": "higher",
           "target": 1934.59,
           "noise_floor_pct": 33.95,
-          "recorded_range": [
-            1770.43,
-            2098.76
-          ]
+          "recorded_range": [1770.43, 2098.76]
         },
-        { "id": "engine_load", "unit": "s", "direction": "lower", "target": 28.2, "noise_floor_pct": null },
-        { "id": "routed_expert_ssd_reads", "unit": "count", "direction": "lower", "target": 0, "noise_floor_pct": null },
-        { "id": "routed_expert_ssd_bytes", "unit": "bytes", "direction": "lower", "target": 0, "noise_floor_pct": null },
-        { "id": "available_host_ram_min", "unit": "GiB", "direction": "higher", "target": 89.97, "noise_floor_pct": null }
-      ]
+        {
+          "id": "engine_load",
+          "unit": "s",
+          "direction": "lower",
+          "target": 28.2,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "routed_expert_ssd_reads",
+          "unit": "count",
+          "direction": "lower",
+          "target": 0,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "routed_expert_ssd_bytes",
+          "unit": "bytes",
+          "direction": "lower",
+          "target": 0,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "available_host_ram_min",
+          "unit": "GiB",
+          "direction": "higher",
+          "target": 89.97,
+          "noise_floor_pct": null
+        }
+      ],
+      "gating_until": "screen"
     },
     {
       "id": "deepseek_tp2",
       "profile": "deepseek41-2card-oneproc",
       "protocol": "deepseek_probe",
       "comparison": "previous_release",
-      "mode": "screen",
+      "mode": "historical",
       "pipeline": "off",
       "evidence": "rc4_ds2",
       "metrics": [
-        { "id": "decode_c1", "unit": "tok/s", "direction": "higher", "target": 16.88, "noise_floor_pct": 6.05 },
+        {
+          "id": "decode_c1",
+          "unit": "tok/s",
+          "direction": "higher",
+          "target": 16.88,
+          "noise_floor_pct": 6.05
+        },
         {
           "id": "prefill_3500",
           "unit": "tok/s",
           "direction": "higher",
           "target": 251.15,
           "noise_floor_pct": 4.5,
-          "recorded_range": [
-            248.33,
-            253.98
-          ]
+          "recorded_range": [248.33, 253.98]
         },
-        { "id": "engine_load", "unit": "s", "direction": "lower", "target": 30.7, "noise_floor_pct": null },
-        { "id": "routed_expert_ssd_reads", "unit": "count", "direction": "lower", "target": 0, "noise_floor_pct": null },
-        { "id": "routed_expert_ssd_bytes", "unit": "bytes", "direction": "lower", "target": 0, "noise_floor_pct": null },
-        { "id": "available_host_ram_min", "unit": "GiB", "direction": "higher", "target": 46.49, "noise_floor_pct": null },
-        { "id": "expert_ram_store", "unit": "GiB", "direction": "record", "target": 18.16, "noise_floor_pct": null }
-      ]
+        {
+          "id": "engine_load",
+          "unit": "s",
+          "direction": "lower",
+          "target": 30.7,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "routed_expert_ssd_reads",
+          "unit": "count",
+          "direction": "lower",
+          "target": 0,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "routed_expert_ssd_bytes",
+          "unit": "bytes",
+          "direction": "lower",
+          "target": 0,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "available_host_ram_min",
+          "unit": "GiB",
+          "direction": "higher",
+          "target": 46.49,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "expert_ram_store",
+          "unit": "GiB",
+          "direction": "record",
+          "target": 18.16,
+          "noise_floor_pct": null
+        }
+      ],
+      "gating_until": "screen"
     },
     {
       "id": "flashnext_tp2_resend_cost",
@@ -600,10 +1411,34 @@
       "pipeline": "off",
       "evidence": "resend_tp2",
       "metrics": [
-        { "id": "decode_c1_cost", "unit": "percent", "direction": "lower", "target": 4, "noise_floor_pct": 3 },
-        { "id": "aggregate_c4_cost", "unit": "percent", "direction": "lower", "target": 2.2, "noise_floor_pct": 3.65 },
-        { "id": "prefill_cold_cost", "unit": "percent", "direction": "lower", "target": 1.9, "noise_floor_pct": 8.79 },
-        { "id": "prefill_warm_cost", "unit": "percent", "direction": "lower", "target": 3, "noise_floor_pct": 14.79 }
+        {
+          "id": "decode_c1_cost",
+          "unit": "percent",
+          "direction": "lower",
+          "target": 4,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "aggregate_c4_cost",
+          "unit": "percent",
+          "direction": "lower",
+          "target": 2.2,
+          "noise_floor_pct": 3.65
+        },
+        {
+          "id": "prefill_cold_cost",
+          "unit": "percent",
+          "direction": "lower",
+          "target": 1.9,
+          "noise_floor_pct": 8.79
+        },
+        {
+          "id": "prefill_warm_cost",
+          "unit": "percent",
+          "direction": "lower",
+          "target": 3,
+          "noise_floor_pct": 14.79
+        }
       ]
     },
     {
@@ -615,12 +1450,48 @@
       "pipeline": "off",
       "evidence": "resend_tp4",
       "metrics": [
-        { "id": "decode_c1_cost", "unit": "percent", "direction": "lower", "target": 3.7, "noise_floor_pct": 3 },
-        { "id": "aggregate_c4_cost", "unit": "percent", "direction": "lower", "target": 5.5, "noise_floor_pct": 3.18 },
-        { "id": "aggregate_c8_cost", "unit": "percent", "direction": "lower", "target": 4.1, "noise_floor_pct": 3 },
-        { "id": "prefill_cold_cost", "unit": "percent", "direction": "lower", "target": 7.1, "noise_floor_pct": 19.24 },
-        { "id": "prefill_warm_cost", "unit": "percent", "direction": "lower", "target": 9.3, "noise_floor_pct": 17.3 },
-        { "id": "prefill_2048_cost", "unit": "percent", "direction": "lower", "target": 7.6, "noise_floor_pct": 22.87 }
+        {
+          "id": "decode_c1_cost",
+          "unit": "percent",
+          "direction": "lower",
+          "target": 3.7,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "aggregate_c4_cost",
+          "unit": "percent",
+          "direction": "lower",
+          "target": 5.5,
+          "noise_floor_pct": 3.18
+        },
+        {
+          "id": "aggregate_c8_cost",
+          "unit": "percent",
+          "direction": "lower",
+          "target": 4.1,
+          "noise_floor_pct": 3
+        },
+        {
+          "id": "prefill_cold_cost",
+          "unit": "percent",
+          "direction": "lower",
+          "target": 7.1,
+          "noise_floor_pct": 19.24
+        },
+        {
+          "id": "prefill_warm_cost",
+          "unit": "percent",
+          "direction": "lower",
+          "target": 9.3,
+          "noise_floor_pct": 17.3
+        },
+        {
+          "id": "prefill_2048_cost",
+          "unit": "percent",
+          "direction": "lower",
+          "target": 7.6,
+          "noise_floor_pct": 22.87
+        }
       ]
     },
     {
@@ -632,9 +1503,33 @@
       "pipeline": "off",
       "evidence": "phase3_wire",
       "metrics": [
-        { "id": "gain_32768", "unit": "percent", "direction": "higher", "target": 9.5, "noise_floor_pct": 7.23, "second_recorded_value": 11.7, "second_noise_floor_pct": 11.33 },
-        { "id": "gain_65536", "unit": "percent", "direction": "higher", "target": 9.9, "noise_floor_pct": 7.35, "second_recorded_value": 9.9, "second_noise_floor_pct": 4.84 },
-        { "id": "gain_131072", "unit": "percent", "direction": "higher", "target": 9.4, "noise_floor_pct": 7.31, "second_recorded_value": 11.4, "second_noise_floor_pct": 3 }
+        {
+          "id": "gain_32768",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 9.5,
+          "noise_floor_pct": 7.23,
+          "second_recorded_value": 11.7,
+          "second_noise_floor_pct": 11.33
+        },
+        {
+          "id": "gain_65536",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 9.9,
+          "noise_floor_pct": 7.35,
+          "second_recorded_value": 9.9,
+          "second_noise_floor_pct": 4.84
+        },
+        {
+          "id": "gain_131072",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 9.4,
+          "noise_floor_pct": 7.31,
+          "second_recorded_value": 11.4,
+          "second_noise_floor_pct": 3
+        }
       ]
     },
     {
@@ -652,10 +1547,7 @@
           "direction": "higher",
           "target": 0,
           "noise_floor_pct": 9.32,
-          "recorded_range": [
-            6.4,
-            8.4
-          ]
+          "recorded_range": [6.4, 8.4]
         },
         {
           "id": "decode_c8_per_stream_gain",
@@ -663,14 +1555,29 @@
           "direction": "higher",
           "target": 0,
           "noise_floor_pct": 51.1,
-          "recorded_range": [
-            14.5,
-            18.7
-          ]
+          "recorded_range": [14.5, 18.7]
         },
-        { "id": "prefill_32000_gain", "unit": "percent", "direction": "higher", "target": 0, "noise_floor_pct": 11.33 },
-        { "id": "prefill_64000_gain", "unit": "percent", "direction": "higher", "target": 0, "noise_floor_pct": 4.84 },
-        { "id": "prefill_128000_gain", "unit": "percent", "direction": "higher", "target": 0, "noise_floor_pct": 3 }
+        {
+          "id": "prefill_32000_gain",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 0,
+          "noise_floor_pct": 11.33
+        },
+        {
+          "id": "prefill_64000_gain",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 0,
+          "noise_floor_pct": 4.84
+        },
+        {
+          "id": "prefill_128000_gain",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 0,
+          "noise_floor_pct": 3
+        }
       ]
     },
     {
@@ -682,8 +1589,20 @@
       "pipeline": "off",
       "evidence": "alpha3_drafting",
       "metrics": [
-        { "id": "decode_c1_per_stream_gain", "unit": "percent", "direction": "higher", "target": 12.9, "noise_floor_pct": 4.5 },
-        { "id": "aggregate_c8_gain", "unit": "percent", "direction": "higher", "target": 7.9, "noise_floor_pct": 5.3 }
+        {
+          "id": "decode_c1_per_stream_gain",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 12.9,
+          "noise_floor_pct": 4.5
+        },
+        {
+          "id": "aggregate_c8_gain",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 7.9,
+          "noise_floor_pct": 5.3
+        }
       ]
     },
     {
@@ -695,15 +1614,70 @@
       "pipeline": "off",
       "evidence": "alpha3_ngram_warm",
       "metrics": [
-        { "id": "prefill_gain_22751", "unit": "ratio", "direction": "higher", "target": 5.3, "noise_floor_pct": null },
-        { "id": "prefill_gain_6004", "unit": "ratio", "direction": "higher", "target": 5.1, "noise_floor_pct": null },
-        { "id": "prefill_gain_21830", "unit": "ratio", "direction": "higher", "target": 5.6, "noise_floor_pct": null },
-        { "id": "prefill_gain_45283", "unit": "ratio", "direction": "higher", "target": 5.0, "noise_floor_pct": null },
-        { "id": "decode_c1_per_stream_gain", "unit": "percent", "direction": "higher", "target": 11.8, "noise_floor_pct": null },
-        { "id": "aggregate_c8_gain", "unit": "percent", "direction": "higher", "target": 98, "noise_floor_pct": null },
-        { "id": "startup_delta", "unit": "s", "direction": "lower", "target": 18.7, "noise_floor_pct": null },
-        { "id": "cold_tp2_table_read", "unit": "s", "direction": "record", "target": 18.9, "noise_floor_pct": null, "recorded_range": [18.9, 21.0] },
-        { "id": "warm_tp2_table_read", "unit": "s", "direction": "record", "target": 6.0, "noise_floor_pct": null }
+        {
+          "id": "prefill_gain_22751",
+          "unit": "ratio",
+          "direction": "higher",
+          "target": 5.3,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_gain_6004",
+          "unit": "ratio",
+          "direction": "higher",
+          "target": 5.1,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_gain_21830",
+          "unit": "ratio",
+          "direction": "higher",
+          "target": 5.6,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "prefill_gain_45283",
+          "unit": "ratio",
+          "direction": "higher",
+          "target": 5.0,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "decode_c1_per_stream_gain",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 11.8,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "aggregate_c8_gain",
+          "unit": "percent",
+          "direction": "higher",
+          "target": 98,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "startup_delta",
+          "unit": "s",
+          "direction": "lower",
+          "target": 18.7,
+          "noise_floor_pct": null
+        },
+        {
+          "id": "cold_tp2_table_read",
+          "unit": "s",
+          "direction": "record",
+          "target": 18.9,
+          "noise_floor_pct": null,
+          "recorded_range": [18.9, 21.0]
+        },
+        {
+          "id": "warm_tp2_table_read",
+          "unit": "s",
+          "direction": "record",
+          "target": 6.0,
+          "noise_floor_pct": null
+        }
       ]
     },
     {
@@ -715,7 +1689,13 @@
       "pipeline": "off",
       "evidence": "alpha3_ngram_warm",
       "metrics": [
-        { "id": "table_read", "unit": "s", "direction": "record", "target": 11, "noise_floor_pct": null }
+        {
+          "id": "table_read",
+          "unit": "s",
+          "direction": "record",
+          "target": 11,
+          "noise_floor_pct": null
+        }
       ]
     }
   ],
@@ -723,20 +1703,9 @@
     "alpha4_default_prefill_dip": {
       "profile": "flashnext-2card",
       "case": "flashnext_tp2_default_prefill",
-      "prompt_tokens": [
-        32768,
-        65536,
-        131072
-      ],
-      "alpha4_tok_s": [
-        6118,
-        6048,
-        5955
-      ],
-      "published_loss_range_pct": [
-        1.6,
-        2.8
-      ],
+      "prompt_tokens": [32768, 65536, 131072],
+      "alpha4_tok_s": [6118, 6048, 5955],
+      "published_loss_range_pct": [1.6, 2.8],
       "evidence": "alpha4_safe",
       "extra_regression_allowance_pct": 0
     },
@@ -760,37 +1729,159 @@
     }
   },
   "metrics": [
-    { "id": "protocol_evidence_verified", "better": "higher", "target": 1, "noise_floor_pct": 0, "unit": "check" },
-    { "id": "flashnext_tp2_default_prefill.prefill_32768", "better": "higher", "target": 5944.33, "noise_floor_pct": 3.58, "unit": "tok/s" },
-    { "id": "flashnext_tp2_default_prefill.prefill_65536", "better": "higher", "target": 5878.23, "noise_floor_pct": 3, "unit": "tok/s" },
-    { "id": "flashnext_tp2_default_prefill.prefill_131072", "better": "higher", "target": 5857.42, "noise_floor_pct": 3, "unit": "tok/s" },
-    { "id": "flashnext_tp2_default_decode.output_c8", "better": "higher", "target": 559.36, "noise_floor_pct": 3, "unit": "tok/s" },
-    { "id": "flashnext_tp2_default_decode.client_ttft_p50_c8", "better": "lower", "target": 97.18, "noise_floor_pct": 4.97, "unit": "ms" },
-    { "id": "flashnext_tp2_default_decode.client_ttft_p99_c8", "better": "lower", "target": 135.29, "noise_floor_pct": 3, "unit": "ms" },
-    { "id": "flashnext_tp2_fast_prefill.prefill_32768", "better": "higher", "target": 6758.13, "noise_floor_pct": 5.37, "unit": "tok/s" },
-    { "id": "flashnext_tp2_fast_prefill.prefill_65536", "better": "higher", "target": 6677.71, "noise_floor_pct": 6.32, "unit": "tok/s" },
-    { "id": "flashnext_tp2_fast_prefill.prefill_131072", "better": "higher", "target": 6632.15, "noise_floor_pct": 3.51, "unit": "tok/s" },
-    { "id": "flashnext_tp2_fast_standard.verdict_pass", "better": "higher", "target": 1, "noise_floor_pct": 0, "unit": "check" },
-    { "id": "flashnext_tp2_exact_pipeline_prefill.prefill_32768", "better": "higher", "target": 6629.98, "noise_floor_pct": 3.58, "unit": "tok/s" },
-    { "id": "flashnext_tp2_exact_pipeline_prefill.prefill_65536", "better": "higher", "target": 6549.89, "noise_floor_pct": 3, "unit": "tok/s" },
-    { "id": "flashnext_tp2_exact_pipeline_prefill.prefill_131072", "better": "higher", "target": 6528.81, "noise_floor_pct": 3, "unit": "tok/s" },
-    { "id": "flashnext_tp2_exact_pipeline_gain.verdict_pass", "better": "higher", "target": 1, "noise_floor_pct": 0, "unit": "check" },
-    { "id": "flashnext_tp2_exact_pipeline_decode.output_c8", "better": "higher", "target": 554.88, "noise_floor_pct": 3, "unit": "tok/s" },
-    { "id": "flashnext_tp2_exact_pipeline_decode.client_ttft_p50_c8", "better": "lower", "target": 96.04, "noise_floor_pct": 4.97, "unit": "ms" },
-    { "id": "flashnext_tp2_exact_pipeline_decode.client_ttft_p99_c8", "better": "lower", "target": 132.93, "noise_floor_pct": 3, "unit": "ms" },
-    { "id": "flashnext_tp2_exact_pipeline_decode_screen.verdict_pass", "better": "higher", "target": 1, "noise_floor_pct": 0, "unit": "check" },
-    { "id": "flashnext_tp2_fast_pipeline_prefill.prefill_32768", "better": "higher", "target": 7149.76, "noise_floor_pct": 5.37, "unit": "tok/s" },
-    { "id": "flashnext_tp2_fast_pipeline_prefill.prefill_65536", "better": "higher", "target": 7064.61, "noise_floor_pct": 6.32, "unit": "tok/s" },
-    { "id": "flashnext_tp2_fast_pipeline_prefill.prefill_131072", "better": "higher", "target": 7004.77, "noise_floor_pct": 3.51, "unit": "tok/s" },
-    { "id": "flashnext_tp2_fast_pipeline_gain.verdict_pass", "better": "higher", "target": 1, "noise_floor_pct": 0, "unit": "check" },
-    { "id": "flashnext_tp2_fast_pipeline_standard.verdict_pass", "better": "higher", "target": 1, "noise_floor_pct": 0, "unit": "check" },
-    { "id": "flashnext_tp4_standard.verdict_pass", "better": "higher", "target": 1, "noise_floor_pct": 0, "unit": "check" },
-    { "id": "flashnext_tp4_weighted_prefill.prefill_32768", "better": "higher", "target": 6088.5, "noise_floor_pct": 3, "unit": "tok/s" },
-    { "id": "flashnext_tp4_weighted_prefill.prefill_65536", "better": "higher", "target": 6030.5, "noise_floor_pct": 3, "unit": "tok/s" },
-    { "id": "flashnext_tp4_weighted_prefill.prefill_131072", "better": "higher", "target": 6004.5, "noise_floor_pct": 3, "unit": "tok/s" },
-    { "id": "deepseek_tp4.verdict_pass", "better": "higher", "target": 1, "noise_floor_pct": 0, "unit": "check" },
-    { "id": "deepseek_tp2.verdict_pass", "better": "higher", "target": 1, "noise_floor_pct": 0, "unit": "check" },
-    { "id": "deepseek_tp4.zero_routed_expert_reads", "better": "higher", "target": 1, "noise_floor_pct": 0, "unit": "check" },
-    { "id": "deepseek_tp2.zero_routed_expert_reads", "better": "higher", "target": 1, "noise_floor_pct": 0, "unit": "check" }
+    {
+      "id": "protocol_evidence_verified",
+      "better": "higher",
+      "target": 1,
+      "noise_floor_pct": 0,
+      "unit": "check"
+    },
+    {
+      "id": "g6_040_tp2.decode_weighted",
+      "better": "higher",
+      "target": 233.8,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp2.aggregate_c8",
+      "better": "higher",
+      "target": 546.6,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp2.ttft_p50_ms",
+      "better": "lower",
+      "target": 77.0,
+      "noise_floor_pct": 3.0,
+      "unit": "ms"
+    },
+    {
+      "id": "g6_040_tp2.update_p99_ms",
+      "better": "lower",
+      "target": 17.2,
+      "noise_floor_pct": 3.0,
+      "unit": "ms"
+    },
+    {
+      "id": "g6_040_tp2.prefill_2000",
+      "better": "higher",
+      "target": 5470.7,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp2.prefill_8000",
+      "better": "higher",
+      "target": 6343.2,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp2.prefill_16000",
+      "better": "higher",
+      "target": 6431.6,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp2.prefill_32000",
+      "better": "higher",
+      "target": 5991.7,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp2.prefill_64000",
+      "better": "higher",
+      "target": 6024.6,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp2.prefill_128000",
+      "better": "higher",
+      "target": 5955.7,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp4.decode_weighted",
+      "better": "higher",
+      "target": 265.0,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp4.c1",
+      "better": "higher",
+      "target": 234.7,
+      "noise_floor_pct": 3.89,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp4.aggregate_c8",
+      "better": "higher",
+      "target": 537.5,
+      "noise_floor_pct": 9.51,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp4.ttft_p50_ms",
+      "better": "lower",
+      "target": 76.0,
+      "noise_floor_pct": 3.0,
+      "unit": "ms"
+    },
+    {
+      "id": "g6_040_tp4.update_p99_ms",
+      "better": "lower",
+      "target": 14.8,
+      "noise_floor_pct": 3.0,
+      "unit": "ms"
+    },
+    {
+      "id": "g6_040_tp4.prefill_2000",
+      "better": "higher",
+      "target": 3983.9,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp4.prefill_8000",
+      "better": "higher",
+      "target": 5367.6,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp4.prefill_16000",
+      "better": "higher",
+      "target": 5849.8,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp4.prefill_32000",
+      "better": "higher",
+      "target": 4856.8,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp4.prefill_64000",
+      "better": "higher",
+      "target": 4877.9,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    },
+    {
+      "id": "g6_040_tp4.prefill_128000",
+      "better": "higher",
+      "target": 4923.7,
+      "noise_floor_pct": 3.0,
+      "unit": "tok/s"
+    }
   ]
 }

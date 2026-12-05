@@ -12,10 +12,12 @@ include_guard(GLOBAL)
 
 # Brilliance's own release: what the package name carries. The project() version stays radiance's,
 # the release this tree was taken from.
-set(BRILLIANCE_VERSION "0.3.4" CACHE INTERNAL "Brilliance's release")
+set(BRILLIANCE_VERSION "0.4.0-rc1" CACHE INTERNAL "Brilliance's release")
 # The upstream revision the port is on, as `git describe --tags` names it, and its commit; an upstream
 # merge moves it. Since the merge of upstream's main at 855c1b07 (2026-11-28) it is past v2.3.0.
-set(BRILLIANCE_UPSTREAM "v2.4.1 fe12b49a610b6b7f57f747a84369441a258fabe3" CACHE INTERNAL
+# Since the 2.6.0 merge: v2.6.0 plus upstream's docs-only commit on top of it (9daa52a9), which
+# the merge took, so RADIANCE-README.md and docs/ are that commit's.
+set(BRILLIANCE_UPSTREAM "v2.6.0-1-g9daa52a9 9daa52a91e309dd98982d2e9cb3209eae2bbc734" CACHE INTERNAL
     "the upstream tag and commit Brilliance is pinned to")
 
 # An install goes to Program Files\Brilliance unless the configure named a prefix; CMake's own
@@ -95,7 +97,8 @@ include_directories(AFTER "${CMAKE_SOURCE_DIR}/win")
 add_library(brl_os STATIC "${CMAKE_SOURCE_DIR}/win/os/os_win32.cpp"
                           "${CMAKE_SOURCE_DIR}/win/os/gpu_win32.cpp"
                           "${CMAKE_SOURCE_DIR}/win/os/service_win32.cpp")
-target_link_libraries(brl_os PUBLIC brl_compat advapi32 shell32 ole32 rstrtmgr psapi gdi32 pdh)
+target_link_libraries(brl_os PUBLIC brl_compat advapi32 shell32 ole32 rstrtmgr psapi gdi32 pdh
+                      synchronization)
 target_compile_features(brl_os PRIVATE cxx_std_20)
 # Every target from here on -- the core, the tools, the tests, every plugin -- links both.
 link_libraries(brl_compat brl_os)
@@ -473,10 +476,9 @@ function(brl_windows_finalize)
   # THE LICENCES OF WHAT THE WINDOWS BUILD ADDS (win/licenses): LLVM's for libomp.dll, the terms the
   # VC++ runtime is distributed under, and where the FFmpeg DLLs' source is.
   install(DIRECTORY "${CMAKE_SOURCE_DIR}/win/licenses/" DESTINATION share/doc/radiance/third_party)
-  # radiance-exl3: the EXL3 plugins the package ships (plugin/exl3i and the architectures over it)
-  # compile in its decode, a transcription of exllamav3's (MIT). NOTICE names both but does not carry
-  # the MIT text; upstream 2.4.0 removed exl3/, whose NOTICE did, so win/licenses/radiance-exl3.NOTICE
-  # (installed with that directory above) keeps radiance-exl3's notice and exllamav3's MIT text.
+  # radiance-exl3: upstream's NOTICE names it (and exllamav3, MIT) for the out-of-tree exl3i plugin;
+  # since 2.5.0 no EXL3 plugin is built here, but win/licenses/radiance-exl3.NOTICE (installed with
+  # that directory above) keeps radiance-exl3's notice and exllamav3's MIT text, which NOTICE lacks.
   # THE WINDOWS CONTRACT TESTS (win/tests), beside the tree's own; before the pass below, so their
   # executables get the manifest and the runtime DLLs too.
   if(RAD_BUILD_TESTS AND TARGET radiance)

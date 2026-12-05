@@ -1,0 +1,46 @@
+# Brilliance profile: Qwen4-35B-A3B IQ4R-V4 + DFlash2 on ONE Radeon AI PRO R9700 with a FIXED draft
+# window: DFlash2 drafts 7 tokens every step. The repeatable arm of qwen4-35b-1card-df2: under
+# draft-window adaptive the drafts a step carries follow the measured step cost, so greedy text can
+# differ run to run where two tokens nearly tie; fixed does not depend on timing. Use it for greedy
+# identity checks (DFlash2 on against qwen4-35b-1card-df2-nodraft) and as the fixed-depth arm of a
+# speed comparison (upstream, Linux, one R9700: 255-260 tok/s mean single-stream decode against 272
+# adaptive).
+# Every other setting is qwen4-35b-1card-df2's (checkpoint-draft-window included: a prefix hit
+# restores the drafter's window; greedy output bit-identical with it on and off, 2026-12-05).
+# Checked on Windows (2026-12-05, Brilliance 0.4.0): loads, every greedy check answers, repeats
+# bit-identical, the same on two different cards; DFlash2 acceptance about 30% on the checked prompts.
+#
+# Memory (estimates; qwen4-35b-1card-df2 has the details): the card about 20.8 GiB of weights plus the
+# KV cache and the drafter's window cache; the n-gram table read from the file (ngram-placement: disk);
+# pinned about 3-5 GiB of the about 97.7 GiB one process with one card may pin; 7.0 GiB of private host
+# memory per server (measured 2026-12-05; one card keeps HIP's virtual memory on, so VRAM is not charged
+# to the process's commit as it is at two cards), plus up to 19 GiB of the table in the file cache.
+#
+#   .\serve.ps1 qwen4-35b-1card-df2-fixed -Bus 3
+#
+# The model file: davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2 on Hugging Face (revision 7cec5d62),
+# qwen4-35b-a3b-iq4r-v4-df2.rad, 39.85 GiB (42,790,420,480 bytes), SHA-256
+# 4c352ed3c09b60c9f5846059f29b21cf05da381ecc34822845ef3a1cf98924d1. Point `model:` at where it is.
+#
+# Loopback only and no key. To serve the local network: .\serve.ps1 qwen4-35b-1card-df2-fixed -Bus 3
+# -Listen 0.0.0.0 -ApiKey env:NAME (or -ApiKey off), and allow the port for the private network only.
+server:
+  host: 127.0.0.1
+  port: 8000
+memory:
+  gpu-headroom-mib: 768
+scheduler:
+  load-timeout: 600s
+models:
+  qwen4-35b-a3b:
+    model: D:/models/hf/davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4-DFlash2/qwen4-35b-a3b-iq4r-v4-df2.rad
+    tp: 1
+    max-num-seqs: 4
+    max-model-len: 200000
+    kv-cache-dtype: i8
+    prefix-cache-mib: 2048
+    checkpoint-slots: 32
+    num-speculative-tokens: 7
+    draft-window: fixed
+    checkpoint-draft-window: true
+    ngram-placement: disk

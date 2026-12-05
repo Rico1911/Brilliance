@@ -37,6 +37,7 @@
 #include <atomic>
 #include <chrono>
 #include <iterator>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -49,9 +50,13 @@ namespace server {
 /* The scheduler's snapshot in the server's terms (SchedulerBridge::metrics). */
 inline SchedMetrics bridge_metrics(const rad::SchedMetrics& m) {
     SchedMetrics o;
+    static_cast<rad::SchedMetricsCommon&>(o) = m;
+    if (o.draft_depth_seen > SchedMetrics::MAX_DRAFT_POS)
+        o.draft_depth_seen = SchedMetrics::MAX_DRAFT_POS;
+
     o.waiting = m.queue_depth;
-    o.running = m.running;
     o.preempted = m.preempted_waiting;
+    o.total_requests = m.admitted;
 
     /* KV utilisation is the maximum over groups, not the mean: a hybrid model's attention
      * and linear-state groups have different geometries (spec §7.2) and exhausting either
@@ -89,107 +94,21 @@ inline SchedMetrics bridge_metrics(const rad::SchedMetrics& m) {
         if (o.kv_tokens_max == 0 || t < o.kv_tokens_max) o.kv_tokens_max = t;
     }
 
-    /* KV streaming's totals are not per group, so they pass through. */
-    o.kv_resident_blocks = m.kv_resident_blocks;
-    o.kv_stream_misses = m.kv_stream_misses;
-    o.kv_stream_bytes_in = m.kv_stream_bytes_in;
-
     /* vLLM's gpu_prefix_cache_hit_rate means attention caching. The linear-checkpoint hit
      * rate has a different granularity (spec §7.3) and is reported separately, not averaged
      * in. */
     o.prefix_hit_rate = m.attn_hit_rate;
     o.prefix_queries = m.prompt_tokens;
-    o.prefix_evictions = m.prefix_evictions;
     /* What only the cache holds (SchedMetrics::prefix_held_tokens), clamped to the pool's
      * used figure: the two are counted at different moments in a step, and cached > used
      * would show a negative live share. */
     o.kv_tokens_cached = std::min(m.prefix_held_tokens, o.kv_tokens_used);
-    o.prefix_ckpt_evictions = m.prefix_ckpt_evictions;
-    o.prefix_ckpt_retired = m.prefix_ckpt_retired;
-    o.prefix_ckpt_lru = m.prefix_ckpt_lru;
-    o.prefix_ckpt_refused = m.prefix_ckpt_refused;
-    o.hit_cut_no_snapshot = m.hit_cut_no_snapshot;
-    o.hit_cut_window = m.hit_cut_window;
-    o.hit_cut_adopt = m.hit_cut_adopt;
-    o.hit_cut_resumed_below = m.hit_cut_resumed_below;
-    o.prefix_restore_cuts = m.prefix_restore_cuts;
-    o.hit_cut_tokens = m.hit_cut_tokens;
-    o.prefix_expired = m.prefix_expired;
-    o.prefix_ckpt_expired = m.prefix_ckpt_expired;
-    o.prefix_released = m.prefix_released;
-    o.prefix_ckpt_released = m.prefix_ckpt_released;
 
+    o.linear_hit_rate = m.linear_hit_rate;
     o.prefill_tps = m.prefill_tps;
     o.decode_tps = m.decode_tps;
     o.draft_acceptance = m.draft_acceptance;
-    o.draft_ceiling = m.draft_ceiling;
-    o.prefill_tokens = m.prefill_tokens;   o.decode_tokens = m.decode_tokens;
-    o.draft_tokens = m.draft_tokens;       o.draft_accepted = m.draft_accepted;
-    o.draft_refills = m.draft_refills;     o.draft_refill_tokens = m.draft_refill_tokens;
-    o.window_seed_failures = m.window_seed_failures;
-    o.draft_window_stale_ckpts = m.draft_window_stale_ckpts;
-    o.draft_gated_steps = m.draft_gated_steps;
-    o.draft_acc_gated_steps = m.draft_acc_gated_steps;
-    o.draft_reach_declined_steps = m.draft_reach_declined_steps;
-    o.draft_spec_off_seqs = m.draft_spec_off_seqs;
-    o.lookup_proposals = m.lookup_proposals;     o.lookup_held = m.lookup_held;
-    o.lookup_held_drafts = m.lookup_held_drafts; o.lookup_held_hits = m.lookup_held_hits;
-    o.suffix_steps = m.suffix_steps;             o.suffix_rows = m.suffix_rows;
-    o.suffix_accepted = m.suffix_accepted;
-    o.draft_zero_cycles = m.draft_zero_cycles;   o.draft_probe_cycles = m.draft_probe_cycles;
-    o.draft_zero_moves = m.draft_zero_moves;
-    o.hybrid_lookup = m.hybrid_lookup;           o.hybrid_head = m.hybrid_head;
-    o.hybrid_unahead = m.hybrid_unahead;
-    o.linear_hit_rate = m.linear_hit_rate;
-    o.attn_cached_tokens = m.attn_cached_tokens;
-    o.linear_cached_tokens = m.linear_cached_tokens;
-    o.checkpoints_written = m.checkpoints_written;
-    o.draft_depth_seen = m.draft_depth_seen;
-    if (o.draft_depth_seen > SchedMetrics::MAX_DRAFT_POS)
-        o.draft_depth_seen = SchedMetrics::MAX_DRAFT_POS;
-    for (int j = 0; j < o.draft_depth_seen; ++j) {
-        o.draft_pos_reached [j] = m.draft_pos_reached [j];
-        o.draft_pos_accepted[j] = m.draft_pos_accepted[j];
-    }
-    o.draft_adaptive = m.draft_adaptive;
     o.draft_depth_adaptive = m.draft_depth_adaptive;
-    for (size_t d = 0;
-         d < std::size(m.draft_verify_depth) && d < std::size(o.draft_verify_depth); ++d)
-        o.draft_verify_depth[d] = m.draft_verify_depth[d];
-    o.preemptions = m.preemptions;
-    o.preempt_forced = m.preempt_forced;
-    o.total_requests = m.admitted;
-    o.steps = m.steps;
-    o.steps_prefill = m.steps_prefill;  o.steps_mixed = m.steps_mixed;
-    o.steps_decode = m.steps_decode;
-    o.steps_ahead = m.steps_ahead;
-    o.ahead_refused_waiting = m.ahead_refused_waiting;
-    o.ahead_refused_held = m.ahead_refused_held;
-    o.ahead_refused_mid_prompt = m.ahead_refused_mid_prompt;
-    o.ahead_refused_grammar = m.ahead_refused_grammar;
-    o.ahead_refused_suffix_hot = m.ahead_refused_suffix_hot;
-    o.ahead_refused_ends_every = m.ahead_refused_ends_every;
-    o.ahead_refused_kv = m.ahead_refused_kv;
-    o.prefill_chunks_capped = m.prefill_chunks_capped;
-    o.steps_held = m.steps_held;
-    o.steps_sliced = m.steps_sliced;
-    o.substeps = m.substeps;
-    o.mixed_step_target_steps = m.mixed_step_target_steps;
-    o.mixed_step_target_misses = m.mixed_step_target_misses;
-    o.mixed_step_target_prefill_cap = m.mixed_step_target_prefill_cap;
-    o.decode_rows_unspeculated = m.decode_rows_unspeculated;
-    for (int i = 0; i < (int)std::size(m.loras) && i < (int)std::size(o.loras); ++i) {
-        o.loras[i].requests      = m.loras[i].requests;
-        o.loras[i].prompt_tokens = m.loras[i].prompt_tokens;
-        o.loras[i].output_tokens = m.loras[i].output_tokens;
-        o.loras[i].running       = m.loras[i].running;
-    }
-    o.step_ns = m.step_ns;  o.step_ns_decode = m.step_ns_decode;
-    o.step_ns_decode_best = m.step_ns_decode_best;
-    o.step_ns_decode_recent = m.step_ns_decode_recent;
-    o.step_open_phase = m.step_open_phase;  o.step_open_ns = m.step_open_ns;
-    o.encode_items = m.encode_items;      o.encode_patches = m.encode_patches;
-    o.encode_ns = m.encode_ns;            o.encode_pending = m.encode_pending;
     return o;
 }
 
@@ -233,9 +152,18 @@ public:
             (*ids)[i] = ps[i]->id;
             sinks[i] = ps[i]->sink;
         }
+        {
+            std::lock_guard<std::mutex> lk(labels_mu_);
+            for (size_t i = 0; i < n; ++i)
+                if (!ps[i]->session_label.empty()) labels_[(*ids)[i]] = ps[i]->session_label;
+        }
         s_->add_all(ps.data(), n, rc.data());
         for (size_t i = 0; i < n; ++i) {
             if (rc[i] >= 0) continue;
+            {
+                std::lock_guard<std::mutex> lk(labels_mu_);
+                labels_.erase((*ids)[i]);
+            }
             RAD_WARN("server: scheduler refused request %llu: %s",
                      (unsigned long long)(*ids)[i], rad_strerror(rc[i]));
             (*ids)[i] = 0;
@@ -246,7 +174,11 @@ public:
     }
 
     void cancel(uint64_t id) override { s_->cancel(id); }
-    void reap(uint64_t id) override { s_->reap(id); }
+    void reap(uint64_t id) override {
+        s_->reap(id);
+        std::lock_guard<std::mutex> lk(labels_mu_);
+        labels_.erase(id);
+    }
 
     int64_t reset_prefix_cache() override { return s_->reset_prefix_cache(); }
     int64_t max_in_flight() const override { return s_->max_in_flight(); }
@@ -370,6 +302,13 @@ public:
             o.decode_tps      = r.decode_tps;
             out->push_back(std::move(o));
         }
+        {
+            std::lock_guard<std::mutex> lk(labels_mu_);
+            for (RequestStat& o : *out) {
+                auto it = labels_.find(o.id);
+                if (it != labels_.end()) o.session_id = it->second;
+            }
+        }
         return n;
     }
 
@@ -387,6 +326,8 @@ private:
     /* Ids start at 1: zero is the "no request" value the sink and the metrics use. */
     std::atomic<uint64_t> next_{1};
     std::function<std::vector<std::string>()> lora_names_;
+    mutable std::mutex                        labels_mu_;
+    std::unordered_map<uint64_t, std::string> labels_;
 };
 
 /* ================================================================== text */
@@ -418,6 +359,18 @@ public:
         if (st < 0) {
             /* The caller answers 400 on an empty result. A partial tokenisation would silently
              * serve a different prompt. */
+            RAD_WARN("server: tokenise failed: %s", rad_strerror(st));
+            out.clear();
+        }
+        return out;
+    }
+
+    std::vector<int32_t> encode_no_special_spans(
+        const std::string& text, bool add_special,
+        const std::vector<std::pair<size_t, size_t>>& no_special_spans) const override {
+        std::vector<int32_t> out;
+        int st = tok_.encode_no_special_spans(text, out, add_special, no_special_spans);
+        if (st < 0) {
             RAD_WARN("server: tokenise failed: %s", rad_strerror(st));
             out.clear();
         }
@@ -710,6 +663,7 @@ public:
         const bool doc = !opt.json_schema.empty();
 
         out->prompt            = std::move(p.prompt);
+        out->input_spans       = std::move(p.input_spans);
         out->additional_stops  = std::move(p.additional_stops);
         out->generation_prompt = p.generation_prompt;
         out->preserved_tokens  = declared_ ? chat_format_markers(f) : p.preserved_tokens;
@@ -739,6 +693,7 @@ public:
             std::lock_guard<std::mutex> lk(built_mu_);
             const auto it = built_.find(built_key);
             if (it != built_.end()) {
+                built_lru_.splice(built_lru_.begin(), built_lru_, it->second.lru_it);
                 const BuiltCall& b = it->second;
                 out->grammar           = b.grammar;
                 out->grammar_lazy      = b.grammar_lazy;
@@ -811,9 +766,39 @@ public:
             b.think_close       = out->think_close;
             b.think_frame       = out->think_frame;
             b.think_starts_open = out->think_starts_open;
-            std::lock_guard<std::mutex> lk(built_mu_);
-            if (built_.size() >= 32) built_.clear();
-            built_.emplace(std::move(built_key), std::move(b));
+            size_t entry_bytes = built_key.size() + b.grammar.size() +
+                                 b.think_open.size() + b.think_close.size() + b.think_frame.size();
+            for (const auto& tr : b.triggers) entry_bytes += tr.value.size();
+            b.bytes = entry_bytes;
+            if (entry_bytes <= kMaxBuiltBytes) {
+                std::lock_guard<std::mutex> lk(built_mu_);
+                auto it = built_.find(built_key);
+                if (it != built_.end()) {
+                    auto lru_it = it->second.lru_it;
+                    const size_t old_bytes = it->second.bytes;
+                    it->second = std::move(b);
+                    it->second.lru_it = lru_it;
+                    built_bytes_ = (built_bytes_ >= old_bytes ? built_bytes_ - old_bytes : 0) + entry_bytes;
+                    built_lru_.splice(built_lru_.begin(), built_lru_, lru_it);
+                } else {
+                    BuiltLru node(1, nullptr);  /* pre-allocate LRU node for strong exception safety */
+                    auto ins = built_.emplace(std::move(built_key), std::move(b));
+                    *node.begin() = &ins.first->first;
+                    built_lru_.splice(built_lru_.begin(), node);
+                    ins.first->second.lru_it = built_lru_.begin();
+                    built_bytes_ += entry_bytes;
+                }
+                while (built_lru_.size() > 1 &&
+                       (built_lru_.size() > kMaxBuiltEntries || built_bytes_ > kMaxBuiltBytes)) {
+                    const std::string* victim_key = built_lru_.back();
+                    built_lru_.pop_back();
+                    auto vit = built_.find(*victim_key);
+                    if (vit == built_.end()) continue;
+                    built_bytes_ = (built_bytes_ >= vit->second.bytes)
+                                       ? (built_bytes_ - vit->second.bytes) : 0;
+                    built_.erase(vit);
+                }
+            }
         }
         return RAD_OK;
     }
@@ -824,6 +809,10 @@ private:
     static constexpr int kTriggerWord = 1;
 
     /* What one (tools, schema, options) build produced; see apply(). */
+    using BuiltLru = std::list<const std::string*>;
+    static constexpr size_t kMaxBuiltEntries = 256;
+    static constexpr size_t kMaxBuiltBytes   = 64ull << 20;
+
     struct BuiltCall {
         std::string grammar;
         bool grammar_lazy = false;
@@ -831,7 +820,11 @@ private:
         std::shared_ptr<IReplyParser> parser;
         std::string think_open, think_close, think_frame;
         bool think_starts_open = false;
+        size_t bytes = 0;
+        BuiltLru::iterator lru_it;
     };
+
+    using BuiltMap = std::unordered_map<std::string, BuiltCall>;
 
     ChatTemplate t_;
     std::vector<std::string> terminators_;
@@ -839,7 +832,9 @@ private:
     bool declared_ = false;
     std::string tool_refusal_;
     mutable std::mutex built_mu_;
-    mutable std::unordered_map<std::string, BuiltCall> built_;
+    mutable BuiltMap   built_;
+    mutable BuiltLru   built_lru_;
+    mutable size_t     built_bytes_ = 0;
 };
 
 /* ================================================================== grammar
@@ -855,13 +850,26 @@ public:
         return grammar_from_json_schema(schema.dump(), "root", &out, &err);
     }
 
-    /* The whole compile (parse, checks, mask plan) runs on the admission thread. The program
-     * rides on the request; the sampler finds it by its text while the request holds it. */
+    /* The whole compile (parse, checks, mask plan) runs on the admission thread against the
+     * per-vocabulary bounded LRU program cache. The shared immutable program rides on the
+     * request so the sampler binds an isolated walker onto it without recompiling. */
     int compile(const std::string& gbnf, std::shared_ptr<const GbnfProgram>* out,
                 std::string& err) const override {
         if (gbnf.empty()) return RAD_OK;
         if (!v_) { err = "no vocabulary attached"; return RAD_E_STATE; }
         return gbnf_compile(gbnf, "root", v_, out, &err);
+    }
+
+    GrammarCacheStats cache_stats() const override {
+        GrammarCacheStats out;
+        if (!v_) return out;
+        const GbnfCacheStats s = gbnf_cache_stats(v_);
+        out.hits      = s.hits;
+        out.misses    = s.misses;
+        out.evictions = s.evictions;
+        out.entries   = s.pinned_entries;
+        out.bytes     = s.pinned_bytes;
+        return out;
     }
 
 private:

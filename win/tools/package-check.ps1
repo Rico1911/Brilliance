@@ -83,7 +83,18 @@ function Invoke-Minimal([string]$exe, [string[]]$argv, [hashtable]$extra = @{}) 
 
 # 1. unzip
 $dir = Join-Path $Work 'pkg tëst 日本'
-if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+# A junction left by an earlier run (step 2) is removed as a link first, so the recursive removal
+# below never reaches into the model's folder through it.
+function Remove-Junction([string]$p) {
+  if ($p -and (Test-Path -LiteralPath $p) -and ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    [IO.Directory]::Delete($p)   # RemoveDirectory: the link only, never its target's files
+  }
+}
+if (Test-Path $dir) {
+  Get-ChildItem -LiteralPath $dir -Force -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } | ForEach-Object { Remove-Junction $_.FullName }
+  Remove-Item -Recurse -Force $dir
+}
 New-Item -ItemType Directory -Force $dir | Out-Null
 # .NET's zip reader, not tar.exe: bsdtar takes its arguments in the ANSI code page, which has no
 # '日本', so it cannot even reach the folder. (radiance.exe declares UTF-8 as its code page in its
@@ -127,14 +138,37 @@ if (Test-Path -LiteralPath $manifest) {
                                                       $(if ($bad.Count) { "; " + (($bad | Select-Object -First 5) -join ', ') } else { '' }))
 }
 
-# 2. the model under a non-ASCII name (a hard link: same volume, no copy)
+# 2. the model under a non-ASCII name (a hard link: same volume, no copy). When the model is on
+# another volume than the work folder (models live on their own drive), a hard link cannot reach
+# it; a directory junction with a non-ASCII name to the model's folder does, with no copy and no
+# administrator rights, and the model is then reached through that non-ASCII path. Cleanup removes
+# the junction as a link only, never the model through it.
 $link = Join-Path $dir 'modèle 模型.rad'
-try {
-  New-Item -ItemType HardLink -Path $link -Target $Model -ErrorAction Stop | Out-Null
-  Result $true "model reached as '$link' (hard link)"
-} catch {
-  Result $false "hard link to the model: $($_.Exception.Message) (the model and the work folder must share a volume)"
-  $link = $Model
+$junction = $null
+$sameVolume = ([IO.Path]::GetPathRoot((Resolve-Path $dir).Path) -eq [IO.Path]::GetPathRoot($Model))
+if ($sameVolume) {
+  try {
+    New-Item -ItemType HardLink -Path $link -Target $Model -ErrorAction Stop | Out-Null
+    Result $true "model reached as '$link' (hard link)"
+  } catch {
+    Result $false "hard link to the model: $($_.Exception.Message)"
+    $link = $Model
+  }
+} else {
+  $junction = Join-Path $dir 'modèles 模型'
+  try {
+    New-Item -ItemType Junction -Path $junction -Target (Split-Path -Parent $Model) -ErrorAction Stop | Out-Null
+    $link = Join-Path $junction (Split-Path -Leaf $Model)
+    Result (Test-Path -LiteralPath $link) "model reached as '$link' (a directory junction: the model is on another volume)"
+  } catch {
+    Result $false "junction to the model's folder: $($_.Exception.Message)"
+    $junction = $null
+    $link = $Model
+  }
+}
+function Remove-ModelLink {
+  if ($junction) { Remove-Junction $junction }
+  elseif ($link -ne $Model -and (Test-Path -LiteralPath $link)) { Remove-Item -Force -LiteralPath $link }
 }
 
 # 3. --help from a minimal environment (radiance takes no other flags: its settings are YAML)
@@ -162,7 +196,7 @@ $r = Invoke-Minimal $exe @('--config', $yaml, '--check') @{ HIP_VISIBLE_DEVICES 
 Result ($r.code -eq 0) "radiance --config '$yaml' --check (exit $($r.code))"
 
 if ($NoServe) {
-  if ($link -ne $Model -and (Test-Path $link)) { Remove-Item -Force $link }
+  Remove-ModelLink
   Write-Host $(if ($fails) { "$fails check(s) FAILED" } else { 'every check passed (-NoServe: steps 1-4)' })
   exit $(if ($fails) { 1 } else { 0 })
 }
@@ -216,7 +250,7 @@ if ($serverPid) {
   Start-Sleep -Seconds 1
   Result ((Test-Path $log) -and (Select-String -Path $log -Pattern 'radiance exit status 0' -Quiet)) 'stopped with Ctrl-Break, exit status 0'
 }
-if ($link -ne $Model -and (Test-Path $link)) { Remove-Item -Force $link }
+Remove-ModelLink
 
 Write-Host ""
 Write-Host "From another machine on the network: curl http://${lan}:$Port/health (proves the firewall rule)."

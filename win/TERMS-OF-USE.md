@@ -9,7 +9,7 @@ server, the person or organisation that runs it, sets them and is responsible fo
 > models you do not serve, add your own terms, and set `terms-file:` under `server:` to your copy.
 > Then remove this note. Some model licences require whoever serves the model to other people to
 > pass the licence's use restrictions on to them as enforceable terms. The sections below carry
-> those restrictions for the models Brilliance 0.3.4 lists. Other licences set conditions on you,
+> those restrictions for the models Brilliance 0.4.0 lists. Other licences set conditions on you,
 > the operator, before you serve the model commercially: Qwen3.8-Flash-Next's licence is one
 > (its section below). Read those conditions before you serve the model to anyone.
 
@@ -41,6 +41,10 @@ The full text of each licence is at `/terms/licenses` on this server.
 | Nemotron 3.5 Rerank 8B (rerank) | OpenMDW 1.1 | None |
 | Gemma 4 31B and 12B | Apache 2.0 | None |
 | Qwen3.6-35B-A3B | Apache 2.0 | None |
+| Qwen4-35B-A3B | Apache 2.0 | None |
+| Muse Glimmer 30B | Apache 2.0, with Meta's Muse Glimmer Usage Policy | Yes, below: the usage policy's prohibited uses |
+| FLUX.3 [klein] (pictures) | FLUX Kommunity License | Yes, below: non-commercial use, except Qualifying Users; section 4's restrictions |
+| Krea 2 Turbo (pictures) | Krea 2 Community License Agreement | Yes, below: commercial use under US$1M a year in revenue; section 4's restrictions and Krea's Acceptable Use Policy |
 | Qwen-Image 2.1 (pictures) | Qwen RESEARCH LICENSE AGREEMENT | Yes, below: non-commercial use only |
 | DeepSeek-V4.1-Flash-1017 | MIT | None |
 | Hy4-flash | Tencent Hy License 1.0 | Yes, below: a separate licence for large Model-as-a-Service businesses; the licence and notices kept with copies |
@@ -186,6 +190,161 @@ AI-generated in its file's metadata. Do not remove, disable or alter that markin
 disclosure, metadata, watermark or content-provenance feature of a video (section 6 of the
 licence). Wherever you publish a video or place it in any context, say plainly that it is machine
 generated (Attachment A, item 5).
+
+## Muse Glimmer 30B
+
+Muse Glimmer 30B is licensed under Apache 2.0 (`/terms/licenses/apache-2.0` on this server), with
+Meta's Muse Glimmer Usage Policy (`/terms/licenses/muse-glimmer-usage-policy`). By using Muse Glimmer
+here you agree to follow the Muse Glimmer Usage Policy, and it is an enforceable part of these terms.
+Its prohibited uses, as Meta states them:
+
+```text
+## Prohibited Uses
+
+We want everyone to use Muse Glimmer safely and responsibly. Muse Glimmer is not intended for individuals under the age of 18\.
+
+You should not use, or allow others to use, Muse Glimmer to:
+
+1. **Violate the law or others' rights, including to:**
+   1. Engage in, promote, generate, contribute to, encourage, plan, incite, or further illegal or unlawful activity or content, such as:
+      1. Violence or terrorism
+      2. Exploitation or harm to children, including the solicitation, creation, acquisition, or dissemination of child exploitative content or failure to report Child Sexual Abuse Material
+      3. Human trafficking, exploitation, and sexual violence
+      4. The illegal distribution of information or materials to minors, including obscene materials, or failure to employ legally required age-gating in connection with such information or materials
+      5. Sexual solicitation
+      6. Any other criminal activity
+   2. Engage in, promote, incite, or facilitate the harassment, abuse, threatening, or bullying of individuals or groups of individuals
+   3. Engage in, promote, incite, or facilitate discrimination or other unlawful or harmful conduct in the provision of employment, employment benefits, credit, housing, other economic benefits, or other essential goods and services
+   4. Engage in the unauthorized or unlicensed practice of any profession including, but not limited to, financial, legal, medical/health, or related professional practices
+   5. Collect, process, disclose, generate, or infer private or sensitive information about individuals, including information about individuals' identity, health, or demographic information, unless you have obtained the right to do so in accordance with applicable law
+   6. Engage in or facilitate any action or generate any content that infringes, misappropriates, or otherwise violates any third-party rights, including the outputs or results of any products or services using Muse Glimmer
+   7. Create, generate, or facilitate the creation of malicious code, malware, computer viruses or do anything else that could disable, overburden, interfere with or impair the proper working, integrity, operation or appearance of a website or computer system
+   8. Engage in any action, or facilitate any action, to intentionally circumvent or remove usage restrictions or other safety measures, or to enable functionality disabled by Meta
+2. **Engage in, promote, incite, facilitate, or assist in the planning or development of activities that present a risk of death or bodily harm to individuals, including use of Muse Glimmer related to the following:**
+   1. Military, warfare, nuclear industries or applications, espionage, use for materials or activities that are subject to the International Traffic Arms Regulations (ITAR) maintained by the United States Department of State or to the U.S. Biological Weapons Anti-Terrorism Act of 1989 or the Chemical Weapons Convention Implementation Act of 1997
+   2. Guns and illegal weapons (including weapon development)
+   3. Illegal drugs and regulated/controlled substances
+   4. Operation of critical infrastructure, transportation technologies, or heavy machinery
+   5. Self-harm or harm to others, including suicide, cutting, and eating disorders
+   6. Any content intended to incite or promote violence, abuse, or any infliction of bodily harm to an individual
+3. **Intentionally deceive or mislead others, including use of Muse Glimmer related to the following:**
+   1. Generating, promoting, or furthering fraud or the creation or promotion of disinformation
+   2. Generating, promoting, or furthering defamatory content, including the creation of defamatory statements, images, or other content
+   3. Generating, promoting, or further distributing spam
+   4. Impersonating another individual without consent, authorization, or legal right
+   5. Representing that the use of Muse Glimmer or outputs are human generated
+   6. Generating or facilitating false online engagement, including fake reviews and other means of fake online engagement
+4. **Fail to appropriately disclose to end users any known dangers of your AI system**
+5. **Interact with third party tools, models, or software designed to generate unlawful content or engage in unlawful or harmful conduct and/or represent that the outputs of such tools, models, or software are associated with Meta or Muse Glimmer**
+```
+
+## FLUX.3 [klein] (pictures)
+
+FLUX.3 [klein] is licensed by Black Forest Labs Inc. under the FLUX Kommunity License
+(`/terms/licenses/flux-kommunity-license` on this server). By using FLUX.3 [klein] here you agree to its
+licence, and its restrictions are an enforceable part of these terms. Use it only for Non-Commercial
+Purposes, unless you are a Qualifying User as the licence defines it, and then only as its section 2.a
+and 2.e allow. If you publish or pass on pictures it made, say that they were generated with artificial
+intelligence where the law requires it. The licence's own words:
+
+Section 2.b:
+
+```text
+b. Non-Commercial Use Only.  You may only access, use, Distribute, or create Derivatives of the FLUX Model or Derivatives for Non-Commercial Purposes, except as set forth in Section 2.a.  If you want to use a FLUX Model or a Derivative for any purpose that is not expressly authorized under this License, such as for a commercial activity, you must request a license from Company, which Company may grant to you in Company’s sole discretion and which additional use may be subject to a fee, royalty or other revenue share. Please see https://bfl.ai/licensing if you would like a commercial license.
+```
+
+Section 2.e:
+
+```text
+e. You may access, use, Distribute, or create Output of the FLUX Model or Derivatives pursuant to Section 2.a as a Qualifying User if you: (i) (A) implement and maintain content filtering measures (“Content Filters”) for your use of the FLUX Model or Derivatives to prevent the creation, display, transmission, generation, or dissemination of unlawful, unsafe or infringing content, which may include Content Filters that we may make available for use with the FLUX Model (“Provided Content Filters”), or (B) ensure Output undergoes review for unlawful or infringing content before public or non-public distribution, display, transmission or dissemination; and (ii) ensure Output includes disclosures (or other indications) that the Output was generated or modified using artificial intelligence technologies to the extent required under applicable law.
+```
+
+Section 4:
+
+```text
+4\. Restrictions.  You will not, and will not permit, assist or cause any third party to:
+
+a. use, modify, copy, reproduce, create Derivatives of, or Distribute the FLUX Model (or any Derivative thereof, or any data produced by the FLUX Model), in whole or in part, (i) for any commercial or production purposes (except as set forth in Section 2.a), (ii) military purposes, (iii) purposes of surveillance, including any research or development relating to surveillance, (iv) biometric processing, (v) in any manner that infringes, misappropriates, or otherwise violates (or is likely to infringe, misappropriate, or otherwise violate) any third party’s legal rights, including rights of publicity or “digital replica” rights, (vi) in any unlawful, unsafe, fraudulent, defamatory, or abusive activity, (vii) to generate unlawful content, including child sexual abuse material, or non-consensual intimate images; or (viii) in any manner that violates any applicable law and any privacy or security laws, rules, regulations, directives, or governmental requirements (including the General Data Privacy Regulation (Regulation (EU) 2016/679), the California Consumer Privacy Act, any and all laws governing the processing of biometric information, and the EU Artificial Intelligence Act (Regulation (EU) 2024/1689), as well as all amendments and successor laws to any of the foregoing);
+
+b. use the FLUX Model, any Derivatives, or any Output or results from the FLUX Model or Derivative to improve any other artificial intelligence model that performs any function similar to a FLUX Model or Derivative;
+
+c. alter or remove copyright and other proprietary notices which appear on or in any portion of the FLUX Model;
+
+d. utilize any equipment, device, software, or other means to circumvent or remove any security or protection used by Company in connection with the FLUX Model, or to circumvent or remove any usage restrictions, or to enable functionality disabled by FLUX  Model;
+
+e. offer or impose any terms on the FLUX Model that alter, restrict, or are inconsistent with the terms of this License;
+
+f. violate any applicable U.S. and non-U.S. export control and trade sanctions laws (“Export Laws”) in connection with your use or Distribution of any FLUX Model;
+
+g. directly or indirectly Distribute, export, or otherwise transfer FLUX Model (i) to any individual, entity, or country prohibited by Export Laws; (ii) to anyone on U.S. or non-U.S. government restricted parties lists; (iii) for any purpose prohibited by Export Laws, including nuclear, chemical or biological weapons, or missile technology applications; (iv) use or download FLUX Model if you or they are (a) located in a comprehensively sanctioned jurisdiction, (b) currently listed on any U.S. or non-U.S. restricted parties list, or (c) for any purpose prohibited by Export Laws; and (v) will not disguise your location through IP proxying or other methods.
+```
+
+This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black
+Forest Labs Inc. The container served here is a modified copy (`/terms/licenses/flux-3-klein-iq8r-notice`),
+not an official Black Forest Labs release.
+
+## Krea 2 Turbo (pictures)
+
+Krea 2 Turbo is licensed under the Krea 2 Community License Agreement of Krea.ai, Inc.
+(`/terms/licenses/krea-2-community-license` on this server), with Krea's Acceptable Use Policy
+(https://www.krea.ai/krea-2-use-policy). By using Krea 2 Turbo here you agree to that licence and that
+policy, and they are an enforceable part of these terms. If you publish or pass on pictures it made,
+say that they were generated with artificial intelligence where the law or a platform requires it. The
+licence's own words:
+
+Section 2.3:
+
+```text
+2.3 Revenue Threshold for Commercial Use. Commercial Use under this Agreement of the Krea Model,
+Derivatives, or Outputs is permitted only if you (including all affiliated entities under common
+ownership or control) have total company-wide annual revenue of less than one million United States
+dollars ($1,000,000 USD), calculated on a trailing twelve-month basis and including all revenue from
+all sources. If you meet or exceed this threshold, you must obtain a separate enterprise license from
+Krea prior to any Commercial Use. If your revenue meets or exceeds this threshold at any time during
+your use of the Krea Model under this Agreement, you must immediately cease Commercial Use and contact
+Krea. Enterprise license inquiries may be directed to opensource@krea.ai.
+```
+
+Section 4:
+
+```text
+4. RESTRICTIONS AND PROHIBITED USES
+
+4.1 General Restrictions. You shall not, and shall not permit any third party to:
+(a) Use the Krea Model, any Derivative, or any Output in violation of applicable law, regulation, this
+Agreement, or the Acceptable Use Policy;
+(b) Sublicense, sell, lease, or otherwise transfer the Krea Model or any rights therein, except as
+expressly permitted under Section 3 (Distribution Requirements);
+(c) Circumvent or remove any security, usage restrictions, content provenance, or watermarking
+mechanisms in the Krea Model; or
+(d) Use or distribute the Krea Model in any manner that does not comply with applicable trade
+compliance laws and regulations, including United States export control and sanctions laws.
+
+4.2 Content Filtering Requirement. You must implement reasonable and appropriate Content Filter
+measures to detect, prevent, and mitigate the generation or distribution of prohibited, harmful, or
+unlawful content through your deployment of the Krea Model or any Derivative. Such measures may include,
+but are not limited to: (a) open-source content classifiers, such as Falconsai/nsfw_image_detection,
+NudeNet, or CompVis safety checker; (b) commercial content moderation APIs, such as Hive Moderation or
+Microsoft Azure AI Content Safety; (c) manual human review processes; and/or (d) any combination of the
+foregoing or other technically appropriate measures.
+
+The foregoing Content Filters are provided as examples only and do not constitute an endorsement,
+recommendation, or warranty by Krea. Krea is not responsible for the accuracy, availability, licensing
+terms, or performance of any third-party Content Filters. You are solely responsible for evaluating and
+selecting Content Filters appropriate to your use case and applicable legal requirements.
+
+4.3 Content Provenance and AI Disclosure. Where required by applicable law, regulation, or platform
+policy, you must clearly disclose that Outputs were generated using artificial intelligence. You are
+solely responsible for compliance with all applicable content provenance, labeling, and disclosure
+requirements.
+
+4.4 Acceptable Use Policy Compliance. You must comply with the Acceptable Use Policy, which is
+incorporated herein by reference.
+```
+
+Krea 2 is licensed under the Krea 2 Community License Agreement. For more information, visit
+https://krea.ai/krea-2-licensing. The container served here is a modified copy
+(`/terms/licenses/krea-2-turbo-iq8r-notice`), not an official Krea product.
 
 ## SDXL base 1.0 (pictures)
 

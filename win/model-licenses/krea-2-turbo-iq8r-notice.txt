@@ -1,0 +1,5 @@
+Krea 2 is licensed under the Krea 2 Community License Agreement. For more information, visit https://krea.ai/krea-2-licensing.
+
+This copy has been modified: its linear weights were re-encoded to int8 in a Hadamard-rotated domain (IQ8R: a u8 scale per row and 256 columns under a bfloat16 scale a row), some float32 tensors were narrowed to bfloat16, and the model was repackaged as a radiance .rad container. It is not an official Krea product and is not endorsed by Krea.
+
+The text encoder is Qwen3-VL-4B, licensed under the Apache License, Version 2.0 (LICENSE-Qwen3-VL).
