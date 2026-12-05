@@ -2994,8 +2994,14 @@ void Engine::loan_tick(bool idle) {
         (void)r->mover.set_loan(Mover::kLendKV, offer);
         if (idle) {
             const int st = r->mover.idle_tick(&r->heat);
-            if (st < 0) RAD_WARN("rank %d: filling the lent slots while idle: %s", r->index,
-                                 rad_strerror(st));
+            /* Brilliance (0.4.0): with the device layer's reason (the HIP call and error) and the
+             * card; the failing call itself is named by the mover's E line just before. */
+            if (st < 0) {
+                const char* why = rad_dev_last_error();
+                RAD_WARN("rank %d (device %d): filling the lent slots while idle: %s%s%s",
+                         r->index, r->device, rad_strerror(st), why && *why ? ": " : "",
+                         why && *why ? why : "");
+            }
         }
     }
     (void)rad_dev_set(ranks_[0]->device);

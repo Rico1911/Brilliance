@@ -32,7 +32,7 @@
       "tp1": [3]
     },
     "bus32_vram_limit_gib": 30.5,
-    "link_state_rule": "Four-card throughput depends on bus 32's link (PCIe 5.0 x4 or 4.0 x4 on the test machine). Record each four-card arm's link probe; a four-card shortfall at a slower link than the reference's needs a written verdict, not a numeric fail."
+    "link_state_rule": "Four-card throughput depends on bus 32's link (PCIe 5.0 x4 or 4.0 x4 on the test machine). A four-card case with a bus32_link entry must record its arm's link probe in the measurements (cases.<id>.bus32_link: gbps, gen); the gate fails without it. A link below 0.8 of the reference's GB/s is said in the gate's details: a shortfall measured there needs a written verdict (with a same-link comparison if one is needed), not a numeric fail."
   },
   "models": {
     "flash_next": {
@@ -42,9 +42,11 @@
       "sha256": "25aff8c950f4b823bc8b77c8184ed48827cb47058ffce08ae2c83b12e021fea0"
     },
     "deepseek_v41": {
-      "repository": "bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad",
-      "file": "deepseek-v4.1-flash-1017-uncensored.rad",
-      "size_bytes": 269650269832
+      "repository": "dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad",
+      "file": "deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad",
+      "size_bytes": 276864962560,
+      "sha256": "ca919496c90b2011bf867130225c578ca78fdad85a1f50875a6ee2759f6ba5ee",
+      "note": "Since 0.4.0 the profiles serve the stock UD-IQ1_S container. Earlier DeepSeek figures were measured with bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad (deepseek-v4.1-flash-1017-uncensored.rad, 269650269832 bytes), which has the same trunk and routed experts at the same encodings and sizes."
     },
     "hy4_flash_u4": {
       "repository": "keptn/hy4-flash-iqr-v4",
@@ -421,6 +423,14 @@
       "mode": "measured",
       "pipeline": "off",
       "evidence": "rc034_g6",
+      "bus32_link": {
+        "record": true,
+        "reference": {
+          "gbps": 13.7,
+          "gen": "Gen5 x4",
+          "note": "0.3.4's after-reboot TP4 rerun probed bus 32 at 13.7 GB/s at the start; its 32K-128K prefill (4,857-4,924) and c8 (538) match bus 32 at Gen4 (about 6.9 GB/s), so the link fell during the run (rc/bench/G6-VERDICT.md)"
+        }
+      },
       "metrics": [
         {
           "id": "decode_weighted",
@@ -509,6 +519,14 @@
       "mode": "not_run",
       "pipeline": "off",
       "evidence": "rc034_g6",
+      "bus32_link": {
+        "record": true,
+        "reference": {
+          "gbps": 6.9,
+          "gen": "Gen4 x4",
+          "note": "0.3.4's first G6 window: every arm's link probe read bus 32 at 6.9 GB/s, bus 6 at 13.7, buses 3 and 9 at 26.8 (rc/bench/G6-VERDICT.md)"
+        }
+      },
       "metrics": [
         {
           "id": "decode_weighted",

@@ -3642,6 +3642,205 @@ TEST(mover_declines_to_move_under_a_static_plan) {
     CHECK_EQ(m.stats().h2d_bytes, (uint64_t)0);
 }
 
+/* ---- Brilliance (0.4.0, GitHub #5): the host pool's read-only share (Pools::place_host). */
+namespace {
+
+/* The malloc allocator, counting the host allocations and the read-only ones. `distinct` is what
+ * a backend with a cheaper read-only kind answers (Windows' native one) or not (every other). */
+struct ReadonlyCountingAllocator final : MemAllocator {
+    int     host_calls = 0;
+    int     readonly_calls = 0;
+    int64_t readonly_bytes = 0;
+    bool    distinct = true;
+    void* alloc(int64_t bytes, int kind) override {
+        if (kind != RAD_MEM_DEVICE) ++host_calls;
+        return rad_malloc_allocator().alloc(bytes, kind);
+    }
+    void free(void* p, int kind) override { rad_malloc_allocator().free(p, kind); }
+    const char* name() const override { return "readonly-counting"; }
+    void* alloc_host_readonly(int64_t bytes, int* d) override {
+        ++readonly_calls;
+        readonly_bytes += bytes;
+        if (d) *d = distinct ? 1 : 0;
+        return rad_malloc_allocator().alloc(bytes, RAD_MEM_HOST_MAPPED);
+    }
+};
+
+Config split_config(bool deterministic, bool noncoherent) {
+    Config c = make_config("expert_tiered", 7, 64, deterministic);
+    c.vram_kv_mib = 16;
+    c.gpu_headroom_mib = 1;
+    c.host_pool_noncoherent = noncoherent;
+    return c;
+}
+
+}  /* namespace */
+
+TEST(pools_defer_the_host_pool_only_on_a_static_plan_with_the_split_on) {
+    {   /* static plan, split on: budgeted, nothing allocated until the mover places it */
+        ReadonlyCountingAllocator a;
+        Pools pools;
+        CHECK_OK(pools.configure(split_config(true, true), 0, &a, &a));
+        CHECK(pools.host_deferred());
+        CHECK(pools.host_pinned().base() == nullptr);
+        CHECK_EQ(pools.host_pinned().bytes(), (int64_t)64 * MiB);
+        CHECK_EQ(a.host_calls, 0);
+        CHECK_EQ(a.readonly_calls, 0);
+        CHECK(pools.host_line().find("not yet allocated") != std::string::npos);
+    }
+    {   /* static plan, split off: one coherent pool at configure, as before 0.4.0 */
+        ReadonlyCountingAllocator a;
+        Pools pools;
+        CHECK_OK(pools.configure(split_config(true, false), 0, &a, &a));
+        CHECK(!pools.host_deferred());
+        CHECK(pools.host_pinned().base() != nullptr);
+        CHECK_EQ(a.host_calls, 1);
+        CHECK_OK(pools.place_host(8 * MiB));   /* nothing deferred: a no-op */
+        CHECK_EQ(a.readonly_calls, 0);
+        CHECK_EQ(pools.host_readonly().bytes(), (int64_t)0);
+    }
+    {   /* dynamic plan, split on: never deferred, the mover rewrites its pool slots */
+        ReadonlyCountingAllocator a;
+        Pools pools;
+        CHECK_OK(pools.configure(split_config(false, true), 0, &a, &a));
+        CHECK(!pools.host_deferred());
+        CHECK(pools.host_pinned().base() != nullptr);
+        CHECK_EQ(a.host_calls, 1);
+    }
+}
+
+TEST(place_host_splits_the_budget_without_changing_its_total) {
+    ReadonlyCountingAllocator a;
+    Pools pools;
+    CHECK_OK(pools.configure(split_config(true, true), 0, &a, &a));
+    CHECK_OK(pools.place_host(8 * MiB));
+    CHECK(!pools.host_deferred());
+    CHECK_EQ(a.readonly_calls, 1);
+    CHECK_EQ(a.readonly_bytes, (int64_t)8 * MiB);
+    CHECK_EQ(a.host_calls, 1);
+    CHECK(pools.host_readonly().readonly());
+    CHECK(pools.host_readonly().noncoherent());
+    CHECK(pools.host_readonly().base() != nullptr);
+    CHECK_EQ(pools.host_readonly().kind(), (int)RAD_MEM_HOST_MAPPED);
+    CHECK_EQ(pools.host_readonly().bytes(), (int64_t)8 * MiB);
+    CHECK_EQ(pools.host_pinned().bytes(), (int64_t)56 * MiB);
+    CHECK(!pools.host_pinned().readonly());
+    CHECK_EQ(pools.host_readonly().bytes() + pools.host_pinned().bytes(), (int64_t)64 * MiB);
+    CHECK(pools.host_line().find("non-coherent") != std::string::npos);
+    CHECK(pools.fit_report().find("host_pool_ro") != std::string::npos);
+    /* Placed once: a second call allocates nothing. */
+    CHECK_OK(pools.place_host(8 * MiB));
+    CHECK_EQ(a.readonly_calls, 1);
+    CHECK_EQ(a.host_calls, 1);
+
+    /* A backend with one kind of pinned memory: the split is made, and the line says so. */
+    ReadonlyCountingAllocator one;
+    one.distinct = false;
+    Pools p2;
+    CHECK_OK(p2.configure(split_config(true, true), 0, &one, &one));
+    CHECK_OK(p2.place_host(8 * MiB));
+    CHECK(!p2.host_readonly().noncoherent());
+    CHECK(p2.host_line().find("one kind of pinned memory") != std::string::npos);
+}
+
+TEST(place_host_keeps_one_coherent_pool_for_nothing_or_too_much) {
+    for (const int64_t ro : { (int64_t)0, (int64_t)65 * MiB }) {
+        ReadonlyCountingAllocator a;
+        Pools pools;
+        CHECK_OK(pools.configure(split_config(true, true), 0, &a, &a));
+        CHECK_OK(pools.place_host(ro));
+        CHECK_EQ(a.readonly_calls, 0);
+        CHECK_EQ(a.host_calls, 1);
+        CHECK_EQ(pools.host_readonly().bytes(), (int64_t)0);
+        CHECK_EQ(pools.host_pinned().bytes(), (int64_t)64 * MiB);
+        CHECK(pools.host_line().find("coherent") != std::string::npos);
+        CHECK(pools.host_line().find("non-coherent") == std::string::npos);
+    }
+}
+
+TEST(host_pools_readonly_refusal_names_every_writer_of_a_pool_slot) {
+    Plan p;
+    p.dynamic = false;
+    CHECK(host_pools_readonly_refusal(p, false) == nullptr);
+    CHECK(host_pools_readonly_refusal(p, true) != nullptr);      /* copyless host copies */
+    p.dynamic = true;
+    CHECK(host_pools_readonly_refusal(p, false) != nullptr);     /* the mover demotes into it */
+    p.dynamic = false;
+    p.ram_units = 1;
+    CHECK(host_pools_readonly_refusal(p, false) != nullptr);     /* the RAM store */
+    p.ram_units = 0;
+    p.file_stage_vram = 1;
+    CHECK(host_pools_readonly_refusal(p, false) != nullptr);     /* the file stager */
+    p.file_stage_vram = 0;
+    MoveUnit mu;
+    mu.tier = Tier::SSD;
+    p.units.push_back(mu);
+    CHECK(host_pools_readonly_refusal(p, false) != nullptr);     /* file-tier deposits */
+    p.units.back().tier = Tier::HostPinned;
+    CHECK(host_pools_readonly_refusal(p, false) == nullptr);
+}
+
+TEST(a_static_plan_puts_its_expert_pools_in_the_read_only_share) {
+    Fixture f;
+    std::vector<rad_weight> ex;
+    build_moe(f, 8, 1 * MiB, &ex);
+    const Config c = split_config(true, true);
+    Plan p;
+    CHECK_OK(run_plan(f.prog, c, &p));
+    CHECK(!p.dynamic);
+
+    ReadonlyCountingAllocator a;
+    Pools pools;
+    CHECK_OK(pools.configure(c, 0, &a, &a));
+    CHECK(pools.host_deferred());
+
+    Mover m;
+    MoverConfig mc;
+    CHECK_OK(m.init(f.prog, p, mc, &pools));
+    CHECK(!pools.host_deferred());
+    /* The expert pools filled the read-only share exactly, and the rest stayed coherent. */
+    CHECK_EQ(a.readonly_calls, 1);
+    CHECK(pools.host_readonly().bytes() > 0);
+    CHECK_EQ(pools.host_readonly().used(), pools.host_readonly().bytes());
+    CHECK_EQ(pools.host_readonly().bytes() + pools.host_pinned().bytes(), (int64_t)64 * MiB);
+    CHECK(pools.host_readonly().ok());
+    CHECK(pools.host_pinned().ok());
+    /* Every pooled weight's address is inside the read-only share. */
+    const char* lo = (const char*)pools.host_readonly().base();
+    const char* hi = lo + pools.host_readonly().bytes();
+    int pooled = 0;
+    for (size_t u = 0; u < p.units.size(); ++u) {
+        if (p.units[u].tier != Tier::HostPinned) continue;
+        for (rad_weight w : p.units[u].weights) {
+            const char* at = (const char*)m.residency()->lookup(w)->ptr;
+            CHECK(at >= lo && at < hi);
+            ++pooled;
+        }
+    }
+    CHECK(pooled > 0);
+}
+
+TEST(the_split_off_or_a_copyless_plan_keeps_the_pools_coherent) {
+    Fixture f;
+    std::vector<rad_weight> ex;
+    build_moe(f, 8, 1 * MiB, &ex);
+    const Config c = split_config(true, true);
+    Plan p;
+    CHECK_OK(run_plan(f.prog, c, &p));
+
+    ReadonlyCountingAllocator a;
+    Pools pools;
+    CHECK_OK(pools.configure(c, 0, &a, &a));
+    Mover m;
+    MoverConfig mc;
+    mc.copyless_residents = true;   /* the cards would write host copies into the pool */
+    CHECK_OK(m.init(f.prog, p, mc, &pools));
+    CHECK_EQ(a.readonly_calls, 0);
+    CHECK_EQ(pools.host_readonly().bytes(), (int64_t)0);
+    CHECK_EQ(pools.host_pinned().bytes(), (int64_t)64 * MiB);
+    CHECK(pools.host_pinned().used() > 0);
+}
+
 TEST(the_plan_report_names_every_class_once) {
     Fixture f;
     std::vector<rad_weight> ex;

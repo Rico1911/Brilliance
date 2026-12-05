@@ -1,0 +1,184 @@
+# Memory on Windows
+
+How Brilliance uses a card's memory, pinned (page-locked) host memory, ordinary RAM and the drive on
+Windows, what limits each one, and how to size a machine for the shipped profiles. The figures were
+measured on the test machine: four Radeon AI PRO R9700s, about 125.5 GiB of RAM, Adrenalin 26.11.2,
+Windows 11.
+
+## 1. In short
+
+| Limit | On the test machine | Where it comes from |
+|---|---|---|
+| Windows' shared-memory budget | 99.67 GiB a card, a process | Windows (WDDM), from installed RAM |
+| What one process may pin | 97.67 / 47.83 / 22.92 GiB with 1 / 2 / 4 cards visible | the budget / visible cards, less 2 GiB |
+| What one process a card may pin | 97.67 GiB a rank; the job at most its pin limit | one card's budget less 2 GiB; `ppc-pin-limit-gib` only lowers it |
+| RAM left available | at least 6 GiB | the engine's own floor |
+
+- **A process is charged once for every visible card, for every GiB it pins.** That is why a
+  four-card process gets only 22.92 GiB: four times that is already the 99.67 GiB budget.
+- **Separate processes each get their own budget.** Four one-card processes pinned 24 GiB each
+  (96 GiB in all); only free RAM stopped them. One process a card (section 4) serves a model that way.
+- **Crossing the limit is not refused by Windows.** The pin succeeds and the next GPU operation
+  fails (`hipError 719: unspecified launch failure`) or hangs. Brilliance refuses a pin past the
+  limit, with a 2 GiB margin, for that reason. After a 719, stop using the cards, save your work and
+  reboot.
+- **`BRILLIANCE_PIN_LIMIT_GIB` can only lower the limit.** A larger value is clamped with a warning.
+- **The 6 GiB is Windows' "Available" RAM** after everything is loaded (Windows, your apps, the
+  server). Pinned memory never counts as available. The engine refuses a plan whose projected peak
+  would leave less, before it pins anything (`--host-headroom-mib` can only raise the floor).
+- **The startup report has the real numbers** for your machine: "this process may pin ...", each
+  card's VRAM budget, and a line a rank giving where its experts are (VRAM, pinned pool, RAM store,
+  drive).
+
+## 2. Where a model's weights can live
+
+The planner puts each weight in the fastest tier that has room, in this order:
+
+1. **The card's VRAM** (31.86 GiB on an R9700, less the driver's share, the KV cache and working
+   buffers). Read at full speed.
+2. **The pinned host pool** (`host-pool-mib`). Page-locked RAM the card reads in place over PCIe.
+   Limited by the pin limit above.
+3. **The RAM store** (`expert-ram-mib`, ordinary pageable RAM). Each use is copied through small
+   pinned windows before the card reads it. On ERNIE-5.5 at four cards this staging took about
+   65-70 ms of a 107 ms decode step.
+4. **The drive**: read from the model file on demand. The slowest; the startup report warns about
+   it.
+
+What sets the speed of a big mixture-of-experts model is how many of the experts each step uses sit
+in tiers 1 and 2. Two levers matter most:
+
+- **More pinned room** (sections 3 and 4).
+- **Which experts sit where.** A hot-first expert profile (`expert-profile:`) puts the most-used
+  experts on the cards. On ERNIE-5.5 at four cards it doubled decode (9.46 to 18.60 tok/s) with
+  bit-identical output and the same memory.
+
+### How the pinned pool is read
+
+- **Decode and short prompts** read the pooled experts in place: a step touches a few experts.
+- **Long prompts** touch nearly every expert at each step. The prefill stager (`prefill-stage: on`,
+  in the shipped `deepseek41-2card`, `ernie55-4card` and `ernie55-4card-ppc`) copies each layer's
+  pooled experts to the card ahead of the layer instead. Output is bit-identical either way.
+- **Windows reads coherent pinned memory in place more slowly than Linux.** Since 0.4.0
+  `host-pool-noncoherent` (on by default) allocates the expert pools of a static profile
+  (`deterministic: true`) as non-coherent memory, which the card reads faster. That applies when
+  the profile's plan puts nothing on the drive or in the RAM store, because then nothing writes those
+  pools after the load. Every buffer the card writes stays coherent, and so do dynamic profiles
+  (Flash-Next), whose pools are rewritten while serving. The startup log's `host pool:` line says
+  how each rank's pool was allocated. `host-pool-noncoherent: off` keeps the whole pool coherent.
+  `SUPPORT.md` lists the remaining gap as a known issue.
+
+## 3. The budget Windows gives pinned memory
+
+- **The budget.** Each card has a "shared GPU memory" budget that Windows sets from installed RAM;
+  Task Manager shows it per GPU. Brilliance reads it per card and, if no adapter answers, uses
+  WDDM's rule: `min(0.8 x RAM, max(RAM - 16 GiB, RAM / 2))`. That is 99.67 GiB a card on the test
+  machine, and was 153 GiB on a 192 GB machine.
+- **Every visible card is charged the whole pin**, whichever card was current when it was made, so a
+  process with N cards visible reaches the budget at budget / N.
+- **A process should see only the cards it serves.** Brilliance hides the integrated GPU and the
+  cards you did not choose from HIP (`serve.ps1 -Bus` sets `HIP_VISIBLE_DEVICES`); showing the
+  integrated GPU once cut a two-card process from 50 GiB to 32.
+- **Measured** (pinning in steps, with a GPU copy after each):
+
+  | Configuration | Pinned cleanly | Then |
+  |---|---|---|
+  | 1 process, 4 cards | to 22.92 GiB (the limit) | the edge predicted at 24.9 GiB |
+  | 1 process, 2 cards | to 49.75 GiB, past the 47.83 limit | the pin to 50.00 succeeded and the next copy failed with 719 |
+  | 1 process, 1 card | to 97.67 GiB | the limit |
+  | 2 processes, 1 card each | 48 + 48 GiB | stopped by free RAM |
+  | 4 processes, 1 card each | 4 x 24 GiB | stopped by free RAM |
+
+- **The HIP runtime does not change it:** two runtime versions (10.0.3684.0 and 10.0.3686.0)
+  behaved the same.
+- **Older drivers:** the PRO driver and Adrenalin 26.5.1-26.9.1 moved an idle card's VRAM into
+  system RAM about 10 s after its last work (ROCm/TheRock#7221). Adrenalin 26.9.2 and later fixed
+  that, which is why Brilliance asks for a current Adrenalin. It is unrelated to the pin limit.
+
+## 4. One process a card
+
+Because the budget is per process, one process for each card gives each card the whole budget.
+Brilliance serves a model that way on named profiles (`ernie55-4card-ppc`, `glm53-flash-4card-ppc`,
+`deepseek41-2card`). `SUPPORT.md`'s "One process a card" section has what it carries, what it
+refuses and how it stops.
+
+- **Turning it on:** `server.process-per-card: true` in a profile, or `serve.ps1 <profile> -Ppc`.
+  `BRILLIANCE_PPC=0` keeps one process whatever the profile says.
+- **Each rank's limit** is its one card's budget less 2 GiB (97.67 GiB on the test machine).
+- **The job's limit:** `server.ppc-pin-limit-gib` or `BRILLIANCE_PPC_PIN_LIMIT_GIB`, the lower
+  wins. It only lowers the default: the ranks' limits added up, and Available less the floor and
+  the processes' own allowances. It is checked before any pool is pinned, and again at every pin.
+- **One verdict for every rank:** the job is refused when a rank passes its own limit, the job
+  passes its limit, or the job's combined peak (every rank's pools and other pins, the RAM store,
+  loading, and 8 GiB for the leader and 2 GiB a follower) passes Available less 6 GiB. A refusal
+  names the largest equal `host-pool-mib` that fits.
+- **Which to use:** `serve.ps1 <profile> -Advise` plans both ways on your cards, loads no weight,
+  and recommends one process, one a card, or one a card after named changes.
+  `serve.ps1 <profile> -Check` prints the machine's limits without starting anything.
+
+### Measured (the test machine, all four cards at -20% board power, -50 mV, VRAM at 2518 MHz)
+
+ERNIE-5.5-Flash-Preview at four cards, 16K x 1; decode over 8 greedy prompts, raw prefill at 2K
+and 8K; each arm twice on one boot:
+
+| Layout | Profile | Decode tok/s | Prefill 2K / 8K tok/s |
+|---|---|---|---|
+| one process, stager off | `ernie55-4card` (18 GiB pool, 48 GiB RAM store, drive tier) | 18.57-18.66 | 463-465 / 467-469 |
+| one process, stager on | `ernie55-4card` | 18.45-18.53 | 753 / 761 |
+| one a card, every expert pinned, stager off | (`ernie55-4card-ppc` before the stager) | 27.52 | 347 / 353 |
+| one a card, every expert pinned, stager on | `ernie55-4card-ppc` | 26.81 | 1,048-1,054 / 1,021-1,032 |
+
+- Greedy text and log-probabilities were bit-equal between one process and one a card.
+- The one-a-card job pins 65.54 GiB; its peak is 79.54 GiB; the lowest Available seen while it
+  served was 36.2 GiB.
+
+DeepSeek-V4.1 at two cards (ROCm 10.2, a fresh boot):
+
+| Layout | Profile | Decode tok/s | Prefill 2K / 3.5K tok/s |
+|---|---|---|---|
+| one process (20 GiB pool a card, about 9 GiB a card in RAM) | `deepseek41-2card-oneproc` | 23.8 | 148 / 143 |
+| one a card, every off-card expert pinned, stager off | - | 29.4 | 141 / 139 |
+| the same, stager on | `deepseek41-2card` | 27.3 | 1,512 / 1,327 |
+| one a card, stager off, every pin non-coherent (diagnostic) | - | 35.7 | 413 / 406 |
+
+The last row used `BRILLIANCE_PINNED_COHERENT=0`, which makes every pin non-coherent, the buffers
+the cards write included. It is a diagnostic, not a setting to serve with; `host-pool-noncoherent`
+(section 2) is the safe form of it. Linux on the same machine measured 38.7 tok/s decode and
+420 tok/s prefill at 2K for the stager-off layout.
+
+## 5. Sizing: RAM and cards
+
+What one process may pin (the budget / cards, less 2 GiB), with the budget from WDDM's rule. Across
+several one-card processes the total is set by RAM instead: about RAM, less about 14 GiB for Windows,
+less the 6 GiB floor. Your startup report has the real numbers.
+
+| RAM | Budget a card | One process at 1 / 2 / 4 cards | One process a card, in all |
+|---|---|---|---|
+| 32 GB | about 16 GiB | 14 / 6 / 2 GiB | about 12 GiB |
+| 64 GB | about 48 GiB | 46 / 22 / 10 GiB | about 44 GiB |
+| 96 GB | about 77 GiB | 75 / 36 / 17 GiB | about 76 GiB |
+| 128 GB | about 100 GiB | 98 / 48 / 23 GiB | about 106 GiB |
+| 256 GB | about 205 GiB | 203 / 100 / 49 GiB | about 236 GiB |
+
+- **32 GB:** serve models that fit on the cards (one-card profiles, small mixture-of-experts models
+  in VRAM). Host pools and RAM stores barely fit; avoid the big Flash models.
+- **64 GB:** two-card models that fit in VRAM run well; a modest pinned pool (up to about 20 GiB at
+  two cards) is possible. The big Flash models will read much from the drive.
+- **96 GB:** four-card models get about 17 GiB pinned in one process; use hot-first expert profiles
+  so the pinned room holds the busiest experts.
+- **128 GB (the test machine):** every shipped profile runs. The four-card big models are limited by
+  the 22.9 GiB one-process limit, not by RAM; one process a card unlocks about 95 GiB
+  (`ernie55-4card-ppc` pins about 65.5 GiB).
+- **256 GB:** one process at two cards can pin about 100 GiB; one process a card lets the big Flash
+  models keep nearly every expert pinned.
+- **Cards:** with one card the whole budget is one process's and the card's VRAM is the limit; with
+  two, half the budget a process (prefer the pair on the widest PCIe links); with four, a quarter,
+  where hot-first profiles and one process a card are what make the big models fast.
+- **Close games and other GPU applications** before loading a big model: they hold VRAM, and a game
+  on one card once stalled a server's card listing.
+
+## 6. Settings
+
+`REFERENCE.md` has each one with its default: `host-pool-mib`, `expert-ram-mib`,
+`host-headroom-mib`, `host-pool-noncoherent`, `prefill-stage`, `expert-profile`,
+`process-per-card`, `ppc-pin-limit-gib`, `BRILLIANCE_PIN_LIMIT_GIB` and
+`BRILLIANCE_PPC_PIN_LIMIT_GIB`.

@@ -125,6 +125,57 @@ void Residency::settle(rad_weight w) {
     ++epoch_;
 }
 
+/* ------------------------------------------------------------------ failed device calls */
+/* Brilliance (0.4.0; the 11:03 launch failure of 2026-12-05, two Flash-Next loads at once, came out
+ * of rank 0's idle lent-slot fill as a bare "device error", naming no call). A failed device call
+ * of the mover's is named here: where (the idle fill or a step's swaps), the call, its arguments
+ * and the device layer's own reason (rad_dev_last_error: the HIP call and its error). Logged only
+ * on a failure, so the step path costs nothing; returns `st`. */
+namespace {
+
+int mover_dev_fail(int st, bool idle, const char* call, const std::string& args) {
+    if (st >= 0) return st;
+    const char* why = rad_dev_last_error();
+    RAD_ERR("mover%s: %s(%s) -> %s%s%s", idle ? " (idle lent-slot fill)" : "", call, args.c_str(),
+            rad_strerror(st), why && *why ? ": " : "", why && *why ? why : "");
+    return st;
+}
+
+/* A copy list in a line: its length and bytes, its first and last segment. */
+std::string seg_args(const RadCopySeg* segs, size_t n, RadStream s) {
+    int64_t total = 0;
+    for (size_t i = 0; i < n; ++i) total += segs[i].bytes;
+    std::string a = fmt("%zu segment(s), %s, stream %p", n, humanb(total).c_str(), (void*)s);
+    if (n > 0)
+        a += fmt("; first %p <- %p, %lld bytes", segs[0].dst, segs[0].src, (long long)segs[0].bytes);
+    if (n > 1)
+        a += fmt("; last %p <- %p, %lld bytes", segs[n - 1].dst, segs[n - 1].src,
+                 (long long)segs[n - 1].bytes);
+    return a;
+}
+
+const char* move_kind_name(int k) {
+    static const char* const names[] = { "promote", "demote", "stage", "release", "drop",
+                                         "migrate", "admit", "evict", "deposit" };
+    return k >= 0 && k < (int)(sizeof(names) / sizeof(names[0])) ? names[k] : "?";
+}
+
+}  /* namespace */
+
+/* ------------------------------------------------------------------ read-only expert pools */
+const char* host_pools_readonly_refusal(const Plan& plan, bool copyless_residents) {
+    if (plan.dynamic)
+        return "a dynamic plan, whose mover rewrites pool slots while serving";
+    if (copyless_residents)
+        return "--copyless-residents, whose host copies the cards write into pool slots";
+    if (plan.file_stage_vram > 0 || plan.ram_units > 0)
+        return "the file tier, whose reads deposit experts into pool slots while serving";
+    for (const MoveUnit& mu : plan.units)
+        if (mu.tier == Tier::SSD)
+            return "the file tier, whose reads deposit experts into pool slots while serving";
+    return nullptr;
+}
+
 /* ------------------------------------------------------------------ the mover */
 Mover::~Mover() {
     /* Drain the stream first: its queued gate waits, event records and copies refer to the
@@ -161,10 +212,12 @@ Mover::~Mover() {
 /* The one place the mover asks for memory. Device and pinned memory come out of the resolved
  * budgets (spec §6); the direct allocation is for the placement test, which runs without a Pools
  * (init() warns). */
-void* Mover::reserve(const char* what, int64_t bytes, int kind) {
+void* Mover::reserve(const char* what, int64_t bytes, int kind, bool readonly) {
     if (bytes <= 0) return nullptr;
     if (budget_) {
-        Pool& p = kind == RAD_MEM_DEVICE ? budget_->weights() : budget_->host_pinned();
+        Pool& p = kind == RAD_MEM_DEVICE                         ? budget_->weights()
+                  : readonly && budget_->host_readonly().bytes() > 0 ? budget_->host_readonly()
+                                                                     : budget_->host_pinned();
         return p.reserve(what, bytes, RAD_ALIGN_UNIT);
     }
     owns_memory_ = true;
@@ -223,6 +276,33 @@ int Mover::init(const Program& prog, const Plan& plan, const MoverConfig& cfg, P
             us.static_off = align_up(pageable_need, RAD_ALIGN_UNIT);
             pageable_need = us.static_off + mu.bytes;
         }
+    }
+
+    /* Brilliance (0.4.0, GitHub #5): a host pool Pools::configure deferred (a static plan with
+     * --host-pool-noncoherent on) is allocated here, now that the expert pools' size is known: the
+     * pools in read-only memory when nothing writes their slots after the load
+     * (host_pools_readonly_refusal), the rest, or the whole pool otherwise, coherent as before. A
+     * static plan's pools are exactly n_pool slots a class (no spare slots below). The sizes are
+     * the reservations' below, each rounded to the unit as Pool::reserve aligns them. */
+    bool ro_pools = false;
+    if (budget_ && budget_->host_deferred()) {
+        const char* why = host_pools_readonly_refusal(plan, cfg_.copyless_residents);
+        int64_t ro_need = 0;
+        if (!why)
+            for (size_t c = 0; c < plan.classes.size(); ++c)
+                if (n_pool[c] > 0)
+                    ro_need += align_up(n_pool[c] * plan.classes[c].stride, RAD_ALIGN_UNIT);
+        if (!why && ro_need <= 0) why = "no expert is pooled";
+        if (!why && ro_need > budget_->host_pinned().bytes())
+            why = "the expert pools are larger than the host pool";
+        const int rc = budget_->place_host(why ? 0 : ro_need);
+        if (rc < 0) {
+            RAD_ERR("mover: no pinned host memory for the host pool (the refusal is above)");
+            return rc;
+        }
+        ro_pools = budget_->host_readonly().bytes() > 0;
+        if (why) RAD_INFO("%s; not split: %s", budget_->host_line().c_str(), why);
+        else     RAD_INFO("%s", budget_->host_line().c_str());
     }
 
     /* Spare pinned host pool bytes past what every class initially holds become free slots on
@@ -304,7 +384,8 @@ int Mover::init(const Program& prog, const Plan& plan, const MoverConfig& cfg, P
 
         cp.pool.init(pool_slots, sc.stride);
         if (pool_slots > 0) {
-            cp.pool_base = reserve(sc.name.c_str(), pool_slots * sc.stride, RAD_MEM_HOST_PINNED);
+            cp.pool_base = reserve(sc.name.c_str(), pool_slots * sc.stride, RAD_MEM_HOST_PINNED,
+                                   ro_pools);
             if (!cp.pool_base) {
                 RAD_ERR("mover: no pinned host memory for the '%s' pool: %lld slots of %s",
                         sc.name.c_str(), (long long)pool_slots, humanb(sc.stride).c_str());
@@ -571,7 +652,9 @@ int Mover::record_gate() {
         return RAD_E_STATE;
     }
     if (gate_dispatch_ == dispatch_) return RAD_OK;
-    RAD_TRY(rad_event_record(gate_, compute_));
+    RAD_TRY(mover_dev_fail(rad_event_record(gate_, compute_), idle_fill_, "rad_event_record",
+                           fmt("the gate %p on the compute stream %p", (void*)gate_,
+                               (void*)compute_)));
     gate_dispatch_ = dispatch_;
     return RAD_OK;
 }
@@ -2073,7 +2156,15 @@ int Mover::promote_to(int32_t unit, int64_t slot) {
     if (us.pool_slot < 0) return RAD_E_STATE;
     const void* src = (const char*)cp.pool_base + us.pool_slot * cp.stride;
     Move& m = moves_[(size_t)rec];
-    RAD_TRY(rad_event_wait(mover_, gate_));
+    RAD_TRY(mover_dev_fail(rad_event_wait(mover_, gate_), idle_fill_, "rad_event_wait",
+                           fmt("the mover's stream %p on the gate %p, promoting unit %d to slot "
+                               "%lld", (void*)mover_, (void*)gate_, (int)unit, (long long)slot)));
+    if (idle_fill_)
+        RAD_DEBUG("mover (idle lent-slot fill): promote unit %d (layer %d) to slab slot %lld%s: "
+                  "%p <- %p (pool slot %lld), %lld bytes", (int)unit,
+                  (int)plan_->units[(size_t)unit].layer, (long long)slot,
+                  cp.is_flex(slot) ? " (lent)" : "", (void*)cp.slot_ptr(slot), src,
+                  (long long)us.pool_slot, (long long)us.bytes);
     queue_move_copy(cp.slot_ptr(slot), src, us.bytes, rec);
     m.kind = Move::Kind::Promote;
     m.slab_slot = slot;
@@ -2294,6 +2385,12 @@ void Mover::swap_demand(int64_t proposed) {
 
 int Mover::idle_tick(HeatEngine* heat) {
     if (!plan_ || !plan_->dynamic) return RAD_OK;
+    /* Brilliance (0.4.0): a failed device call below names the idle fill (mover_dev_fail). */
+    struct Idle {
+        bool& f;
+        explicit Idle(bool& x) : f(x) { f = true; }
+        ~Idle() { f = false; }
+    } idle(idle_fill_);
     RAD_TRY(retire(heat));
     return balance(heat);
 }
@@ -2530,8 +2627,14 @@ int Mover::flush_moves(bool with_held) {
         if (!move_segs_.empty()) {
             rc = rad_memcpy_list_async(move_segs_.data(), (int)move_segs_.size(), RAD_COPY_YIELD,
                                        mover_);
+            mover_dev_fail(rc, idle_fill_, "rad_memcpy_list_async",
+                           seg_args(move_segs_.data(), move_segs_.size(), mover_));
             for (int32_t rec : move_recs_) {
                 const int er = rad_event_record(moves_[(size_t)rec].ev, mover_);
+                if (er < 0)
+                    mover_dev_fail(er, idle_fill_, "rad_event_record",
+                                   fmt("move record %d's event %p on the mover's stream %p", (int)rec,
+                                       (void*)moves_[(size_t)rec].ev, (void*)mover_));
                 if (rc >= 0) rc = er;
             }
         }
@@ -2556,6 +2659,8 @@ int Mover::send_held(size_t n) {
     for (size_t i = 0; i < n; ++i) pace_segs_.push_back(held_[held_next_ + i].seg);
     int rc = rad_memcpy_list_async(pace_segs_.data(), (int)pace_segs_.size(), RAD_COPY_YIELD,
                                    mover_);
+    mover_dev_fail(rc, idle_fill_, "rad_memcpy_list_async (held copies)",
+                   seg_args(pace_segs_.data(), pace_segs_.size(), mover_));
     for (size_t i = 0; i < n; ++i) {
         Move& m = moves_[(size_t)held_[held_next_ + i].rec];
         const int er = rad_event_record(m.ev, mover_);
@@ -2605,12 +2710,27 @@ int Mover::publish_landed(HeatEngine* heat) {
     return RAD_OK;
 }
 
+/* Brilliance (0.4.0): a move record in a line, for mover_dev_fail. */
+std::string Mover::move_args(const Move& m, const char* state) const {
+    return fmt("move %d (%s) event %p: a %s of unit %d (layer %d), slab slot %lld, pool slot %lld, "
+               "to slot %lld; the mover's stream %p, the compute stream %p",
+               (int)(&m - moves_.data()), state, (void*)m.ev, move_kind_name((int)m.kind),
+               (int)m.unit, m.unit >= 0 ? (int)plan_->units[(size_t)m.unit].layer : -1,
+               (long long)m.slab_slot, (long long)m.pool_slot, (long long)m.to_slot,
+               (void*)mover_, (void*)compute_);
+}
+
 int Mover::retire(HeatEngine* heat, bool with_held) {
     RAD_TRY(flush_moves(with_held));
     for (Move& m : moves_) {
         if (m.state != Move::State::Copying || m.held) continue;
         const int q = rad_event_query(m.ev);
-        if (q < 0) return RAD_E_DEVICE;
+        if (q < 0) {
+            /* The query reports the stream's fault, which may be any earlier work on it: the
+             * move named is the first one found unfinished, not necessarily the cause. */
+            mover_dev_fail(q, idle_fill_, "rad_event_query", move_args(m, "copying"));
+            return RAD_E_DEVICE;
+        }
         if (q == 0) continue;
 
         --copying_[(size_t)m.unit];
@@ -2721,7 +2841,12 @@ int Mover::retire(HeatEngine* heat, bool with_held) {
     for (Move& m : moves_) {
         if (m.state != Move::State::Quarantine) continue;
         const int q = rad_event_query(m.ev);
-        if (q < 0) return RAD_E_DEVICE;
+        if (q < 0) {
+            /* A quarantine event is recorded on the compute stream: a fault here is a kernel's
+             * (or an earlier copy's on that stream), reported at the first quarantined slot. */
+            mover_dev_fail(q, idle_fill_, "rad_event_query", move_args(m, "quarantined"));
+            return RAD_E_DEVICE;
+        }
         if (q == 0) continue;
 
         /* A Stage record never gets here: it is freed as soon as it lands. */

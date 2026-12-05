@@ -1043,6 +1043,9 @@ struct Config {
      * position fits beside every runner. Off (the default) admits the first chunk alone, which
      * can fill the pool and be preempted back to zero at the first decode step. */
     bool prefill_room_gate = false;
+    /* Brilliance (0.4.0, GitHub #5): time each serving card's host link at startup and warn on a
+     * card much slower than the fastest (link-probe: on|off; diag/linkprobe.h). */
+    bool link_probe = true;
     /* --preempt-wait-ms: how long a preempted prefill may wait for the whole-recompute gate
      * before the scheduler evicts cache blocks and preempts a lower-priority running request to
      * make room for it. 0 = fall back on the next step; default 5000 ms. */
@@ -1135,6 +1138,13 @@ struct Config {
      * planner charges both the slab and the host copy; the mover keeps the pool slot on promotion.
      * Off by default (the classic overflow pool). --copyless-residents. */
     bool    copyless_residents = false;
+    /* Brilliance (0.4.0, GitHub #5): --host-pool-noncoherent on|off. On (the default), a static
+     * plan (`deterministic`) with nothing on the file tier and no copyless host copies keeps its
+     * expert pools -- written once at load, then only read by kernels -- in non-coherent pinned
+     * memory where the backend has it (rad_dev_alloc_host_readonly), and the rest of the host pool
+     * coherent (Pools::place_host). Off keeps the whole pool coherent, as before 0.4.0. Dynamic
+     * plans, whose mover rewrites pool slots while serving, are never split. */
+    bool    host_pool_noncoherent = true;
 
     std::string placement = "auto";    /* all_vram | layer_offload | expert_tiered | auto */
     /* --embedding-placement and --ngram-placement as given (see TablePlacement), and their

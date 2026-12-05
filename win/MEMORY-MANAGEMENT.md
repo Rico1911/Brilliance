@@ -5,6 +5,10 @@ Windows, what limits each one, what was measured, and how to size a machine. Wri
 measurements on the test machine and the first Brilliance's records. Read the quick reference
 first; the rest explains it.
 
+This is the working copy, with the evidence paths and the agents' rules. The package ships a
+trimmed public version, `win/MEMORY.md` (`MEMORY.md` in the package); a change to a limit, a figure
+or a setting here goes there too.
+
 ## 1. Quick reference (agents start here)
 
 | Limit | Value on the test machine (4 x R9700, about 125.5 GiB RAM, Adrenalin 26.11.2) | Where it comes from |
@@ -268,8 +272,10 @@ greedy prompts with a prefix reset each, raw prefill at 2K and 8K; one boot, eac
 - **Coherent pools are what Windows reads slowly in place** (the same session): with
   `BRILLIANCE_PINNED_COHERENT=0` the PPC stager-off arm reached 35.7 / 413 / 406 (Linux: 38.7 / 420),
   golden 8/8 identical. That variable is process-wide (`win/device/hipnative.cpp`): it also makes
-  the pinned buffers the cards write non-coherent, so it is not used. The planned fix is pools-only
-  (the read-only expert pools non-coherent); SUPPORT.md lists it as a known issue.
+  the pinned buffers the cards write non-coherent, so it is not used. The pools-only fix is
+  `host-pool-noncoherent` (0.4.0, on by default; `win/investigations/2026-12-05-issue5-plan.md`
+  and `...-issue5-pools-nc-test-plan.md`): a static plan's expert pools non-coherent when nothing
+  writes them after the load; it waits for its golden check and soak on the cards.
 
 ### 4.6 Not workable, not yet carried
 

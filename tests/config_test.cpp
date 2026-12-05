@@ -703,6 +703,7 @@ const std::map<std::string, std::vector<std::string>>& legal_values() {
         { "--tp", { "2" } }, { "--tp-wire", { "wht6" } }, { "--tp-wire-min-kb", { "64" } },
         { "--shard-trunk", { "on" } }, { "--shard-attn", { "on" } },
         { "--tp-attn-split", { "rows" } }, { "--weight-prefetch", { "off" } },
+        { "--link-probe", { "off" } }, { "--host-pool-noncoherent", { "off" } },
         { "--p2p", { "off" } }, { "--max-num-batched-tokens", { "512" } },
         { "--busy-prefill-chunk", { "256" } }, { "--prefill-interleave", { "2" } },
         { "--mixed-step-target-ms", { "150" } },

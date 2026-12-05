@@ -521,6 +521,8 @@ void Reader::model_overrides(const std::string& name, std::vector<std::string>* 
         drop("--spec-ngram");
         set("--num-speculative-tokens", "0", "BRILLIANCE_MODEL_SPECULATION");
     }
+    if (const std::string lp = env_text("BRILLIANCE_MODEL_LINK_PROBE"); !lp.empty())
+        set("--link-probe", lp, "BRILLIANCE_MODEL_LINK_PROBE");
     if (env_text("BRILLIANCE_MODEL_PLAN_ONLY") == "1") {
         drop("--plan-only");
         args->push_back("--plan-only");

@@ -558,7 +558,9 @@ void note_alloc(void* p);
 void forget(void* p);
 }
 
-void* n_alloc(int64_t bytes, int kind) {
+/* `readonly`: rad_dev_alloc_host_readonly's pinned memory, non-coherent whatever
+ * BRILLIANCE_PINNED_COHERENT says (n_alloc_host_readonly, below). */
+void* n_alloc_as(int64_t bytes, int kind, bool readonly) {
     if (bytes <= 0) {
         device_set_error("rad_dev_alloc(%lld): size must be positive", (long long)bytes);
         return nullptr;
@@ -576,8 +578,9 @@ void* n_alloc(int64_t bytes, int kind) {
         case RAD_MEM_HOST_PINNED:
         case RAD_MEM_HOST_MAPPED: {
             if (!pin_reserve(bytes)) return nullptr;
-            const unsigned coh = env_on("BRILLIANCE_PINNED_COHERENT", true) ? hipHostMallocCoherent
-                                                                            : hipHostMallocNonCoherent;
+            const unsigned coh = !readonly && env_on("BRILLIANCE_PINNED_COHERENT", true)
+                                     ? hipHostMallocCoherent
+                                     : hipHostMallocNonCoherent;
             e = hipHostMalloc(&p, (size_t)bytes, hipHostMallocPortable | hipHostMallocMapped | coh);
             if (e != hipSuccess || !p) unpin(bytes);
             break;
@@ -632,6 +635,16 @@ void* n_alloc(int64_t bytes, int kind) {
     if (kind == RAD_MEM_HOST_PINNED || kind == RAD_MEM_HOST_MAPPED) capture::note_alloc(p);
     return p;
 }
+
+void* n_alloc(int64_t bytes, int kind) { return n_alloc_as(bytes, kind, false); }
+
+/* Brilliance (0.4.0, GitHub #5): rad_dev_alloc_host_readonly. Pinned and mapped like any
+ * RAD_MEM_HOST_MAPPED allocation, inside the same pin accounting and freed by n_free as one, but
+ * non-coherent: the cards read it without snooping the host's caches. Safe only for memory the host
+ * finishes writing before the kernels that read it are queued and that nothing writes while they
+ * run (a static plan's expert pools; core/mem/pools.h). The mailboxes, stream control words,
+ * staging rings, done flags and every other pin keep the kind n_alloc gives them. */
+void* n_alloc_host_readonly(int64_t bytes) { return n_alloc_as(bytes, RAD_MEM_HOST_MAPPED, true); }
 
 bool unmap_file(void* p);   /* map_file's free, below */
 
@@ -867,7 +880,8 @@ std::map<uintptr_t, std::vector<void*>>           made_at;
 void note_alloc(void* p) {
     if (!on() || !p) return;
     std::vector<void*> f(kFrames, nullptr);
-    /* Skips this function and n_alloc / n_map_file; the dispatch layer and its caller follow. */
+    /* Skips this function and n_alloc_as / n_map_file; n_alloc's wrapper (unless inlined), the
+     * dispatch layer and its caller follow. */
     (void)CaptureStackBackTrace(2, kFrames, f.data(), nullptr);
     std::lock_guard<std::mutex> lk(mu);
     made_at[(uintptr_t)p] = std::move(f);
@@ -2819,6 +2833,7 @@ const DeviceBackend* hipnative_backend_if_present(void) {
         g_nat.enable_peer = n_enable_peer;
         g_nat.alloc = n_alloc;
         g_nat.free = n_free;
+        g_nat.alloc_host_readonly = n_alloc_host_readonly;
         g_nat.host_ptr = n_host_ptr;
         g_nat.device_ptr = n_device_ptr;
 

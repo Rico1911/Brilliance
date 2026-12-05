@@ -20,6 +20,9 @@ public:
     void* alloc(int64_t bytes, int kind) override { return rad_dev_alloc(bytes, kind); }
     void  free(void* p, int kind) override { rad_dev_free(p, kind); }
     const char* name() const override { return "device"; }
+    void* alloc_host_readonly(int64_t bytes, int* distinct) override {
+        return rad_dev_alloc_host_readonly(bytes, distinct);
+    }
 };
 
 /* aligned_alloc at the 2 MiB pool alignment (the .rad pool alignment, huge-page mappable, spec
@@ -85,6 +88,7 @@ void Pool::reset(std::string_view nm, int64_t bytes, int kind, MemAllocator* a) 
     bytes_ = bytes;
     kind_ = kind;
     alloc_ = a;
+    readonly_ = noncoherent_ = false;
     shortfalls_.clear();
     res_.clear();
 }
@@ -102,6 +106,24 @@ int Pool::init(std::string_view nm, int64_t bytes, int kind, MemAllocator* a) {
         bytes_ = 0;
         return RAD_E_NOMEM;
     }
+    return RAD_OK;
+}
+
+int Pool::init_host_readonly(std::string_view nm, int64_t bytes, MemAllocator* a) {
+    reset(nm, bytes, RAD_MEM_HOST_MAPPED, a);
+    readonly_ = true;
+    if (bytes_ <= 0) return RAD_OK;
+
+    int distinct = 0;
+    base_ = a->alloc_host_readonly(bytes_, &distinct);
+    if (!base_) {
+        const char* why = a == &rad_device_allocator() ? rad_dev_last_error() : nullptr;
+        shortfalls_.push_back({name_, "backing allocation", bytes_, 0,
+                               why && *why ? why : "the allocator returned nothing"});
+        bytes_ = 0;
+        return RAD_E_NOMEM;
+    }
+    noncoherent_ = distinct != 0;
     return RAD_OK;
 }
 
@@ -235,12 +257,23 @@ int Pools::configure(const Config& cfg, int64_t vram_capacity,
      * landing zone, and the zero-copy execution site (spec §5.1), where kernels read weights over
      * the link and so need a kernel-addressable base: with hipHostMallocDefault,
      * rad_dev_device_ptr returns null in Mover::init and Site::DeviceZeroCopy experts get an
-     * unusable pointer. On the host backend all memory kinds are the same aligned pages. */
-    if ((s = host_   .init("host_pool",   hp, RAD_MEM_HOST_MAPPED, host)) < 0) st = s;
+     * unusable pointer. On the host backend all memory kinds are the same aligned pages.
+     *
+     * Brilliance (0.4.0, GitHub #5): on a static plan with --host-pool-noncoherent on, the pool is
+     * only budgeted here, and Mover::init allocates it through place_host once the plan says how
+     * much of it the expert pools take. */
+    host_ro_.reset("host_pool_ro", 0, RAD_MEM_HOST_MAPPED, host);
+    host_alloc_ = host;
+    host_deferred_ = cfg.host_pool_noncoherent && cfg.deterministic && hp > 0;
+    if (host_deferred_) host_.reset("host_pool", hp, RAD_MEM_HOST_MAPPED, host);
+    else if ((s = host_.init("host_pool", hp, RAD_MEM_HOST_MAPPED, host)) < 0) st = s;
 
     fit_report_  = weights_.report();
     fit_report_ += kv_.report();
     fit_report_ += host_.report();
+    if (host_deferred_)
+        fit_report_ += "    (allocated once the plan is made: its read-only expert pools "
+                       "non-coherent, --host-pool-noncoherent)\n";
 
     if (st < 0) {
         RAD_ERR("pool allocation refused:\n%s", fit_report_.c_str());
@@ -250,9 +283,44 @@ int Pools::configure(const Config& cfg, int64_t vram_capacity,
     return RAD_OK;
 }
 
+int Pools::place_host(int64_t readonly_bytes) {
+    if (!host_deferred_) return RAD_OK;
+    host_deferred_ = false;
+    MemAllocator* a = host_alloc_ ? host_alloc_ : &rad_device_allocator();
+    const int64_t hp = host_.bytes();
+    /* Past the budget the split cannot hold the expert pools either; the whole pool goes coherent
+     * and the mover's reservation records the shortfall by name, as without the split. */
+    const int64_t ro = readonly_bytes > 0 && readonly_bytes <= hp ? readonly_bytes : 0;
+    int st = RAD_OK, s;
+    if (ro > 0 && (s = host_ro_.init_host_readonly("host_pool_ro", ro, a)) < 0) st = s;
+    if ((s = host_.init("host_pool", hp - ro, RAD_MEM_HOST_MAPPED, a)) < 0) st = s;
+    fit_report_ += host_ro_.report();
+    fit_report_ += host_.report();
+    if (st < 0) {
+        configured_ = false;
+        RAD_ERR("host pool allocation refused:\n%s%s", host_ro_.report().c_str(),
+                host_.report().c_str());
+    }
+    return st;
+}
+
+std::string Pools::host_line() const {
+    const int64_t ro = host_ro_.bytes(), rest = host_.bytes();
+    if (ro <= 0 && rest <= 0) return std::string();
+    if (host_deferred_)
+        return fmt("host pool: %s, not yet allocated", humanb(rest).c_str());
+    if (ro <= 0)
+        return fmt("host pool: %s coherent", humanb(rest).c_str());
+    return fmt("host pool: %s of read-only expert pools %s, %s coherent for the rest",
+               humanb(ro).c_str(),
+               host_ro_.noncoherent() ? "non-coherent"
+                                      : "coherent (this backend has one kind of pinned memory)",
+               humanb(rest).c_str());
+}
+
 std::vector<Shortfall> Pools::shortfalls() const {
     std::vector<Shortfall> out;
-    for (const Pool* p : { &weights_, &kv_, &host_ })
+    for (const Pool* p : { &weights_, &kv_, &host_, &host_ro_ })
         for (const auto& f : p->shortfalls()) out.push_back(f);
     return out;
 }

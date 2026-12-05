@@ -715,6 +715,12 @@ const std::vector<ConfigOpt>& config_opts() {
                 "cap a long prefill's chunk at N tokens when other\n"
                 "requests exist; adaptive floor budget/eligible; 0 (default) off",
                 &Config::long_prefill_token_threshold, 0, INT64_MAX, "0 (off)"),
+        opt_bool("--link-probe", "MODE",
+                "on (the default): at startup, time a 32 MiB copy each way between\n"
+                "pinned host memory and each serving card, print a line a card,\n"
+                "and warn when one card carries under half the fastest's; off\n"
+                "measures and prints nothing (Brilliance)",
+                &Config::link_probe, "on", "off"),
         opt_bool("--prefill-room-gate", "MODE",
                 "on: a fresh prefill starts only when its whole prompt plus one\n"
                 "decode position fits beside every runner; off (the default)\n"
@@ -1045,6 +1051,14 @@ const std::vector<ConfigOpt>& config_opts() {
                 "                                    at load), so a demotion is a copyless drop with no device-\n"
                 "                                    to-host traffic. The host pool must hold the whole expert\n"
                 "                                    plane. Off by default (classic overflow pool)", &Config::copyless_residents),
+        opt_bool("--host-pool-noncoherent", "MODE",
+                "on (the default): on a static plan (--deterministic) with no\n"
+                "                                    file tier, the routed experts' pinned pool is non-coherent\n"
+                "                                    memory where the backend has it (Windows), which a kernel\n"
+                "                                    reads in place faster; everything the card writes or the\n"
+                "                                    host reads stays coherent. off keeps the whole host pool\n"
+                "                                    coherent (Brilliance)",
+                &Config::host_pool_noncoherent, "on", "off"),
         opt_int("--checkpoint-interval", "N", "linear-attention state checkpoint interval, in tokens",
                 &Config::checkpoint_interval, 0, INT64_MAX),
         opt_int("--prefill-span", "N",

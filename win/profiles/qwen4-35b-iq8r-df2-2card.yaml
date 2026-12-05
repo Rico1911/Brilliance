@@ -6,6 +6,8 @@
 # Settings from the container's README (tp 2, int8 KV, 32 checkpoint slots) at eight requests.
 # Checked on Windows (2026-12-05, Brilliance 0.4.0): loads, every greedy check answers, repeats
 # bit-identical; with the drafter off, bit-identical to davetha's IQ8R container.
+# checkpoint-draft-window (added 2026-12-05, as in qwen4-35b-1card-df2): checked at two cards
+# (2026-12-05, Radiance 2.6): a repeated long prompt took 2,048 tokens from the cache.
 #
 # What the settings do:
 #   tp: 2                         each card holds about 17.6 GiB of weights (estimate: 54.20 GiB less
@@ -16,6 +18,11 @@
 #                                 two tokens nearly tie. For a "drafter on = off" check, copy this file
 #                                 with draft-window: fixed, and with num-speculative-tokens: 0.
 #   checkpoint-slots: 32          about 2 GiB pinned (estimate); not auto (19.8 GiB at tp 2 upstream).
+#   checkpoint-draft-window: true each slot also keeps DFlash2's sliding-window KV, so a prefix hit
+#                                 restores the drafter's window; without it a hit ends a window (2,048
+#                                 tokens) before the prompt's end and is cut to nothing (measured on
+#                                 one card, qwen4-35b-1card-df2). About 5 MiB more a slot (estimate
+#                                 from one card: 2.19 GiB for 32; the TP2 split not measured).
 #   weight-prefetch: off          as our other TP2 profiles on Windows; not measured on this model.
 #   ngram-placement: disk         the 19.07 GiB n-gram table is read from the file mapping (the default
 #                                 for these profiles).
@@ -59,5 +66,6 @@ models:
     checkpoint-slots: 32
     num-speculative-tokens: auto
     draft-window: adaptive
+    checkpoint-draft-window: true
     weight-prefetch: off
     ngram-placement: disk

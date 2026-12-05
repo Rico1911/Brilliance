@@ -131,7 +131,7 @@ try {
   $r = Serve @($p, '-WhatIf', '-Cpu', '-Exe', $Exe)
   Check ($r.Rc -ne 0 -and (Has $r.Out "mikoskinen's EXL3 DeepSeek-V4.1-Flash-1017 container") -and
          (Has $r.Out 'not served since 0.3.3 (Radiance 2.4)') -and (Has $r.Out 'format-14') -and
-         (Has $r.Out 'bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad') -and (Has $r.Out 'deepseek41-4card') -and
+         (Has $r.Out 'dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad') -and (Has $r.Out 'deepseek41-4card') -and
          -not (Has $r.Out 'radiance reads the profile as')) "the EXL3 DeepSeek file is refused:`n$($r.Out)"
   New-Profile $p @('"mikoskinen/DeepSeek-V4.1-Flash-1017-exl3-2.25bpw-rad"')
   $r = Serve @($p, '-WhatIf', '-Cpu', '-Exe', $Exe)

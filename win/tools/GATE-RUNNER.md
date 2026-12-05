@@ -248,6 +248,11 @@ by naming an `evaluator` module, which returns the same verdict dict as a check.
   in the measurements file, and they must equal the criteria's set. A missing or different set
   fails. `cases.<id>.rank_buses`, the rank-to-bus order the engine logged, is copied into the
   record when given.
+- **Bus 32's link** (four-card cases with a `bus32_link` entry in the criteria). The measurements
+  must give the arm's link probe as `cases.<id>.bus32_link`: `gbps` (a number) and, where known,
+  `gen`. A missing or non-numeric value fails. A link below 0.8 of the criteria's
+  `bus32_link.reference.gbps` is said in the details, so a shortfall there gets a written verdict;
+  it is not a fail by itself. The case row records both links.
 - **Tuning.** `conditions.tuning` must match `run_conditions.tuning` key by key, and is required.
 - **Written verdicts.** A written verdict is `cases.<id>.written_verdict`, with a `reviewer`, a
   `reason` and `evidence` paths. Every evidence file must exist; the record hashes them.

@@ -7283,6 +7283,9 @@ int Engine::start() {
         }
     }
 
+    /* Brilliance (0.4.0, GitHub #5): the cards' host links, before anything is placed on them. */
+    RAD_TRY(link_probe_run());
+
     { const uint64_t t = rad_mono_ns(); RAD_TRY(declare()); phase_done("declare", t); }
     /* Brilliance, PPC-1 (ppc4-engine): the same program and kernels on every rank (CO8). */
     RAD_TRY(ppc_agree_program());

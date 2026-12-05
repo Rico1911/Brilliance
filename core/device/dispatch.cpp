@@ -1174,6 +1174,18 @@ void* rad_dev_map_file(int fd, int64_t foff, int64_t bytes) {
     }
     return p;
 }
+void* rad_dev_alloc_host_readonly(int64_t bytes, int* distinct) {
+    if (distinct) *distinct = 0;
+    const auto f = dev()->alloc_host_readonly;
+    if (!f) return rad_dev_alloc(bytes, RAD_MEM_HOST_MAPPED);
+    void* p = f(bytes);
+    if (p) {
+        rad::ledger_add(p, bytes, RAD_MEM_HOST_MAPPED, rad::engine_owner(), t_device);
+        rad::g_ledger[RAD_MEM_HOST_MAPPED].count.fetch_add(1, std::memory_order_relaxed);
+        if (distinct) *distinct = 1;
+    }
+    return p;
+}
 void rad_dev_free_uncached(void* p) {
     if (const auto f = dev()->free_uncached) f(p);
 }

@@ -496,7 +496,7 @@ $deprecatedModels = @(
      What = 'a .rad container of an older format version (this build reads version 2 only)'; Instead = "the model's current container from its repository, or a fresh conversion with bin\rad-convert.exe" }
   @{ Files = @('deepseek-v4.1-flash-1017-exl3-2.25bpw.rad'); Repos = @('mikoskinen/DeepSeek-V4.1-Flash-1017-exl3-2.25bpw-rad'); Act = 'refuse'; Since = '0.3.3 (Radiance 2.4)'
      What = "mikoskinen's EXL3 DeepSeek-V4.1-Flash-1017 container (mikoskinen/DeepSeek-V4.1-Flash-1017-exl3-2.25bpw-rad: its routed experts use radiance-exl3's format-14 encoding, which Radiance 2.4 removed)"
-     Instead = 'bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad (deepseek-v4.1-flash-1017-uncensored.rad, 251.13 GiB) with deepseek41-2card or deepseek41-4card' }
+     Instead = 'dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad (deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad, 257.85 GiB) with deepseek41-2card or deepseek41-4card' }
 )
 # The profiles this release no longer ships, by name, and what replaces each.
 $removedProfiles = @{
@@ -507,8 +507,8 @@ $old022 = "is a Brilliance 0.2.2 profile; 0.2.2's containers do not load in this
 foreach ($n in 'qwen3.8-27b-exl3', 'qwen3.8-27b-fp8', 'qwen3.8-27b-iq8r') { $removedProfiles[$n] = "it $old022 Use instead $q27Instead." }
 foreach ($n in 'flashnext', 'flashnext-standard', 'flashnext-uncensored') { $removedProfiles[$n] = "it $old022 Use instead StillDeadcode/qwen3.8-next-flash-iqr-v4 (113.32 GiB) with the profile flashnext-2card (two cards)." }
 foreach ($n in 'flashnext-tp4', 'flashnext-tp2x2') { $removedProfiles[$n] = "it $old022 Use instead StillDeadcode/qwen3.8-next-flash-iqr-v4 (113.32 GiB) with the profile flashnext-4card (four cards)." }
-$removedProfiles['deepseek41'] = "it $old022 Use instead the profile deepseek41-2card, with bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad as that repository has it now."
-foreach ($n in 'deepseek41-tp4', 'deepseek41-tp2x2') { $removedProfiles[$n] = "it $old022 Use instead the profile deepseek41-4card, with bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad as that repository has it now." }
+$removedProfiles['deepseek41'] = "it $old022 Use instead the profile deepseek41-2card, with dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad (deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad)."
+foreach ($n in 'deepseek41-tp4', 'deepseek41-tp2x2') { $removedProfiles[$n] = "it $old022 Use instead the profile deepseek41-4card, with dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad (deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad)." }
 $removedProfiles['glm53-flash-tp4'] = "it $old022 GLM-5.3-Flash is served from glm53-flash-iqr-v4.rad (animusnull/glm-5.3-flash-iqr-v4) with the profile glm53-flash-4card."
 $removedProfiles['gemma4-26b-a4b-fp8'] = "it $old022 There is no Gemma 4 26B-A4B profile; the profiled Gemma 4 models are gemma4-31b-1card and gemma4-12b-1card."
 

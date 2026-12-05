@@ -1,4 +1,4 @@
-# Brilliance profile: DeepSeek-V4.1-Flash-1017 (bakon3's uncensored RAD2 file: IQ1_S and IQ2_XXS
+# Brilliance profile: DeepSeek-V4.1-Flash-1017 (the stock UD-IQ1_S RAD2 file: IQ1_S and IQ2_XXS
 # routed experts) on two Radeon AI PRO R9700s, tensor parallel (TP2), IN ONE PROCESS. Two cards
 # cannot hold the routed experts: each rank keeps what fits on its card, then in its share of a
 # pinned host pool, and the rest in ordinary RAM, repacked once at load; the file on disk is the
@@ -74,10 +74,18 @@
 # the placement pools or loading weights. Read the admission verdict in the log: an admitted
 # plan exits 0, a refused one exits 1 with the reason. See PREVIEW.md.
 #
-# The model file: bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad on Hugging Face,
-# deepseek-v4.1-flash-1017-uncensored.rad, 269,650,269,832 bytes (251.13 GiB), reassembled from the
-# repository's six parts. Point `model:` at where it is. The separate Q8_0 DSpark sidecar beside it
-# is not used.
+# The model file: dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad on Hugging Face,
+# deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad, 276,864,962,560 bytes (257.85 GiB), SHA-256
+# ca919496c90b2011bf867130225c578ca78fdad85a1f50875a6ee2759f6ba5ee, reassembled from the
+# repository's 26 parts (its README and SHA256SUMS). Stock DeepSeek-V4.1-Flash-1017 at Unsloth's
+# UD-IQ1_S mix, not edited; MIT. Point `model:` at where it is. The paired sidecar beside it (q8_0
+# copies of the drafter's dense weights) is not used: this profile loads no drafter.
+# bakon3's uncensored container (bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad,
+# deepseek-v4.1-flash-1017-uncensored.rad) has the same trunk and routed experts, at the same
+# encodings and sizes (rad-info, 2026-12-05), and serves with this profile too; only its drafter
+# differs (MXFP4 experts, not loaded here). The memory and speed figures in this file were measured
+# with bakon3's container; the stock file loads and answers on Radiance 2.6
+# (2026-12-05).
 #
 # The cards: name the two with -Bus (the pair on the widest links). Windows HIP determines device
 # order. The engine's startup report shows each serving rank and its PCI address.
@@ -92,7 +100,7 @@ scheduler:
   load-timeout: 1200s
 models:
   deepseek-v4.1-flash:
-    model: D:/models/hf/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad/deepseek-v4.1-flash-1017-uncensored.rad
+    model: D:/models/hf/dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad/deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad
     tp: 2
     tp-wire: exact
     p2p: off

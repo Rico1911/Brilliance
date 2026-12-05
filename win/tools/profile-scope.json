@@ -125,10 +125,10 @@
       "use_restrictions": []
     },
     "deepseek-v4.1-flash": {
-      "file": "bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad/deepseek-v4.1-flash-1017-uncensored.rad",
+      "file": "dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad/deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad",
       "licence": "deepseek-mit",
       "gated": false,
-      "index_row": "DeepSeek-V4.1-Flash-1017 (bakon3's uncensored container)",
+      "index_row": "DeepSeek-V4.1-Flash-1017 (the stock UD-IQ1_S container)",
       "terms_row": "DeepSeek-V4.1-Flash-1017",
       "use_restrictions": []
     },

@@ -41,6 +41,7 @@ RELEASE_DOCS = [
     ("README.md", None),
     ("REFERENCE.md", "REFERENCE.md"),
     ("win/PREVIEW.md", "PREVIEW.md"),
+    ("win/MEMORY.md", "MEMORY.md"),
     ("win/SUPPORT.md", "SUPPORT.md"),
     ("win/SERVICE.md", "SERVICE.md"),
     ("win/TERMS-OF-USE.md", "TERMS-OF-USE.md"),
@@ -57,6 +58,7 @@ PROFILE_DIR = "win/profiles"          # shipped as profiles/; their comments are
 PACKAGE_FILES = {
     "serve.ps1": "win/serve.ps1",
     "PREVIEW.md": "win/PREVIEW.md",
+    "MEMORY.md": "win/MEMORY.md",
     "REFERENCE.md": "REFERENCE.md",
     "SUPPORT.md": "win/SUPPORT.md",
     "SERVICE.md": "win/SERVICE.md",

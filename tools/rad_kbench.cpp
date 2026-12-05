@@ -30,6 +30,7 @@
 #include "format/encoding.h"
 
 #include "rad_device.h"
+#include "device/device.h"   /* Brilliance: device_is_host, for --skip-without-card */
 #include "sample/sampler.h"
 
 #include <algorithm>
@@ -1065,6 +1066,10 @@ struct ReplayOpts {
     std::vector<std::string> fixtures;
     /* Stale fixtures fail the run (the ctests). */
     bool    strict = false;
+    /* Brilliance: with no card visible (the host backend), skip the replay with exit 77 instead of
+     * failing every device row ("no ROCm-capable device"). For the ctests of a HIP build only: a
+     * host-only build's libraries run on the host backend and replay there. */
+    bool    skip_without_card = false;
     /* Leave the reference library out of the libraries under test: its answers are the fixture. */
     bool    no_ref = false;
     /* The reference cache (kb::RefCache). */
@@ -1189,6 +1194,13 @@ int Replay::load() {
 }
 
 int Replay::run() {
+    /* Brilliance: ctest's SKIP_RETURN_CODE 77, as the other card tests (rad_test.h). Asked before
+     * any plugin is loaded, so nothing is replayed half-way. */
+    if (o_.skip_without_card && device_is_host()) {
+        std::printf("rad-kbench: no card is visible (the host backend serves), and this build's "
+                    "device libraries need one to launch: skipped (--skip-without-card)\n");
+        return 77;
+    }
     if (load() != 0) return 1;
     if (!o_.rerecord_path.empty()) return rerecord();
     if (!o_.record_rows_path.empty()) return record_rows();
@@ -2317,6 +2329,8 @@ void usage() {
         "      --strict       replay: a stale fixture fails the run -- a case whose operand count\n"
         "                     or schema moved, which the reference no longer serves, or which it\n"
         "                     now describes differently from its recording\n"
+        "      --skip-without-card  replay: exit 77 (a ctest skip) when no card is visible, before\n"
+        "                     anything is loaded; for a HIP build's tests (Brilliance)\n"
         "      --all-rows     replay: run every row of a library whose constraints hold, not only\n"
         "                     the one selection picks\n"
         "      --coverage DIR replay: fail when a row a fixture reached "
@@ -2465,6 +2479,7 @@ int main(int argc, char** argv) {
         { "--coverage-write", &ro.coverage_write, true }, { "--no-fusion", &fuse_check, false },
         { "--bench", &bench, true },               { "--timing-only", &timing_only, true },
         { "--chain-forms", &g_chain_forms, true },   /* Brilliance */
+        { "--skip-without-card", &ro.skip_without_card, true },   /* Brilliance */
     };
     const IntOpt int_opts[] = {
         { "--max-cases", &max_cases, 0 },

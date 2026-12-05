@@ -296,6 +296,36 @@ query rows (a register window), so `draft-suffix-max` is at most 7 there; a larg
 step fail with `unsupported`. `/metrics` has `radiance:suffix_steps_total`, `suffix_rows_total`,
 `suffix_accepted_total` and `suffix_held_ahead_total`.
 
+### Qwen4-35B-A3B: decode and prefill at a near-tie (`docs/QSA.md`)
+
+Qwen4-35B-A3B's attention is upstream's sparse QSA. Below its exactness bound (2,051 visible tokens
+on the shipped containers) the selection keeps every key, so the dense and the sparse kernel attend
+over the same keys. They still add them in a different order:
+
+- a one-row step (plain decode, a serial draft head's round) runs the sparse row kernel;
+- a multi-row step (a prefill chunk, a draft verify, a mixed step) runs the dense kernel.
+
+Each is deterministic, but a hidden state can differ in its last bit between the two. Where the two
+leading tokens are nearly tied, greedy decoding after a prefill can then pick the other one. Upstream
+documents this as the design of this model family ("Below the bound", `docs/QSA.md`); past the bound
+the same holds for a prefill chunk's tiles against the decode kernel. Both texts are the model's
+answer. It is not a Windows difference.
+
+What was measured on Windows (2026-12-05, one card, the checked prompts):
+
+- prefill's first choice matched decode's at about 96-97% of positions on Qwen4-35B-A3B, against
+  100% on Qwen3.8-27B, which has no QSA;
+- greedy text with upstream's eager check (`RADIANCE_DEBUG_QSA_EAGER`, every layer selecting for
+  itself) and without it was byte-identical, which is upstream's own invariant;
+- each profile repeats its own greedy text exactly, except under `draft-window: adaptive`, whose
+  draft depth follows the measured step cost and so changes which steps are verifies. For a
+  repeatable greedy check use `qwen4-35b-1card-df2-fixed`, or a copy of a profile with
+  `draft-window: fixed`.
+
+So a drafter on against off, or a prompt sent cold against a prefix-cache hit, can part at a
+near-tie on this model. Compare outputs of the same profile and the same cache state.
+SUPPORT.md lists it among the known issues as explained, not open.
+
 ### Reasoning effort words (guide §4.9)
 
 At startup the template is probed with `low`, `medium`, `high`, `xhigh`, `max` and `no_think`, and the ones it
@@ -539,6 +569,17 @@ network would move the guard, not just the log line.)
   device gets its gfx target, VRAM and BAR; its PCIe link at every hop up to the root port (a card
   with an on-board switch reports full speed whatever the slot does); its PCIe power levels; its power
   cap against default and maximum; any voltage offset; and its runtime power management.
+  Brilliance adds what each serving card's host link carries, measured: before anything is placed
+  on the cards, startup times a 32 MiB copy each way between pinned host memory and each card, one
+  card at a time, and logs `link: rank 1 (bus 9) host->card 25.3 GB/s, card->host 24.8 GB/s`. On
+  Windows every card reports the slot's width and generation ("Gen5 x16") whatever it was trained
+  to, so this is the figure that shows a slow link. With two or more cards, a card carrying under
+  half the fastest card's figure (its slower direction) is a warning in FINDINGS: prefill and every
+  step that crosses the cards run at that card's pace, and the usual causes are a riser, a slot
+  wired through the chipset, or a link trained narrower or at a lower generation. It takes about 20
+  to 40 ms a card; `link-probe: off` (or `BRILLIANCE_MODEL_LINK_PROBE=off`) measures and prints
+  nothing. Under process-per-card each rank times its own card in turn and rank 0's log carries the
+  comparison. Nothing is kept or sent anywhere.
 - **FINDINGS** lists warnings, then notes. Each says what was seen, what it costs, and the fix. Every
   warning is also printed as a `W` line of its own. The warning count on its first line also counts
   the `W` lines startup logged before the report, and says how many those are:

@@ -34,6 +34,13 @@ public:
     virtual void* alloc(int64_t bytes, int kind) = 0;   /* kind is RAD_MEM_* */
     virtual void  free(void* p, int kind) = 0;
     virtual const char* name() const = 0;
+    /* Brilliance (0.4.0, GitHub #5): host memory the cards only read (rad_dev_alloc_host_readonly),
+     * freed with free(p, RAD_MEM_HOST_MAPPED). `*distinct` is 1 when it is a cheaper kind than an
+     * ordinary RAD_MEM_HOST_MAPPED allocation. By default it is an ordinary one. */
+    virtual void* alloc_host_readonly(int64_t bytes, int* distinct) {
+        if (distinct) *distinct = 0;
+        return alloc(bytes, RAD_MEM_HOST_MAPPED);
+    }
 };
 
 MemAllocator& rad_device_allocator();   /* rad_dev_alloc / rad_dev_free */
@@ -69,6 +76,9 @@ public:
     int64_t     avail() const { return bytes_ - used_; }
     void*       base()  const { return base_; }
     int         kind()  const { return kind_; }
+    /* Brilliance: backed by alloc_host_readonly, and whether the backend made the cheaper kind. */
+    bool        readonly()    const { return readonly_; }
+    bool        noncoherent() const { return noncoherent_; }
 
     /* Carve `bytes` at `align`. Returns the pointer, or null with a recorded shortfall if it does
      * not fit.
@@ -116,6 +126,8 @@ private:
 
     friend class Pools;
     int init(std::string_view nm, int64_t bytes, int kind, MemAllocator* a);
+    /* Brilliance: init() through MemAllocator::alloc_host_readonly; kind RAD_MEM_HOST_MAPPED. */
+    int init_host_readonly(std::string_view nm, int64_t bytes, MemAllocator* a);
     /* release(), then name the pool and set its budget with nothing reserved. */
     void reset(std::string_view nm, int64_t bytes, int kind, MemAllocator* a);
     void release();
@@ -126,6 +138,8 @@ private:
     void*         base_  = nullptr;
     int           kind_  = RAD_MEM_DEVICE;
     bool          elastic_ = false;
+    bool          readonly_ = false;
+    bool          noncoherent_ = false;
     VMem          vm_;
     MemAllocator* alloc_ = nullptr;
     std::vector<Shortfall> shortfalls_;
@@ -150,12 +164,44 @@ public:
     Pool& weights()     { return weights_; }
     Pool& kv()          { return kv_; }
     Pool& host_pinned() { return host_; }
+    /* Brilliance (0.4.0, GitHub #5): the read-only share of the host pool, which place_host
+     * carved out of it; empty (no budget) unless the split was made. */
+    Pool& host_readonly() { return host_ro_; }
 
     const Pool& weights()     const { return weights_; }
     const Pool& kv()          const { return kv_; }
     const Pool& host_pinned() const { return host_; }
+    const Pool& host_readonly() const { return host_ro_; }
 
     bool configured() const { return configured_; }
+
+    /* ---- Brilliance (0.4.0, GitHub #5): the host pool's split by coherence.
+     *
+     * With Config::host_pool_noncoherent on a static plan (Config::deterministic), configure()
+     * budgets the host pool and allocates nothing for it: only the mover knows, once the plan is
+     * made, how much of the pool its expert pools take. Mover::init then calls place_host once,
+     * before it reserves anything from the host pool:
+     *
+     *   - `readonly_bytes` > 0: that much becomes `host_pool_ro`, through
+     *     MemAllocator::alloc_host_readonly (non-coherent where the backend has it), and the rest
+     *     of the budget `host_pool`, ordinary RAD_MEM_HOST_MAPPED memory as before. The two
+     *     together are the budget configure() was given: the planner, the admission and the pin
+     *     ledger see the same bytes.
+     *   - 0, or more than the budget: the whole pool, coherent, as configure() would have made it.
+     *
+     * Nothing else may be put in `host_pool_ro`: only memory the host writes before the kernels
+     * reading it are queued and that no kernel, copy engine or host thread writes while they run.
+     * The mailboxes, stream control words, staging rings and done flags are not Pools memory and
+     * keep their own kinds (win/investigations/TP2-HANG-LEDGER.md: the lost-write area).
+     *
+     * Returns RAD_OK at once when nothing is deferred. On a refused allocation, the shortfall is
+     * recorded on the pool by name, as configure() records one, and RAD_E_NOMEM is returned. */
+    bool host_deferred() const { return host_deferred_; }
+    int  place_host(int64_t readonly_bytes);
+
+    /* One line naming each host region's coherence and size, for the startup log; empty when the
+     * host pool has no budget. */
+    std::string host_line() const;
 
     /* Printed at startup and on refusal. Populated on success too, for the placement report's
      * pool totals (spec §16). */
@@ -165,6 +211,9 @@ public:
 
 private:
     Pool weights_, kv_, host_;
+    Pool host_ro_;                     /* Brilliance: place_host's read-only share */
+    MemAllocator* host_alloc_ = nullptr;
+    bool host_deferred_ = false;
     std::string fit_report_;
     bool configured_ = false;
 };

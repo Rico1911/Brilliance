@@ -393,6 +393,46 @@ def main():
                  zpath, extra=solo + four + ["--criteria", ccrit])
     check("a matched baseline on the previous release passes", gate(rec, "perf")["verdict"] == "pass",
           gate(rec, "perf")["reason"])
+
+    print("5c. a four-card case records bus 32's link")
+    lcrit = wjson(os.path.join(tmp, "criteria-link.json"), {
+        "schema": "brilliance-perf-criteria/1",
+        "previous_release": {"tag": "v0", "zip_sha256": prev_zip},
+        "run_conditions": {"tuning": tuning, "card_sets": {"tp4": [3, 6, 9, 32]}},
+        "profiles": {"p4": {"card_set": "tp4"}},
+        "cases": [{"id": "c4l", "profile": "p4", "mode": "measured", "metrics": [],
+                   "bus32_link": {"record": True, "reference": {"gbps": 13.7, "gen": "Gen5 x4"}}}],
+        "metrics": [{"id": "c4l.x", "better": "higher", "target": 100, "noise_floor_pct": 3, "unit": "tok/s"}]})
+
+    def lmeas(name, link):
+        case = {"buses": [3, 6, 9, 32]}
+        if link is not None:
+            case["bus32_link"] = link
+        return wjson(os.path.join(tmp, name), {
+            "schema": "brilliance-perf-measurements/1", "candidate": {"zip_sha256": digest},
+            "conditions": {"tuning": tuning}, "cases": {"c4l": case}, "metrics": {"c4l.x": 101}})
+    p, rec = run(tmp, "link-none", cplan, {"evidence": {"perf": {"measurements": lmeas("lm1.json", None)}}},
+                 zpath, extra=solo + four + ["--criteria", lcrit])
+    g = gate(rec, "perf")
+    check("a four-card case without bus 32's link fails, naming the field", g and g["verdict"] == "fail"
+          and "cases.c4l.bus32_link" in g["reason"], g and g["reason"])
+    p, rec = run(tmp, "link-same", cplan, {"evidence": {"perf": {"measurements": lmeas(
+        "lm2.json", {"gbps": 13.6, "gen": "Gen5 x4"})}}}, zpath, extra=solo + four + ["--criteria", lcrit])
+    g = gate(rec, "perf")
+    check("the reference's link passes and is recorded", g and g["verdict"] == "pass"
+          and any("bus 32 at 13.6 GB/s (Gen5 x4)" in d and "slower" not in d for d in g["details"]),
+          g and (g["reason"], g["details"]))
+    check("... and the case row carries both links", g and {c["id"]: (c.get("measured_bus32_link") or {}).get("gbps")
+          for c in g["cases"]} == {"c4l": 13.6} and g["cases"][0].get("bus32_link_reference") == 13.7)
+    p, rec = run(tmp, "link-slow", cplan, {"evidence": {"perf": {"measurements": lmeas(
+        "lm3.json", {"gbps": 6.9, "gen": "Gen4 x4"})}}}, zpath, extra=solo + four + ["--criteria", lcrit])
+    g = gate(rec, "perf")
+    check("a slower link is said, not failed", g and g["verdict"] == "pass"
+          and any("slower than the reference's 13.7 GB/s" in d for d in g["details"]), g and g["reason"])
+    p, rec = run(tmp, "link-bad", cplan, {"evidence": {"perf": {"measurements": lmeas(
+        "lm4.json", {"gbps": "fast"})}}}, zpath, extra=solo + four + ["--criteria", lcrit])
+    check("a link that is not a number fails", gate(rec, "perf")["verdict"] == "fail"
+          and "not a number" in gate(rec, "perf")["reason"])
     p, rec = run(tmp, "case-tuning", cplan, {"evidence": {"perf": {"measurements": cmeas(
         "cm7.json", c4=written, tun=dict(tuning, voltage_offset_mv=0))}}}, zpath, extra=solo + four + ["--criteria", ccrit])
     check("measurements at other tuning fail", gate(rec, "perf")["verdict"] == "fail"

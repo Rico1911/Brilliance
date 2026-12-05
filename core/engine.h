@@ -843,6 +843,10 @@ private:
     int  ppc_link_start();
     /* After declare: every rank's program and kernel selection agree (audit CO8). */
     int  ppc_agree_program();
+    /* Brilliance (0.4.0, GitHub #5): every serving card's host link, timed at startup one card at a
+     * time, a line a card and a warning on a card much slower than the fastest (diag/linkprobe.h).
+     * Nothing when link-probe is off or on the host backend. */
+    int  link_probe_run();
     /* The leader between steps (ppc5's leader_check): a follower's posted error or the job's
      * abort ends the step loop. */
     int  ppc_leader_check();

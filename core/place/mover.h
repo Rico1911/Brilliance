@@ -480,6 +480,18 @@ struct MoverCounters {
     }
 };
 
+/* ------------------------------------------------------------------ read-only expert pools */
+/* Brilliance (0.4.0, GitHub #5): why `plan`'s expert pools may not live in read-only host memory
+ * (Pools::place_host, rad_dev_alloc_host_readonly), or null when they may. They may when nothing
+ * writes a pool slot once the load is done:
+ *   - a static plan (Plan::dynamic false, --deterministic): a dynamic plan's mover demotes units
+ *     into pool slots, and lends and reclaims them, while serving;
+ *   - nothing on the file tier, in the RAM store or in the file stager's windows: a read there
+ *     deposits a unit into a free pool slot, or relabels a pooled one and reuses its slot;
+ *   - no copyless host copies (--copyless-residents): the cards write them into pool slots.
+ * Mover::init asks this before it reserves anything from a deferred host pool. */
+const char* host_pools_readonly_refusal(const Plan& plan, bool copyless_residents);
+
 /* ------------------------------------------------------------------ the mover */
 class Mover {
 public:
@@ -1069,8 +1081,13 @@ private:
     mutable size_t       rec_cursor_ = 0;
 
     int  retire(HeatEngine* heat, bool with_held = true);
+    std::string move_args(const Move& m, const char* state) const;   /* Brilliance, 0.4.0 */
+    /* Brilliance (0.4.0): set while idle_tick runs, so a failed device call names the idle
+     * lent-slot fill and RADIANCE_LOG=debug lists the fill's copies (mover.cpp, mover_dev_fail). */
+    bool idle_fill_ = false;
     int  record_gate();
-    void* reserve(const char* what, int64_t bytes, int kind);
+    /* `readonly`: from the host pool's read-only share (Pools::host_readonly), when it has one. */
+    void* reserve(const char* what, int64_t bytes, int kind, bool readonly = false);
     int  free_move_record() const;
     int  relayout_weight(rad_weight wi, const uint8_t* const* planes, void* out) const;
     int  start_stage(int32_t unit, int64_t slab_slot);

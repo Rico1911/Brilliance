@@ -1,12 +1,14 @@
-# Brilliance 0.4.0-rc1 for Windows
+# Brilliance 0.4.0 for Windows
 
 A Windows build of [Radiance](https://codeberg.org/StillDeadcode/radiance) 2.6 on its native HIP
-backend, for **Radeon AI PRO R9700** cards. This is Brilliance 0.4.0-rc1, a release candidate for 0.4.0,
+backend, for **Radeon AI PRO R9700** cards. This is Brilliance 0.4.0,
 built with AMD's ROCm 10.2 on Radiance 2.6.0. New: Qwen4-35B-A3B as a preview on one card, with the DFlash2 drafter
 (`qwen4-35b-1card-df2`) or its own MTP head (`qwen4-35b-1card-mtp`), and on two cards in three
 containers; `-b32` variants of four four-card profiles, which keep the fourth card's memory lower.
 A profile can run one process for each card (`ernie55-4card-ppc`, `deepseek41-2card`), each pinning
-its own share of host memory. 0.3.0 was the fork's first stable release, after five alpha previews.
+its own share of host memory. Expert pools that nothing writes after the load are allocated
+non-coherent, which the cards read faster (`host-pool-noncoherent`, on by default), and the startup
+report measures what each card's host link carries (`link-probe`). 0.3.0 was the fork's first stable release, after five alpha previews.
 Each model and layout carries its own status word: some are
 qualified, some soak-clean or supported, some previews, and some not yet qualified (`SUPPORT.md`
 has the table). The limits below apply.
@@ -318,7 +320,7 @@ and agents have not been checked; one that lets you set the base URL and model n
 
 Report bugs and ask questions about this Windows build in the issue tracker of
 github.com/adamczhang/Brilliance, after checking `SUPPORT.md`'s known issues. Include the release
-(`0.4.0-rc1`, or the commit in `MANIFEST.json`), the Adrenalin driver version, the cards and
+(`0.4.0`, or the commit in `MANIFEST.json`), the Adrenalin driver version, the cards and
 the `-Bus` you gave, the profile and anything you changed in it, the exact command (with any key
 removed) and the server's log from its start to the failure. For a server that stopped making
 progress, read it with `bin\brl-stacks.exe` first (`tools\STACKS.md`) and attach what it prints.
@@ -428,9 +430,9 @@ use instead, is in [Not supported and refused](SUPPORT.md#not-supported-and-refu
 | `qwen3-asr-1card.yaml` | Qwen3-ASR 1.7B bf16 (`/v1/audio/transcriptions`, `/v1/realtime`) | 1 | Qualified | - | 16 | off | - |
 | `nemotron-rerank-1card.yaml` | Nemotron 3.5 Rerank 8B BF16 (`/rerank`, `/v1/rerank`) | 1 | Qualified | 32,768 tokens a pair | - | off | - |
 | `sdxl-1card.yaml` | SDXL base 1.0 bf16 (pictures) | 1 | Qualified for `/v1/images/generations` | - | - | off | - |
-| `deepseek41-4card.yaml` | DeepSeek-V4.1-Flash-1017 (bakon3's uncensored container; text) | 4 (TP4), every routed expert on the cards | Runs, not yet qualified (preview) | 4K | 1 | off | bf16 |
-| `deepseek41-2card.yaml` | DeepSeek-V4.1-Flash-1017 (bakon3's uncensored container; text) | 2 (TP2), one process a card ([process-per-card](SUPPORT.md#one-process-a-card-process-per-card)), every off-card expert pinned | Runs, not yet qualified (preview); about 27.3 tokens/s decode and 1,330-1,510 tokens/s prefill; needs about 80 GiB of host memory available to start; matches four cards in distribution within a measured numeric tolerance (`SUPPORT.md`, known issue 14); not bit-identical to `deepseek41-2card-oneproc` on prompts longer than one prefill pass | 4K | 1 | off | bf16 |
-| `deepseek41-2card-oneproc.yaml` | DeepSeek-V4.1-Flash-1017 (bakon3's uncensored container; text) | 2 (TP2), one process, experts that do not fit held in host memory | Runs, not yet qualified (preview); for machines that cannot admit `deepseek41-2card`; about 23.8 tokens/s decode and 143-148 tokens/s prefill; matches four cards in distribution within a measured numeric tolerance (`SUPPORT.md`, known issue 14) | 4K | 1 | off | bf16 |
+| `deepseek41-4card.yaml` | DeepSeek-V4.1-Flash-1017 (the stock UD-IQ1_S container; text) | 4 (TP4), every routed expert on the cards | Runs, not yet qualified (preview) | 4K | 1 | off | bf16 |
+| `deepseek41-2card.yaml` | DeepSeek-V4.1-Flash-1017 (the stock UD-IQ1_S container; text) | 2 (TP2), one process a card ([process-per-card](SUPPORT.md#one-process-a-card-process-per-card)), every off-card expert pinned | Runs, not yet qualified (preview); about 27.3 tokens/s decode and 1,330-1,510 tokens/s prefill; needs about 80 GiB of host memory available to start; matches four cards in distribution within a measured numeric tolerance (`SUPPORT.md`, known issue 14); not bit-identical to `deepseek41-2card-oneproc` on prompts longer than one prefill pass | 4K | 1 | off | bf16 |
+| `deepseek41-2card-oneproc.yaml` | DeepSeek-V4.1-Flash-1017 (the stock UD-IQ1_S container; text) | 2 (TP2), one process, experts that do not fit held in host memory | Runs, not yet qualified (preview); for machines that cannot admit `deepseek41-2card`; about 23.8 tokens/s decode and 143-148 tokens/s prefill; matches four cards in distribution within a measured numeric tolerance (`SUPPORT.md`, known issue 14) | 4K | 1 | off | bf16 |
 | `ernie55-4card.yaml` | ERNIE-5.5-Flash-Preview IQ8R trunk (text, tools) | 4 (TP4), experts tiered to host memory (a pinned pool and ordinary RAM; none read from the file) | Preview: loads and serves; smoke, API and greedy consistency checks pass; about 18.5 tokens/s decode on 0.3.4 (decode-hot experts on the cards), about 750-760 tokens/s prefill (pooled experts staged for prefill) | 16K | 1 | off (the bundled DSpark drafter gave identical text and slower decode) | bf16 |
 | `ernie55-4card-ppc.yaml` | ERNIE-5.5-Flash-Preview IQ8R trunk (text, tools) | 4 (TP4), one process a card ([process-per-card](SUPPORT.md#one-process-a-card-process-per-card)), every off-card expert pinned | Preview: greedy text bit-identical to one process; soak, stop and rank-fault checks pass; about 26.8 tokens/s decode and about 1,030-1,050 tokens/s prefill on 0.3.4 (one process: about 18.5 and 753-761) | 16K | 1 | off | bf16 |
 | `ernie55-4card-b32.yaml` | ERNIE-5.5-Flash-Preview IQ8R trunk (text, tools) | 4 (TP4), experts tiered to host memory | Preview, as `ernie55-4card`: the fourth card keeps about 1 GiB more free and holds about 1 GiB fewer experts; greedy text identical | 16K | 1 | off | bf16 |
@@ -490,9 +492,10 @@ use instead, is in [Not supported and refused](SUPPORT.md#not-supported-and-refu
   Flash-Next two-card start. It overlaps a long prompt's two-card exchanges with its computation;
   on the exact wire it gives the same greedy tokens as without it, and a lost write on its exchange
   is re-sent as on the others (`SUPPORT.md`, "Models and card counts" and known issue 1).
-- **`deepseek41-4card`** serves DeepSeek-V4.1-Flash-1017 (bakon3's uncensored container,
-  `deepseek-v4.1-flash-1017-uncensored.rad` in `bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad`,
-  251.13 GiB, reassembled from the repository's six parts) on four cards, every routed expert on
+- **`deepseek41-4card`** serves DeepSeek-V4.1-Flash-1017 (the stock UD-IQ1_S container,
+  `deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad` in `dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad`,
+  257.85 GiB, reassembled from the repository's 26 parts; bakon3's uncensored container, which has
+  the same trunk and with which the figures here were measured, also serves) on four cards, every routed expert on
   the cards; its 103 GiB Engram table is read from the file as each step needs it. A preview: text
   only, 4,096 tokens, one request at a time, no drafting; it runs and is not yet qualified. The
   checkpoint sets no sampling of its own, so send `temperature` with each request. Windows HIP
@@ -679,6 +682,8 @@ The [known-issue table](SUPPORT.md#known-issues) records each Windows support li
   and the SHA-256 of every other file in the package.
 - `SUPPORT.md`: models and card counts, upstream's features on Windows, the known issues, and what
   changes from Brilliance 0.2.2. `SERVICE.md` covers the Windows service preview.
+- `MEMORY.md`: pinned memory, RAM and cards on Windows: what limits each, what was measured, and
+  how much RAM the shipped profiles need with one, two or four cards.
 - `REFERENCE.md`: every setting, with its default and values: the profile's YAML keys, the
   scripts' parameters, the tools' flags and the environment variables.
 - `TERMS-OF-USE.md`: the terms-of-use template the server shows at `/terms` (above).
@@ -802,15 +807,16 @@ The [known-issue table](SUPPORT.md#known-issues) records each Windows support li
       Technology Co., Ltd. All Rights Reserved." `TERMS-OF-USE.md` passes the non-commercial limit
       on to the people you serve.
     - **The container** is a modified copy: its linear weights are re-encoded as rotated int8.
-  - **DeepSeek-V4.1-Flash-1017, bakon3's uncensored container**
-    (`bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad`, text): the **MIT License**, as DeepSeek's
+  - **DeepSeek-V4.1-Flash-1017, the stock UD-IQ1_S container**
+    (`dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad`, text): the **MIT License**, as DeepSeek's
     `deepseek-ai/DeepSeek-V4.1-Flash-1017` (`LICENSE` there: "Copyright (c) 2023 DeepSeek";
-    `/terms/licenses/deepseek-mit`). The container's README states MIT for the original and for its
-    modifications, and neither repository is gated. No use restrictions to pass on; a copy passed
-    on keeps the copyright notice and the licence. The
-    container is a modified copy, not a DeepSeek release: its weights are re-encoded to GGML
-    types, its Engram table is generated from the tokenizer, and 18 attention-output projections
-    are edited to remove the model's refusal direction ("abliterated"), so it refuses less than
+    `/terms/licenses/deepseek-mit`). The container's repository states MIT and carries DeepSeek's
+    `LICENSE`, and neither repository is gated. No use restrictions to pass on; a copy passed on
+    keeps the copyright notice and the licence. The container is a re-encoded copy, not a DeepSeek
+    release: its weights are quantised to GGML types (Unsloth's UD-IQ1_S mix) and its drafter's
+    routed experts to q8_0; the weights are not otherwise edited. bakon3's uncensored container,
+    which also serves with these profiles, is under the same licence but edits 18 attention-output
+    projections to remove the model's refusal direction ("abliterated"), so it refuses less than
     DeepSeek's model.
   - **Hy4-flash IQR-V4** (`keptn/hy4-flash-iqr-v4`, text): the **Tencent Hy License 1.0**
     (`LICENSE` and `NOTICE` in that repository; `/terms/licenses/tencent-hy-1.0`), derived from

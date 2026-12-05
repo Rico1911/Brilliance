@@ -8,13 +8,19 @@
 # bit-identical; the container was built with rkcth's fork of Radiance, and
 # Radiance 2.5.0's qwen4exp_fp8 loads its bf16 hyper-connection mixers. MTP acceptance about 48% at
 # depth 3 on the checked prompts.
+# checkpoint-slots 32 (was 0, as the README; changed 2026-12-05 so repeated prompts reuse their prefix):
+# checked at two cards (2026-12-05, Radiance 2.6): a repeated long prompt took 2,048 tokens from the
+# cache; about 21.7 GiB a card.
 #
 # What the settings do:
 #   tp: 2                         each card holds about 10.8 GiB of weights (README; estimate).
 #   max-model-len 200000 x 8      eight requests; about 1 GiB of int8 KV a card for one full-length
 #   kv-cache-dtype: i8            request (estimate).
 #   num-speculative-tokens: 3     the MTP layer, three chained drafts (the README's RDNA4 setting).
-#   checkpoint-slots: 0           as the README: auto pinned 19.8 GiB at tp 2 upstream (320 slots).
+#   checkpoint-slots: 32          32 linear-state snapshots in pinned host memory (about 2 GiB,
+#                                 estimate), so repeated long prompts reuse their prefix; 0 (the
+#                                 README's) keeps none, so every prompt prefills in full. Not auto:
+#                                 at tp 2 auto pinned 19.8 GiB for 320 slots upstream (README).
 #   weight-prefetch: off          as our other TP2 profiles on Windows (prefetch-ab, 2026-11-22);
 #                                 not measured on this model.
 #   ngram-placement: disk         the 19.07 GiB n-gram table is read from the file mapping (the default
@@ -22,8 +28,9 @@
 #                                 GiB), leaving little room for the KV cache.
 #
 # Memory (measured 2026-12-05, buses 6+32): the cards 20.2 GiB each without drafts, 21.7 GiB with MTP
-# (the plan: 10.42 GiB weights and 9.99 GiB KV a card); pinned about 1 GiB (the token embedding) of the
-# about 47.8 GiB one process seeing two cards may pin. Host RAM: Windows' Available fell about 4 GiB
+# (the plan: 10.42 GiB weights and 9.99 GiB KV a card); pinned about 1 GiB (the token embedding; the
+# 32 checkpoint slots add about 2 GiB, an estimate not yet measured) of the about 47.8 GiB one process
+# seeing two cards may pin. Host RAM: Windows' Available fell about 4 GiB
 # when the server started alone. Its private bytes read 45.5-48.4 GiB: with two cards visible HIP's
 # virtual memory is off and Windows charges every VRAM allocation to the process's commit (private
 # bytes = both cards' VRAM + about 5.1 GiB, on every two-card arm). That commit counts against the
@@ -58,6 +65,6 @@ models:
     max-model-len: 200000
     kv-cache-dtype: i8
     num-speculative-tokens: 3
-    checkpoint-slots: 0
+    checkpoint-slots: 32
     weight-prefetch: off
     ngram-placement: disk

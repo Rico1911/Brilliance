@@ -19,14 +19,17 @@ Plugins are built for Windows from a source build's SDK.
   [codeberg.org/Dad_Vibes/Brilliance](https://codeberg.org/Dad_Vibes/Brilliance). Its `.rad` containers do
   not load in this version ([from 0.2.2](#from-brilliance-022);
   [deprecated and unsupported models](#deprecated-and-unsupported-models)).
-- **Brilliance 0.4.0-rc1 is this fork's current release, a release candidate for 0.4.0: Radiance 2.6
-  underneath, and Qwen4-35B-A3B on one and two cards.** Qwen4-35B-A3B runs as a preview on one card with the DFlash2 or MTP drafter
-  (`qwen4-35b-1card-df2`, `qwen4-35b-1card-mtp`) and on two cards in three containers. Four
-  four-card profiles gain `-b32` variants that keep the fourth card's memory lower. LTX-2.5's
-  published container loads again. The package is built with ROCm 10.2.0 (HIP 7.17), on Radiance
-  2.6.0. The package, `Brilliance-0.4.0-rc1-<sha>-win64.zip`, is on the
-  [v0.4.0-rc1 release page](https://github.com/adamczhang/Brilliance/releases/tag/v0.4.0-rc1); the previous release, 0.3.4, stays on its
-  [release page](https://github.com/adamczhang/Brilliance/releases/tag/v0.3.4).
+- **Brilliance 0.4.0 is this fork's current release: Radiance 2.6 underneath, and Qwen4-35B-A3B on
+  one and two cards.** Qwen4-35B-A3B runs as a preview on one card with the DFlash2 or MTP drafter
+  (`qwen4-35b-1card-df2`, `qwen4-35b-1card-mtp`) and on two cards in three containers. Expert
+  pools in pinned host memory that nothing writes after the load are allocated non-coherent, which
+  the cards read faster (`host-pool-noncoherent`, on by default), and the startup report measures
+  what each card's host link carries (`link-probe`). Four four-card profiles gain `-b32` variants
+  that keep the fourth card's memory lower. LTX-2.5's published container loads again. The package
+  is built with ROCm 10.2.0 (HIP 7.17), on Radiance 2.6.0. The package,
+  `Brilliance-0.4.0-<sha>-win64.zip`, is on the [v0.4.0 release page](https://github.com/adamczhang/Brilliance/releases/tag/v0.4.0); its
+  release candidate, [0.4.0-rc1](https://github.com/adamczhang/Brilliance/releases/tag/v0.4.0-rc1), and the previous release,
+  [0.3.4](https://github.com/adamczhang/Brilliance/releases/tag/v0.3.4), stay on their release pages.
   0.3.0 was the first stable release, after five alpha previews (0.3.0-alpha.1 was the first
   public release).
   Stable means the release gates passed on the tested hardware; it does not make every model or
@@ -53,7 +56,7 @@ Upstream's own README is kept unchanged as [RADIANCE-README.md](RADIANCE-README.
 
 ## Status
 
-Release 0.4.0-rc1, a release candidate for 0.4.0. What is qualified on Windows today, from [win/SUPPORT.md](win/SUPPORT.md):
+Release 0.4.0. What is qualified on Windows today, from [win/SUPPORT.md](win/SUPPORT.md):
 
 - **One card:** Qwen3.8-27B (IQ4R-L-V4 qualified, IQ8R-V4 soak-clean); Gemma 4 31B a4 and Gemma 4
   12B i8g, qualified (chat, tools, pictures and video; audio too on the 12B).
@@ -79,7 +82,7 @@ Release 0.4.0-rc1, a release candidate for 0.4.0. What is qualified on Windows t
 - **Four cards:** Qwen3.8-Flash-Next IQR-V4, supported with every expert on the cards. Long-run
   stability is unproven on the current profile; its stops are bounded without CPU load beside
   them, and a stop beside a large build is untested.
-  DeepSeek-V4.1-Flash-1017 (bakon3's uncensored container) runs as a preview with every routed
+  DeepSeek-V4.1-Flash-1017 (the stock UD-IQ1_S container) runs as a preview with every routed
   expert on the cards.
 - **Hy4-flash IQR-V4 u3** runs as a preview on four cards with every routed expert on the cards, and
   on two cards with the experts that do not fit held in host memory (text and tools; DFly2 drafting).
@@ -169,8 +172,8 @@ Check your hardware before you download anything:
 
 ### 2. Get the package
 
-Download `Brilliance-0.4.0-rc1-<sha>-win64.zip` from the
-[v0.4.0-rc1 release](https://github.com/adamczhang/Brilliance/releases/tag/v0.4.0-rc1) (the previous release,
+Download `Brilliance-0.4.0-<sha>-win64.zip` from the
+[v0.4.0 release](https://github.com/adamczhang/Brilliance/releases/tag/v0.4.0) (the previous release,
 `Brilliance-0.3.4-<sha>-win64.zip`, is on the [v0.3.4 release](https://github.com/adamczhang/Brilliance/releases/tag/v0.3.4)), check it
 against the `.sha256` beside it (`Get-FileHash <zip>` in PowerShell), and unzip it anywhere; a path with spaces
 works. You can also [build it from source](#building-from-source). With no usable GPU, the same package serves
@@ -236,7 +239,7 @@ Every container is on Hugging Face:
 | `krea-2-turbo-iq8r.rad` | [`StillDeadcode/krea-2-turbo-radiance-iq8r`](https://huggingface.co/StillDeadcode/krea-2-turbo-radiance-iq8r) (gated: accept its licence with your own account) | 16.37 GiB | `krea2-turbo-1card` |
 | `qwen-image-2.1-iq8r.rad` | [`StillDeadcode/radiance-qwen-image-2.1-iq8r`](https://huggingface.co/StillDeadcode/radiance-qwen-image-2.1-iq8r) | 16.13 GiB | `qwen-image-1card` |
 | `ltx-2.5-distilled-iq8r.rad` | [`StillDeadcode/radiance-ltx-2.5-distilled-iq8r`](https://huggingface.co/StillDeadcode/radiance-ltx-2.5-distilled-iq8r) (gated: accept its licence with your own account) | 36.86 GiB | `ltx-2.5-1card` |
-| `deepseek-v4.1-flash-1017-uncensored.rad` | [`bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad`](https://huggingface.co/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad) (six parts to join, as its `RUNNING.md` says; `-Fetch` does not join them) | 251.13 GiB | `deepseek41-4card`, `deepseek41-2card`, `deepseek41-2card-oneproc` |
+| `deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad` | [`dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad`](https://huggingface.co/dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad) (26 parts to join, as its README says; `-Fetch` does not join them; bakon3's uncensored `deepseek-v4.1-flash-1017-uncensored.rad`, which has the same trunk, also serves) | 257.85 GiB | `deepseek41-4card`, `deepseek41-2card`, `deepseek41-2card-oneproc` |
 | `hy4-flash-iqr-v4-u3.rad` | [`keptn/hy4-flash-iqr-v4`](https://huggingface.co/keptn/hy4-flash-iqr-v4) | 128.61 GiB | `hy4-4card-dfly`, `hy4-2card`, `hy4-2card-dfly` |
 | `ernie55-iq8r-dspark.rad` (with `ernie55-chat-template.jinja`, which the profile needs) | [`gostar77/ernie-5.5-flash-iq8r-dspark-radiance`](https://huggingface.co/gostar77/ernie-5.5-flash-iq8r-dspark-radiance) | 154.62 GiB | `ernie55-4card` |
 | `glm53-flash-iqr-v4.rad` | [`animusnull/glm-5.3-flash-iqr-v4`](https://huggingface.co/animusnull/glm-5.3-flash-iqr-v4) | 158.94 GiB | `glm53-flash-4card-ppc`, `glm53-flash-4card` |
@@ -457,9 +460,9 @@ Select-String -Path .\radiance-qwen27-preview.log -Pattern 'listening on'   # pr
 | `qwen3-asr-1card` | Qwen3-ASR 1.7B bf16 (`/v1/audio/transcriptions`, `/v1/realtime`) | 1 | **Qualified** | - | 16 | off | - |
 | `nemotron-rerank-1card` | Nemotron 3.5 Rerank 8B BF16 (`/rerank`, `/v1/rerank`) | 1 | **Qualified** | 32,768 tokens a pair | - | off | - |
 | `sdxl-1card` | SDXL base 1.0 bf16 (pictures) | 1 | **Qualified** for `/v1/images/generations` | - | - | off | - |
-| `deepseek41-4card` | DeepSeek-V4.1-Flash-1017 (bakon3's uncensored container; text) | 4 (TP4), every routed expert on the cards | **Runs, not yet qualified** (preview) | 4K | 1 | off | bf16 |
-| `deepseek41-2card` | DeepSeek-V4.1-Flash-1017 (bakon3's uncensored container; text) | 2 (TP2), one process a card ([process-per-card](win/SUPPORT.md#one-process-a-card-process-per-card)), every off-card expert pinned | **Runs, not yet qualified** (preview); about 27.3 tokens/s decode and 1,330-1,510 tokens/s prefill; needs about 80 GiB of host memory available to start; matches four cards in distribution within a measured numeric tolerance ([known issue 14](win/SUPPORT.md#known-issues)); not bit-identical to `deepseek41-2card-oneproc` on prompts longer than one prefill pass | 4K | 1 | off | bf16 |
-| `deepseek41-2card-oneproc` | DeepSeek-V4.1-Flash-1017 (bakon3's uncensored container; text) | 2 (TP2), one process, experts that do not fit held in host memory | **Runs, not yet qualified** (preview); for machines that cannot admit `deepseek41-2card`; about 23.8 tokens/s decode and 143-148 tokens/s prefill; matches four cards in distribution within a measured numeric tolerance ([known issue 14](win/SUPPORT.md#known-issues)) | 4K | 1 | off | bf16 |
+| `deepseek41-4card` | DeepSeek-V4.1-Flash-1017 (the stock UD-IQ1_S container; text) | 4 (TP4), every routed expert on the cards | **Runs, not yet qualified** (preview) | 4K | 1 | off | bf16 |
+| `deepseek41-2card` | DeepSeek-V4.1-Flash-1017 (the stock UD-IQ1_S container; text) | 2 (TP2), one process a card ([process-per-card](win/SUPPORT.md#one-process-a-card-process-per-card)), every off-card expert pinned | **Runs, not yet qualified** (preview); about 27.3 tokens/s decode and 1,330-1,510 tokens/s prefill; needs about 80 GiB of host memory available to start; matches four cards in distribution within a measured numeric tolerance ([known issue 14](win/SUPPORT.md#known-issues)); not bit-identical to `deepseek41-2card-oneproc` on prompts longer than one prefill pass | 4K | 1 | off | bf16 |
+| `deepseek41-2card-oneproc` | DeepSeek-V4.1-Flash-1017 (the stock UD-IQ1_S container; text) | 2 (TP2), one process, experts that do not fit held in host memory | **Runs, not yet qualified** (preview); for machines that cannot admit `deepseek41-2card`; about 23.8 tokens/s decode and 143-148 tokens/s prefill; matches four cards in distribution within a measured numeric tolerance ([known issue 14](win/SUPPORT.md#known-issues)) | 4K | 1 | off | bf16 |
 | `hy4-4card-dfly` | Hy4-flash IQR-V4 u3 (text, tools) | 4 (TP4), every routed expert on the cards | **Preview**: loads and serves; smoke and greedy consistency checks pass; pipelined prefill on by default since 0.3.3 (about a third faster prefill from 16K tokens) | 64K | 8 | DFly2, five positions, adaptive depth | bf16 |
 | `hy4-2card` | Hy4-flash IQR-V4 u3 (text, tools) | 2 (TP2), experts tiered to host memory | **Preview**: loads and serves; smoke and greedy consistency checks pass | 8K | 1 | off | bf16 |
 | `hy4-2card-dfly` | Hy4-flash IQR-V4 u3 (text, tools) | 2 (TP2), experts tiered to host memory | **Preview**: loads and serves; smoke and greedy consistency checks pass; slower on prose than `hy4-2card` | 32K | 2 | DFly2, five positions, adaptive depth | bf16 |
@@ -718,7 +721,7 @@ embedding coverage. The CPU-only package (`-win64-cpu`) can be built from source
 - **Bugs and questions about the Windows build:** open an issue at
   [github.com/adamczhang/Brilliance/issues](https://github.com/adamczhang/Brilliance/issues). Check
   [win/SUPPORT.md](win/SUPPORT.md)'s known issues first.
-- **Include:** the release (`0.4.0-rc1`, or the `MANIFEST.json` commit), the Adrenalin driver version, the
+- **Include:** the release (`0.4.0`, or the `MANIFEST.json` commit), the Adrenalin driver version, the
   cards and the `-Bus` you gave, the profile and anything you changed in it, the exact command (with any key
   removed), and the server's log from its start to the failure.
 - **A server that stopped making progress:** read it with `bin\brl-stacks.exe` before stopping it
@@ -813,7 +816,7 @@ models, text only.
 | FLUX.3 [klein] IQ8R, Krea 2 Turbo IQ8R (new in 0.4.0) | **Preview** | `flux3-klein-1card`, `krea2-turbo-1card` (1) |
 | Muse Glimmer 30B IQ8R + DFlash (new in 0.4.0) | **Preview** | `muse-glimmer-30b-2card` (2) |
 | LTX-2.5 distilled IQ8R | **Qualified** for standalone jobs with `h264_mf` | `ltx-2.5-1card` (1) |
-| DeepSeek-V4.1-Flash-1017 (bakon3) | **Runs, not yet qualified** (preview) | `deepseek41-4card` (4), `deepseek41-2card` (2, one process a card, faster), `deepseek41-2card-oneproc` (2) |
+| DeepSeek-V4.1-Flash-1017 (stock UD-IQ1_S) | **Runs, not yet qualified** (preview) | `deepseek41-4card` (4), `deepseek41-2card` (2, one process a card, faster), `deepseek41-2card-oneproc` (2) |
 | Hy4-flash IQR-V4 u3 and u4 | **Preview** | `hy4-4card-dfly`, `hy4-4card-dfly-u4`, `hy4-4card-dfly-u4-b32` (4); `hy4-2card`, `hy4-2card-dfly`, `hy4-2card-u4` (2) |
 | ERNIE-5.5-Flash-Preview | **Preview**, four cards only | `ernie55-4card-ppc` (4, one process a card, faster), `ernie55-4card` (4), `ernie55-4card-b32`, `ernie55-4card-ppc-b32` (4) |
 | GLM-5.3-Flash IQR-V4 | **Preview**, four cards only | `glm53-flash-4card-ppc` (4, one process a card, faster, text), `glm53-flash-4card` (4, also pictures) |
@@ -843,7 +846,7 @@ The details by card count:
 | Qwen4-35B-A3B IQ8R + DFlash2 ([`StillDeadcode/qwen4-35b-a3b-iq8r-rtn`](https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iq8r-rtn), 54.20 GiB; Apache 2.0, the DFlash2 drafter's card states no licence) | - | **Preview**: 200K x 8, int8 KV, DFlash2 adaptive; about 28.3 GiB a card. Profile: `qwen4-35b-iq8r-df2-2card` | Not run |
 | Qwen4-35B-A3B IQ4R-v4, rkcth's ([`rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4`](https://huggingface.co/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4), 40.50 GiB; Apache 2.0) | - | **Preview**: 200K x 8, int8 KV, MTP 3; about 21.7 GiB a card. Profile: `qwen4-35b-iq4r-2card` | Not run |
 | Qwen-Image 2.1 IQ8R ([`StillDeadcode/radiance-qwen-image-2.1-iq8r`](https://huggingface.co/StillDeadcode/radiance-qwen-image-2.1-iq8r), 16.13 GiB; non-commercial licence) | **Qualified** for generation: `/v1/images/generations`, PNG, JPEG and WebP; a seed repeats its picture byte for byte; sizes from 512x512 to the default 2048x2048. Edits work for most seeds ([known issue 13](win/SUPPORT.md#known-issues)) | Not run | - |
-| DeepSeek-V4.1-Flash-1017, bakon3's uncensored container ([`bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad`](https://huggingface.co/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad), 251.13 GiB; MIT) | - | **Runs, not yet qualified** (preview): experts that do not fit the cards held in host memory. With one process a card (`deepseek41-2card`): every off-card expert in a 32 GiB pinned pool a card, staged to the card for prefill; about 27.3 tokens/s decode and 1,512 / 1,327 tokens/s prefill at 2K / 3.5K; it pins 64 GiB and needs about 80 GiB available to start (Available fell to about 40 GiB while it served). In one process (`deepseek41-2card-oneproc`): a 20 GiB pinned pool a card and about 9 GiB a card in ordinary RAM (about 61-63 GiB less available while it serves); about 23.8 tokens/s decode and 148 / 143 prefill. The two are not bit-identical on prompts longer than one prefill pass. Both match four cards in distribution within a measured numeric tolerance, while greedy text can differ token by token ([known issue 14](win/SUPPORT.md#known-issues)). Send `temperature` with each request. Profiles: `deepseek41-2card`, `deepseek41-2card-oneproc` | **Runs, not yet qualified** (preview): text, chat with thinking on and off; 4K x 1, bf16 KV, no drafting; every routed expert on the cards, the 103 GiB Engram table read from the file. Send `temperature` with each request. Profile: `deepseek41-4card` |
+| DeepSeek-V4.1-Flash-1017, the stock UD-IQ1_S container ([`dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad`](https://huggingface.co/dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad), 257.85 GiB; MIT; the figures were measured with bakon3's uncensored container, which has the same trunk) | - | **Runs, not yet qualified** (preview): experts that do not fit the cards held in host memory. With one process a card (`deepseek41-2card`): every off-card expert in a 32 GiB pinned pool a card, staged to the card for prefill; about 27.3 tokens/s decode and 1,512 / 1,327 tokens/s prefill at 2K / 3.5K; it pins 64 GiB and needs about 80 GiB available to start (Available fell to about 40 GiB while it served). In one process (`deepseek41-2card-oneproc`): a 20 GiB pinned pool a card and about 9 GiB a card in ordinary RAM (about 61-63 GiB less available while it serves); about 23.8 tokens/s decode and 148 / 143 prefill. The two are not bit-identical on prompts longer than one prefill pass. Both match four cards in distribution within a measured numeric tolerance, while greedy text can differ token by token ([known issue 14](win/SUPPORT.md#known-issues)). Send `temperature` with each request. Profiles: `deepseek41-2card`, `deepseek41-2card-oneproc` | **Runs, not yet qualified** (preview): text, chat with thinking on and off; 4K x 1, bf16 KV, no drafting; every routed expert on the cards, the 103 GiB Engram table read from the file. Send `temperature` with each request. Profile: `deepseek41-4card` |
 | Hy4-flash IQR-V4 u3 ([`keptn/hy4-flash-iqr-v4`](https://huggingface.co/keptn/hy4-flash-iqr-v4), 128.61 GiB; Tencent Hy License 1.0) | Not run | **Preview**: 8K x 1, no drafting, experts tiered to a pinned host pool; smoke and greedy consistency checks pass. With DFly2 at 32K x 2, slower on prose. Profiles: `hy4-2card`, `hy4-2card-dfly` | **Preview**: 64K x 8, DFly2 drafting, every expert on the cards; smoke and greedy consistency checks pass. Pipelined prefill on by default since 0.3.3: about a third faster prefill from 16K tokens. Profile: `hy4-4card-dfly` |
 | Hy4-flash IQR-V4 u4 ([`keptn/hy4-flash-iqr-v4`](https://huggingface.co/keptn/hy4-flash-iqr-v4), `hy4-flash-iqr-v4-u4.rad`, 140.11 GiB; the model card's lowest-KL file; Tencent Hy License 1.0) | Not run | **Preview**: `hy4-2card`'s settings (8K x 1, no drafting) with a 21,504 MiB pinned host pool (u4's experts are about 11.5 GiB larger than u3's); smoke, API and greedy consistency checks pass. 28.7 tokens/s combined decode (one sequence), against 47.3 for u3's `hy4-2card`, the faster profile on two cards. Profile: `hy4-2card-u4` | **Preview**: `hy4-4card-dfly`'s settings (64K x 8, DFly2 drafting, every expert on the cards); smoke and API checks pass. About 157 tokens/s combined decode, the same as u3 on four cards. Pipelined prefill on by default since 0.3.3: about a third faster prefill from 16K tokens. Profile: `hy4-4card-dfly-u4` |
 | ERNIE-5.5-Flash-Preview, IQ8R trunk + DSpark ([`gostar77/ernie-5.5-flash-iq8r-dspark-radiance`](https://huggingface.co/gostar77/ernie-5.5-flash-iq8r-dspark-radiance), 154.62 GiB; Apache-2.0) | - | - | **Preview** (TP4): 16K x 1, bf16 KV, drafting off. Each card holds about 19 GiB of experts; the rest sit in an 18 GiB pinned pool and 45 GiB of ordinary RAM, none read from the file. Chat (thinking on and off), raw completions, tools and streaming pass; greedy text repeats exactly. The decode-hot experts stay on the cards (`expert-profile`, shipped beside the profile). About 18.5 tokens/s decode and 750-760 tokens/s prefill at 2K and 8K on 0.3.4, the pooled experts staged for prefill (indications). Needs about 80 GiB of free host memory. Profile: `ernie55-4card`. One process a card ([process-per-card](win/SUPPORT.md#one-process-a-card-process-per-card)): `ernie55-4card-ppc` (every off-card expert pinned and staged for prefill; about 26.8 tokens/s decode, prefill about 1.4 times one process's) |
@@ -951,7 +954,7 @@ inkling2-mini-iqr-v4-1card)".
 | Brilliance 0.2.2's Qwen3.8-27B containers: `qwen3.8-27b-exl3-6.00bpw-plain.rad` (EXL3), `qwen3.8-27b-fp8.rad` (FP8). 0.2.2's profiles `qwen3.8-27b-exl3`, `qwen3.8-27b-fp8`, `qwen3.8-27b-iq8r` | 0.3.0 | [`StillDeadcode/qwen3.8-27b-iqr-v4`](https://huggingface.co/StillDeadcode/qwen3.8-27b-iqr-v4): `qwen3.8-27b-iq4r-l-v4.rad` (17.42 GiB) with `qwen27-preview`, or `qwen3.8-27b-iq8r-v4.rad` (27.58 GiB) with `qwen27-iq8r-1card` or `qwen27-iq8r-2card` |
 | Qwen's block-FP8 checkpoint `Qwen/Qwen3.8-27B-FP8`, and any other checkpoint folder whose `config.json` says `quant_method: fp8` with 128 x 128 blocks | 0.3.0 | For Qwen3.8-27B, the containers in the row above. For another model, its published IQ8R or IQR-V4 `.rad`, or a conversion with an IQ8R recipe (`bin\rad-convert.exe`, CPU only on Windows) |
 | Brilliance 0.2.2's Qwen3.8-Flash-Next containers: `qwen3.8-next-flash-fp8-iq4r-moe.rad` and `qwen3.8-next-flash-uncensored-fp8-iq4r-moe.rad`. 0.2.2's profiles `flashnext`, `flashnext-standard`, `flashnext-uncensored`, `flashnext-tp4`, `flashnext-tp2x2` | 0.3.0 | `qwen3.8-next-flash-iqr-v4.rad` (113.32 GiB) from [`StillDeadcode/qwen3.8-next-flash-iqr-v4`](https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4), profile `flashnext-2card` (two cards) or `flashnext-4card` (four) |
-| Brilliance 0.2.2's DeepSeek-V4.1 profiles `deepseek41`, `deepseek41-tp4`, `deepseek41-tp2x2` | 0.3.0 | `deepseek41-2card` or `deepseek41-4card`, with `deepseek-v4.1-flash-1017-uncensored.rad` as [`bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad`](https://huggingface.co/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad) has it now. 0.2.2's DeepSeek-V4.1 containers are not read. `serve.ps1` answers only these profile names here: 0.2.2's DeepSeek file has the same name and repository as the current one, so it cannot be told apart by name, and `radiance.exe` refuses it with its own reason |
+| Brilliance 0.2.2's DeepSeek-V4.1 profiles `deepseek41`, `deepseek41-tp4`, `deepseek41-tp2x2` | 0.3.0 | `deepseek41-2card` or `deepseek41-4card`, with `deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad` from [`dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad`](https://huggingface.co/dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad). 0.2.2's DeepSeek-V4.1 containers are not read. `serve.ps1` answers only these profile names here: 0.2.2's DeepSeek file has the same name and repository as bakon3's current uncensored one, so it cannot be told apart by name, and `radiance.exe` refuses it with its own reason |
 | Brilliance 0.2.2's GLM-5.3-Flash MXFP4 container `glm-5.3-flash-mxfp4.rad`. 0.2.2's profile `glm53-flash-tp4` | 0.3.0 | `glm53-flash-iqr-v4.rad` (158.94 GiB) from [`animusnull/glm-5.3-flash-iqr-v4`](https://huggingface.co/animusnull/glm-5.3-flash-iqr-v4) with `glm53-flash-4card-ppc` or `glm53-flash-4card` (four cards) |
 | Brilliance 0.2.2's Gemma 4 26B-A4B FP8 container `gemma4-26b-a4b-dflash-fp8.rad`. 0.2.2's profile `gemma4-26b-a4b-fp8` | 0.3.0 | No Gemma 4 26B-A4B profile. The profiled Gemma 4 models are `gemma4-31b-a4.rad` (`gemma4-31b-1card`) and `gemma4-12b-i8g.rad` (`gemma4-12b-1card`) |
 | A `.rad` of an older format version (from Radiance before 2.x) | 0.3.0 | The model's current container from its repository |

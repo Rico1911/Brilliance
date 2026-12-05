@@ -199,6 +199,21 @@ extern "C" int64_t rad_xp_behind(int device);
 extern "C" void*   rad_dev_alloc_uncached(int64_t bytes);
 extern "C" void    rad_dev_free_uncached(void* p);
 
+/* Brilliance (0.4.0, GitHub #5): `bytes` of pinned host memory mapped for every card at the same
+ * address, as a RAD_MEM_HOST_MAPPED allocation is, for a region the cards only read and the host
+ * writes only before the kernels that read it are queued: a static plan's expert pools
+ * (Pools::place_host, core/mem/pools.h). Nothing a kernel or a copy engine writes, and nothing the
+ * host reads or writes while kernels run, may live in it.
+ *
+ * On the Windows native backend it is non-coherent: a kernel reading it in place does not snoop
+ * the host's caches. In-place expert reads of coherent memory measured about 3x slower than
+ * Linux's (C1, win/investigations/2026-12-05-issue5-plan.md). Every other backend, Linux's AQL
+ * included, makes an ordinary RAD_MEM_HOST_MAPPED
+ * allocation. Counted, pinned and freed as RAD_MEM_HOST_MAPPED (rad_dev_free). `*distinct`, when
+ * given, is 1 when the backend made the cheaper kind and 0 when it made the ordinary one. Null with
+ * the reason in rad_dev_last_error() on a failure. */
+extern "C" void*   rad_dev_alloc_host_readonly(int64_t bytes, int* distinct);
+
 /* [foff, foff + bytes) of the open file `fd`, mapped MAP_SHARED and pinned for every card as a
  * RAD_MEM_HOST_MAPPED allocation is: one range at the same address on host and cards. For a table
  * that engines on separate cards share through a tmpfs file (format/table_share.h). `foff` is a
@@ -462,6 +477,10 @@ struct DeviceBackend {
      * no fault records. */
     int     (*coll_fault_poll)(char* buf, int cap);
     int     (*coll_counters)(int64_t* out, int n);
+    /* ---- Brilliance (0.4.0, GitHub #5): see rad_dev_alloc_host_readonly. Null on a backend whose
+     * pinned host memory comes in one kind; the call then makes an ordinary RAD_MEM_HOST_MAPPED
+     * allocation. */
+    void*   (*alloc_host_readonly)(int64_t bytes);
 };
 
 

@@ -49,6 +49,14 @@ __attribute__((weak)) void* rad_dev_alloc(int64_t bytes, int) {
 #endif
 }
 __attribute__((weak)) void rad_dev_free(void* p, int) { std::free(p); }
+/* Brilliance (0.4.0): Pools' read-only share (core/mem/pools.cpp) calls this; without a fake the
+ * linker pulls in dispatch.cpp.o for it, and its strong device calls replace every fake here (the
+ * 0.4.0 suite: the_device_fakes_are_the_ones_linked failed and sched_test segfaulted). An
+ * ordinary fake allocation, reported as not the distinct kind, as a one-kind backend's is. */
+__attribute__((weak)) void* rad_dev_alloc_host_readonly(int64_t bytes, int* distinct) {
+    if (distinct) *distinct = 0;
+    return rad_dev_alloc(bytes, RAD_MEM_HOST_MAPPED);
+}
 
 /* The builder binds a card before allocating a rank's staging slab. Stubbed because, if missing,
  * the linker would pull in dispatch.cpp.o, whose strong rad_dev_alloc/rad_memcpy_async would
@@ -88,6 +96,18 @@ __attribute__((weak)) int  rad_event_create_as(RadEvent* e, unsigned) { *e = &g_
 __attribute__((weak)) void rad_event_destroy(RadEvent) {}
 __attribute__((weak)) int  rad_event_record(RadEvent, RadStream) { return RAD_OK; }
 __attribute__((weak)) int  rad_event_sync(RadEvent) { return RAD_OK; }
+/* Brilliance (0.4.0): calls the 0.4.0 code added in objects this binary links -- the step upload's
+ * error report (batch.cpp: rad_dev_last_error), the idle lent-slot fill's gate (mover.cpp:
+ * rad_event_wait) and the link probe's stream (rad_stream_create / _destroy). Any one unfaked
+ * pulls dispatch.cpp.o in, whose strong calls replace every fake here. */
+__attribute__((weak)) int  rad_event_wait(RadStream, RadEvent) { return RAD_OK; }
+__attribute__((weak)) int  rad_stream_create(RadStream* out, int) {
+    static int g_fake_stream;
+    *out = (RadStream)&g_fake_stream;
+    return RAD_OK;
+}
+__attribute__((weak)) void rad_stream_destroy(RadStream) {}
+__attribute__((weak)) const char* rad_dev_last_error(void) { return ""; }
 
 }  /* extern "C" */
 

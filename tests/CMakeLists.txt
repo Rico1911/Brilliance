@@ -1347,18 +1347,25 @@ endif()
 # depth sweep's cases differ in their operand shapes and all run. OpenMP waits passively: the host
 # libraries' teams would otherwise spin between launches and starve what ctest -j runs beside them.
 set(RAD_KBENCH_LABELS "kbench")
+# Brilliance: in a HIP build the device libraries need a card, so with none visible (HIP hidden, or
+# a machine without one) every device row would fail "no ROCm-capable device". The replays then exit
+# 77 before loading anything (rad-kbench --skip-without-card), which ctest counts as a skip, as the
+# other card tests do. A host-only build's libraries run on the host backend and replay as before.
+set(RAD_KBENCH_CARD_ARG "")
 if(RAD_HIP_FOUND AND TARGET libr4d)
   set(RAD_KBENCH_LABELS "kbench;gpu")
+  set(RAD_KBENCH_CARD_ARG "--skip-without-card")
 endif()
 set(RAD_KBENCH_ROWS ${CMAKE_SOURCE_DIR}/data/kbench_rows)
 if(TARGET rad-kbench AND EXISTS ${CMAKE_SOURCE_DIR}/data/kernels.rkb)
   add_test(NAME kbench
            COMMAND rad-kbench --home ${RAD_PLUGIN_OUT} --max-cases 1 --no-ref --strict
-                   --coverage ${RAD_KBENCH_ROWS})
+                   --coverage ${RAD_KBENCH_ROWS} ${RAD_KBENCH_CARD_ARG})
   # RESOURCE_LOCK: each replay budgets a fraction of the memory available when it starts, so two
   # at once would together exceed it. They would also share the last-level cache and skew --bench.
   set_tests_properties(kbench PROPERTIES
     LABELS "${RAD_KBENCH_LABELS}"
+    SKIP_RETURN_CODE 77
     TIMEOUT 1800
     RESOURCE_LOCK kbench_memory
     PROCESSORS 4
@@ -1371,10 +1378,11 @@ endif()
 if(TARGET rad-kbench AND EXISTS ${CMAKE_SOURCE_DIR}/data/kernels_moe.rkb)
   add_test(NAME kbench_moe
            COMMAND rad-kbench --home ${RAD_PLUGIN_OUT} --max-cases 1 --no-ref --strict
-                   --coverage ${RAD_KBENCH_ROWS}
+                   --coverage ${RAD_KBENCH_ROWS} ${RAD_KBENCH_CARD_ARG}
                    --fixture ${RAD_PLUGIN_OUT}/kernels_moe.rkb)
   set_tests_properties(kbench_moe PROPERTIES
     LABELS "${RAD_KBENCH_LABELS}"
+    SKIP_RETURN_CODE 77
     TIMEOUT 1800
     RESOURCE_LOCK kbench_memory
     PROCESSORS 4
@@ -1388,10 +1396,11 @@ foreach(fx IN LISTS RAD_MODEL_FIXTURES)
   if(TARGET rad-kbench)
     add_test(NAME kbench_model_${leaf}
              COMMAND rad-kbench --home ${RAD_PLUGIN_OUT} --max-cases 1 --no-ref --strict
-                     --coverage ${RAD_KBENCH_ROWS}
+                     --coverage ${RAD_KBENCH_ROWS} ${RAD_KBENCH_CARD_ARG}
                      --fixture ${RAD_PLUGIN_OUT}/fixtures/${leaf}.rkb)
     set_tests_properties(kbench_model_${leaf} PROPERTIES
       LABELS "${RAD_KBENCH_LABELS};kbench_models"
+      SKIP_RETURN_CODE 77
       TIMEOUT 3600
       RESOURCE_LOCK kbench_memory
       PROCESSORS 4

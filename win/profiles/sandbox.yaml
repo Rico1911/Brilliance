@@ -177,7 +177,7 @@ models:
     model: D:/models/hf/stabilityai/stable-diffusion-xl-base-1.0/sdxl-base-1.0-bf16.rad
     tp: 1
   deepseek41-2card-oneproc:              # profiles/deepseek41-2card-oneproc.yaml (its model: deepseek-v4.1-flash), 2 cards
-    model: D:/models/hf/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad/deepseek-v4.1-flash-1017-uncensored.rad
+    model: D:/models/hf/dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad/deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad
     tp: 2
     tp-wire: exact
     p2p: off
@@ -348,7 +348,7 @@ models:
     max-model-len: 200000
     kv-cache-dtype: i8
     num-speculative-tokens: 3
-    checkpoint-slots: 0
+    checkpoint-slots: 32
     weight-prefetch: off
     ngram-placement: disk
   qwen4-35b-iq8r-2card:              # profiles/qwen4-35b-iq8r-2card.yaml (its model: qwen4-35b-a3b), 2 cards
@@ -358,7 +358,7 @@ models:
     max-model-len: 200000
     kv-cache-dtype: i8
     num-speculative-tokens: 3
-    checkpoint-slots: 0
+    checkpoint-slots: 32
     weight-prefetch: off
     ngram-placement: disk
   qwen4-35b-iq8r-df2-2card:              # profiles/qwen4-35b-iq8r-df2-2card.yaml (its model: qwen4-35b-a3b), 2 cards
@@ -370,10 +370,11 @@ models:
     checkpoint-slots: 32
     num-speculative-tokens: auto
     draft-window: adaptive
+    checkpoint-draft-window: true
     weight-prefetch: off
     ngram-placement: disk
   deepseek41-4card:              # profiles/deepseek41-4card.yaml (its model: deepseek-v4.1-flash), 4 cards
-    model: D:/models/hf/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad/deepseek-v4.1-flash-1017-uncensored.rad
+    model: D:/models/hf/dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad/deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad
     tp: 4
     tp-wire: exact
     p2p: off

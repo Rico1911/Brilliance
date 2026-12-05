@@ -1400,7 +1400,14 @@ const RadBatch* BatchBuilder::build(const StepPlan& plan, const IKVManager& kv, 
                                                ranks_[r].stream);
         if (st < 0) {
             forget_tables();
-            RAD_ERR("step batch: rank %zu's upload -> %s", r, rad_strerror(st));
+            /* Brilliance (0.4.0): the call, its arguments and the device layer's reason (the HIP
+             * call and error; a launch failure here is often an earlier fault on the stream). */
+            const char* why = rad_dev_last_error();
+            RAD_ERR("step batch: rank %zu's upload -> %s: rad_memcpy_ranges_async(dst %p, src %p, "
+                    "prefix %lld bytes, %lld range(s), stream %p)%s%s", r, rad_strerror(st),
+                    (void*)s.dev[r], (const void*)(ring_.host + off), (long long)s.bt_base,
+                    (long long)n_rng, (void*)ranks_[r].stream, why && *why ? ": " : "",
+                    why && *why ? why : "");
             return fail(st, 0, "step slab upload failed");
         }
     }
@@ -1615,7 +1622,13 @@ int BatchBuilder::upload_follower(int rank, uint64_t build) {
     int st = rad_memcpy_ranges_async(set_.dev[(size_t)rank], p.src, p.bytes, p.rng, p.n_rng,
                                      io.stream);
     if (st < 0) {
-        RAD_ERR("step batch: rank %d's upload -> %s", rank, rad_strerror(st));
+        /* Brilliance (0.4.0): as build()'s upload, with the call and its arguments. */
+        const char* why = rad_dev_last_error();
+        RAD_ERR("step batch: rank %d's upload -> %s: rad_memcpy_ranges_async(dst %p, src %p, "
+                "prefix %lld bytes, %lld range(s), stream %p)%s%s", rank, rad_strerror(st),
+                (void*)set_.dev[(size_t)rank], (const void*)p.src, (long long)p.bytes,
+                (long long)p.n_rng, (void*)io.stream, why && *why ? ": " : "",
+                why && *why ? why : "");
         return st;
     }
     for (const Derived& d : derived_) {
