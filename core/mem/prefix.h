@@ -319,6 +319,19 @@ public:
                     const HitCap* cap = nullptr, uint64_t session = 0,
                     PrefixChain* chain = nullptr) const;
 
+    /* Read-only admission probe: exact resident prefix, capped to a held
+     * recurrent checkpoint on hybrid models. No LRU/stats/checkpoint mutation.
+     * Always re-probe: generation memoization is deliberately deferred until
+     * every new tier/demotion/invalidation path is audited.
+     * max_blocks > 0 limits hashing; truncated means a continuing hit may
+     * exist past this budget. unshared counts only reusable, unshared tokens. */
+    int32_t probe_hit_tokens(const std::vector<int32_t>& tokens,
+                             const std::vector<MMContentKey>& mm,
+                             int64_t max_blocks = 0,
+                             int64_t* hashed_out = nullptr,
+                             bool* truncated = nullptr,
+                             int64_t* unshared_hit_out = nullptr) const;
+
     /* Publish the whole entries a sequence just filled. `blocks[i]` is the block table of
      * cached_groups()[i]. Takes a KV reference on every newly indexed block. */
     int insert(uint64_t session,

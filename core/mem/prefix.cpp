@@ -400,6 +400,65 @@ void PrefixCache::touch(const BlockHash& h, uint64_t now_ns) const {
     if (it != map_.end()) touch(it->second, now_ns);
 }
 
+int32_t PrefixCache::probe_hit_tokens(const std::vector<int32_t>& tokens,
+                                      const std::vector<MMContentKey>& mm,
+                                      int64_t max_blocks,
+                                      int64_t* hashed_out,
+                                      bool* truncated,
+                                      int64_t* unshared_hit_out) const {
+    if (hashed_out) *hashed_out = 0;
+    if (truncated) *truncated = false;
+    if (unshared_hit_out) *unshared_hit_out = 0;
+    if (!enabled_ || block_size_ <= 0 || tokens.size() <= (size_t)block_size_ ||
+        tokens.size() > INT32_MAX || mm.size() > INT32_MAX || block_size_ > INT32_MAX) return 0;
+    /* Only blocks a hit can actually reuse: one token must remain to compute a logit from. */
+    const int64_t n_full = ((int64_t)tokens.size() - 1) / block_size_;
+    if (n_full <= 0) return 0;
+    const int64_t limit = (max_blocks > 0 && n_full > max_blocks) ? max_blocks : n_full;
+
+    /* Hash incrementally block-by-block and stop at the first miss so cold prompts are O(1) and
+     * require zero heap allocations at any context length. On hybrid models, advance a cursor over
+     * `ck_positions_` in lockstep with `matched` so no hash vector is needed. */
+    auto ck_it = has_linear_ ? ck_positions_.begin() : ck_positions_.end();
+    BlockHash parent;
+    int64_t matched = 0;
+    int64_t unshared_matched = 0;
+    int64_t hashed = 0;
+    int64_t best_lin = 0;
+    int64_t best_lin_unshared = 0;
+    for (; matched < limit; ++matched) {
+        parent = chain_block_hash(parent, tokens.data() + matched * block_size_,
+                                  (int32_t)block_size_, mm.data(), (int32_t)mm.size(),
+                                  matched * block_size_);
+        ++hashed;
+        auto it = map_.find(parent);
+        if (it == map_.end() || !it->second.in_lru) break;
+        if (!same_tokens(it->second, tokens.data() + matched * block_size_)) break;
+        if (!shared_with_live(it->second)) ++unshared_matched;
+        if (has_linear_) {
+            const int64_t pos = (matched + 1) * block_size_;
+            while (ck_it != ck_positions_.end() && ck_it->first < pos) ++ck_it;
+            if (ck_it != ck_positions_.end() && ck_it->first == pos) {
+                auto cit = ck_by_prefix_.find(parent);
+                if (cit != ck_by_prefix_.end() && cit->second.pos == pos &&
+                    cit->second.valid && cit->second.slot >= 0 &&
+                    (!kv_ || kv_->checkpoint_held(cit->second.slot))) {
+                    best_lin = pos;
+                    best_lin_unshared = unshared_matched;
+                }
+            }
+        }
+    }
+    if (hashed_out) *hashed_out = hashed;
+    if (truncated && matched == limit && limit < n_full) *truncated = true;
+    const int64_t attn_tok = matched * block_size_;
+    if (attn_tok <= 0) return 0;
+    if (unshared_hit_out)
+        *unshared_hit_out = (has_linear_ ? best_lin_unshared : unshared_matched) * block_size_;
+    return has_linear_ ? (int32_t)best_lin : (int32_t)attn_tok;
+}
+
+
 CacheHit PrefixCache::lookup(const std::vector<int32_t>& tokens,
                              const std::vector<MMContentKey>& mm,
                              std::vector<std::vector<int32_t>>* blocks_out,
