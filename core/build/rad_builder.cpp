@@ -9,6 +9,7 @@
  * which makes fusion a selection rather than a compiler pass (spec §2.3).
  */
 #include "rad_build.h"
+#include "build/alias_span.h"
 #include "kvstream/bringup.h"
 #include "lora/lora.h"
 #include "../device/device.h"
@@ -2723,8 +2724,13 @@ void Builder::finish_layouts() {
                 w.name.c_str(), base.name.c_str());
             continue;
         }
-        w.alias_byte_off = w.alias_row_off * (base.stored_bytes / b0);
-        if (w.alias_byte_off + w.stored_bytes > base.stored_bytes) {
+        if (w.alias_row_off < 0 || w.alias_row_off > b0) {
+            err(RAD_E_SHAPE, "weight '%s' alias row offset %lld exceeds base '%s' (%lld rows)",
+                w.name.c_str(), (long long)w.alias_row_off, base.name.c_str(), (long long)b0);
+            continue;
+        }
+        if (!alias_byte_span(b0, base.stored_bytes, w.alias_row_off, w.stored_bytes,
+                             &w.alias_byte_off)) {
             err(RAD_E_SHAPE, "weight '%s' alias byte span [%lld, +%lld) exceeds base '%s' (%lld)",
                 w.name.c_str(), (long long)w.alias_byte_off, (long long)w.stored_bytes,
                 base.name.c_str(), (long long)base.stored_bytes);
