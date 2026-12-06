@@ -172,7 +172,7 @@ int KVStreamStore::prefetch(RadStream rs, const RadKVStream* st, const void* sel
     if (rc == RAD_OK) rc = rad_stream_sync(rs);
     if (rc != RAD_OK) return rc;
 
-    std::lock_guard<std::mutex> lk(g->mu);
+    /* Cold::fetch takes g->mu itself: no lock here, or the promotion deadlocks. */
     int64_t promoted = 0;
     for (int64_t q = 0; q < rows; ++q) {
         int64_t n = nsel[(size_t)q];
@@ -413,16 +413,31 @@ int KVStreamStore::init(const std::vector<KVGroupPlan>& plans, RadStream s) {
         }
     }
     if (cold_ && cold_probe_) {
-        /* The window map lives in the KV pool (device memory): a host probe cannot empty it, and
-         * the resolve runs as a device kernel, so it cannot call back into the host either.
-         * Promotion is host-side: read the selection back, copy the block into a window row,
-         * upload the win entry, then re-issue the layer. This hook stays inert until then. */
-        RAD_WARN("BRILLIANCE_KV_COLD_PROBE is not usable yet: the window map is device memory");
+        /* Empty the window on the stream: win is device memory, so it is cleared with a memset,
+         * not a host write. probe_pass keeps the block's bytes in its whole-space row, so the
+         * resolve's promotion is a move and the model's values stay exact. */
+        for (auto& up : cold_->groups) {
+            Cold::Group& g = *up;
+            std::lock_guard<std::mutex> lk(g.mu);
+            const int64_t lb = g.layers * g.blocks * (int64_t)sizeof(int32_t);
+            const int rc = rad_memset_async(g.win_base, 0xff, lb, s);
+            if (rc != RAD_OK) return rc;
+            g.probe_pass = true;
+            g.free_rows = (int64_t)g.row_block.size();
+        }
+        RAD_INFO("kv cold probe: the window starts empty; the resolve promotes from the mirror");
     }
     return RAD_OK;
 }
 
 void KVStreamStore::release(MemAllocator& host_alloc) {
+    if (cold_) {
+        int64_t fetched = 0, rows = 0;
+        for (auto& up : cold_->groups) { fetched += up->fetched; rows += (int64_t)up->row_block.size(); }
+        if (rows > 0)
+            RAD_INFO("kv cold: %lld window promotions through %lld rows", (long long)fetched,
+                     (long long)rows);
+    }
     {
         std::lock_guard<std::mutex> lk(g_stores_mu);
         g_stores.erase(std::remove(g_stores.begin(), g_stores.end(), this), g_stores.end());
