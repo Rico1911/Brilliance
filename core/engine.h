@@ -1185,6 +1185,9 @@ private:
     RadMtpCoupleState* depth_rb_ = nullptr;             /* pinned [rounds, couple_rows_] */
     std::vector<DraftDepthRow> depth_row_;
     std::vector<int32_t>       depth_of_;
+    /* RADIANCE_DF2_LAWLESS=<n>: a coupled block drafter's lawless row verifies n drafts. 0 (unset):
+     * the fixed block (every draft). See step_state_init. */
+    int                        df2_lawless_ = 0;
     int           depth_seen_ = 0;                      /* rounds observed this step */
     static constexpr int64_t kDepthSpinUs = 3000;      /* poll this long for a round, then block */
     struct DepthStats {

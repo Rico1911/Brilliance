@@ -158,7 +158,13 @@ int Engine::depth_rule_setup(const Config& c, int64_t n_slot, bool alloc) {
     depth_logged_ = 0;
     depth_last_ = 0;
     depth_block_ = false;
-    if (!c.draft_depth_adaptive) return RAD_OK;
+    if (!c.draft_depth_adaptive) {
+        /* #898's knob is read where the rule's config exists: say so rather than ignore it. */
+        if (std::getenv("RADIANCE_DF2_LAWLESS"))
+            RAD_WARN("RADIANCE_DF2_LAWLESS needs --draft-depth adaptive (a coupled block "
+                     "drafter); this load ignores it");
+        return RAD_OK;
+    }
     /* A serial head's chain, or a block drafter's (DFlash2's coupled walk): the block is one
      * pass, so its depth is the prefix of the block the next verify carries, chosen from all
      * of the block's laws at once (sched/draft_depth.h, draft_depth_block_stop). */
@@ -197,6 +203,30 @@ int Engine::depth_rule_setup(const Config& c, int64_t n_slot, bool alloc) {
     /* A row with no law (a greedy request): a serial head drafts three rounds; a block drafter
      * has drafted its whole block already, and verifies it as the fixed chain does. */
     depth_cfg_.lawless = depth_block_ ? depth_cfg_.max : std::min(3, depth_cfg_.max);
+    /* RADIANCE_DF2_LAWLESS=<n> (#898): a coupled block drafter's row with no law verifies n
+     * drafts, not the whole block. Exact for a greedy row (the verify emits the target's argmax
+     * whatever the cut) and for a row that had laws: draft_depth_block_stop never cuts past the
+     * rounds it can read (the max(k, n) rule of #898 lives there, not as a separate function). */
+    df2_lawless_ = 0;
+    if (const char* e = std::getenv("RADIANCE_DF2_LAWLESS")) {
+        if (*e) {
+            char* end = nullptr;
+            const long v = std::strtol(e, &end, 10);
+            if (!end || *end || v < 1 || v > (long)RAD_MTP_COUPLE_MAX_ROUNDS) {
+                RAD_ERR("RADIANCE_DF2_LAWLESS='%s': give the drafts a row with no law verifies, "
+                        "1..%d", e, (int)RAD_MTP_COUPLE_MAX_ROUNDS);
+                return RAD_E_INVAL;
+            }
+            if (depth_block_) {
+                df2_lawless_ = (int)std::min<long>(v, depth_cfg_.max);
+                depth_cfg_.lawless = df2_lawless_;
+                RAD_INFO("RADIANCE_DF2_LAWLESS=%d: a lawless drafting row verifies %d of its block",
+                         df2_lawless_, df2_lawless_);
+            } else {
+                RAD_WARN("RADIANCE_DF2_LAWLESS is for a coupled block drafter; this chain ignores it");
+            }
+        }
+    }
     /* --draft-depth-load: the rule's tables (built in, or the configured lists) and the online
      * calibration that keeps them. */
     if (c.draft_depth_load) {
