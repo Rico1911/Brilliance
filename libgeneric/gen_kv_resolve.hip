@@ -183,6 +183,14 @@ __global__ __launch_bounds__(kThreads) void kv_resolve_kernel(
         if (bad) atomicExch(&s_winbad, 1);
         __syncthreads();
         if (s_winbad) {
+            /* Overflow semantics: the entries name a defined, in-ring slot (0), never a block id
+             * that the attention would read as an address. The maps stay untouched. */
+            for (int q = tid; q < M; q += kThreads) {
+                int n = nsel[q];
+                if (n < 0) n = 0;
+                if (n > pitch) n = pitch;
+                for (int i = 0; i < n; ++i) sel[(size_t)q * pitch + i] = 0;
+            }
             if (tid == 0) ctl[3] = 1;
             return;
         }
