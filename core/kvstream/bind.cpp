@@ -77,6 +77,7 @@ const RadKVStream* kvstream_step_view(RadKVStream* out, const RadKVStream* src, 
         out->slot_block = on_rank(kvr, kv0, src->slot_block);
         out->slot_state = on_rank(kvr, kv0, src->slot_state);
         out->ctl        = on_rank(kvr, kv0, src->ctl);
+        out->win        = on_rank(kvr, kv0, src->win);
     }
     return out;
 }

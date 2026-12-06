@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <vector>
 #include <cstring>
 
 namespace rad {
@@ -21,7 +22,8 @@ int64_t align8(int64_t n) { return (n + 7) & ~(int64_t)7; }
 /* The maps' one layout, shared by alloc(), init() and kvstream_map_bytes(). */
 struct MapLayout {
     int64_t res_bytes = 0, slot_block_bytes = 0, slot_state_bytes = 0, ctl_bytes = 0;
-    int64_t res = 0, slot_block = 0, slot_state = 0, ctl = 0;
+    int64_t win_bytes = 0;
+    int64_t res = 0, slot_block = 0, slot_state = 0, win = 0, ctl = 0;
     int64_t bytes = 0;   /* the whole reservation */
 };
 
@@ -31,11 +33,13 @@ MapLayout map_layout(int64_t blocks, int64_t slots, int64_t layers) {
     l.res_bytes        = layers * blocks * (int64_t)sizeof(int32_t);
     l.slot_block_bytes = layers * slots  * (int64_t)sizeof(int32_t);
     l.slot_state_bytes = layers * slots * 2 * (int64_t)sizeof(int32_t);
+    l.win_bytes        = layers * blocks * (int64_t)sizeof(int32_t);
     l.ctl_bytes        = 16 * (int64_t)sizeof(int32_t);
     l.res        = 0;                                        /* res, block -> slot, one map a layer */
     l.slot_block = l.res        + align8(l.res_bytes);       /* slot_block, slot -> block */
     l.slot_state = l.slot_block + align8(l.slot_block_bytes);/* slot_state: epoch, heat */
-    l.ctl        = l.slot_state + align8(l.slot_state_bytes);/* ctl, shared by the layers */
+    l.win        = l.slot_state + align8(l.slot_state_bytes);/* win: block -> window row */
+    l.ctl        = l.win        + align8(l.win_bytes);      /* ctl, shared by the layers */
     l.bytes      = l.ctl        + align8(l.ctl_bytes);
     return l;
 }
@@ -147,7 +151,13 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
         m.res        = reinterpret_cast<int32_t*>(at + lay.res);
         m.slot_block = reinterpret_cast<int32_t*>(at + lay.slot_block);
         m.slot_state = reinterpret_cast<int32_t*>(at + lay.slot_state);
+        m.win        = reinterpret_cast<int32_t*>(at + lay.win);
         m.ctl        = reinterpret_cast<int32_t*>(at + lay.ctl);
+        /* B04: the logical id space and the pinned window are separate. Until the window manager
+         * shrinks the window, every block is resident and `win` is the identity. */
+        m.blocks        = blocks;
+        m.window_blocks = window_blocks_ > 0 && window_blocks_ < blocks ? window_blocks_ : blocks;
+        m.host_bytes    = blocks * p.bytes_per_block;
         host_alloc_  = &host_alloc;
         set_map(p.index, m);
     }
@@ -171,6 +181,16 @@ int KVStreamStore::init(const std::vector<KVGroupPlan>& plans, RadStream s) {
         if (rc == RAD_OK) rc = rad_memset_async(m->slot_block, 0xff, lay.slot_block_bytes, s);
         if (rc == RAD_OK) rc = rad_memset_async(m->slot_state, 0, lay.slot_state_bytes, s);
         if (rc == RAD_OK) rc = rad_memset_async(m->ctl, 0, lay.ctl_bytes, s);
+        /* B04: `win[b] = b` until the window manager demotes a block. A host iota through the
+         * stream; bring-up only, one copy a layer. */
+        if (rc == RAD_OK && m->win) {
+            const int64_t blocks = m->blocks;
+            std::vector<int32_t> id((size_t)blocks);
+            for (int64_t i = 0; i < blocks; ++i) id[(size_t)i] = (int32_t)(i < m->window_blocks ? i : -1);
+            for (int64_t l = 0; l < (p.n_layers > 0 ? p.n_layers : 1) && rc == RAD_OK; ++l)
+                rc = rad_memcpy_async(m->win + l * blocks, id.data(),
+                                      blocks * (int64_t)sizeof(int32_t), s);
+        }
         if (rc != RAD_OK) {
             RAD_ERR("KV group '%s': the residency map could not be initialised: %s",
                     p.name.c_str(), rad_dev_last_error());

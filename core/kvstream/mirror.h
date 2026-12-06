@@ -108,6 +108,7 @@ public:
 private:
     std::vector<int64_t>  resident_tokens_;   /* by group handle: its pool's depth in tokens */
     int64_t               host_tokens_ = 0;   /* set_host_tokens(); 0 is no budget */
+    int64_t               window_blocks_ = 0; /* set_window_blocks(); 0 is the whole space */
     std::vector<Map>      maps_;              /* set_map(), by group handle */
     MemAllocator*         host_alloc_ = nullptr; /* allocator that backed maps_[].host */
     std::atomic<uint64_t> misses_{0};         /* note_traffic() */

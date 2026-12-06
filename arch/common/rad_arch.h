@@ -1565,11 +1565,12 @@ inline RadOperand kv_cache(rad_kvgroup group, int layer) { return RAD_KV(group, 
  * rank or has no row for the layer. */
 struct KVStreamLayer {
     const RadKVStream* st = nullptr;
-    const uint8_t* host = nullptr;   /* [blocks, bbytes] mirror row */
+    const uint8_t* host = nullptr;   /* [window_blocks, bbytes] mirror row */
     int32_t* res = nullptr;          /* [blocks] block -> ring slot, -1 when absent */
     int32_t* slot_block = nullptr;   /* [slots] ring slot -> block */
     int32_t* slot_state = nullptr;   /* [slots, 2] */
-    int64_t  blocks = 0, bbytes = 0, slots = 0;
+    int32_t* win = nullptr;          /* [blocks] block -> window slot, -1 when not resident */
+    int64_t  blocks = 0, bbytes = 0, slots = 0, window_blocks = 0;
 };
 inline KVStreamLayer kv_stream_layer(RadCtx* c, rad_kvgroup group, int layer,
                                      const RadKVGroupBatch* kvb) {
@@ -1580,12 +1581,17 @@ inline KVStreamLayer kv_stream_layer(RadCtx* c, rad_kvgroup group, int layer,
     if (li < 0) return L;
     L.st         = st;
     L.bbytes     = st->block_bytes;
-    L.blocks     = st->host_layer_stride / L.bbytes;
+    /* The logical id space may exceed the pinned window: `blocks` is what sel and res address,
+     * `window_blocks` is how many rows `host` has. */
+    L.window_blocks = st->window_blocks > 0 ? st->window_blocks : 0;
+    L.blocks     = st->blocks > 0 ? st->blocks : st->host_layer_stride / L.bbytes;
+    if (L.window_blocks <= 0) L.window_blocks = L.blocks;
     L.slots      = st->slots;
     L.host       = st->host + li * st->host_layer_stride;
     L.res        = st->res + li * L.blocks;
     L.slot_block = st->slot_block + li * L.slots;
     L.slot_state = st->slot_state + li * L.slots * 2;
+    L.win        = st->win ? st->win + li * L.blocks : nullptr;
     return L;
 }
 
@@ -1732,10 +1738,18 @@ inline RadOperand praw(const void* p, uint32_t dtype, int64_t rows) {
  * in the ring and rewrites `sel` from block ids to ring slots. */
 inline void kv_resolve_issue(RadCtx* c, rad_op op, const KVStreamLayer& L, RadOperand sel,
                              RadOperand nsel, rad_kvgroup group, int layer, int64_t rows) {
-    RAD_ISSUE_N(c, op, rows, sel, nsel, praw(L.res, RAD_I32, L.blocks),
-                praw(L.slot_block, RAD_I32, L.slots), praw2(L.slot_state, RAD_I32, L.slots, 2),
-                praw(L.st->ctl, RAD_I32, 16), praw2(L.host, RAD_U8, L.blocks, L.bbytes),
-                kv_cache(group, layer));
+    /* A windowed mirror passes `win` as the 9th operand and `host` sized by window_blocks. */
+    if (L.win)
+        RAD_ISSUE_N(c, op, rows, sel, nsel, praw(L.res, RAD_I32, L.blocks),
+                    praw(L.slot_block, RAD_I32, L.slots), praw2(L.slot_state, RAD_I32, L.slots, 2),
+                    praw(L.st->ctl, RAD_I32, 16),
+                    praw2(L.host, RAD_U8, L.window_blocks, L.bbytes),
+                    kv_cache(group, layer), praw(L.win, RAD_I32, L.blocks));
+    else
+        RAD_ISSUE_N(c, op, rows, sel, nsel, praw(L.res, RAD_I32, L.blocks),
+                    praw(L.slot_block, RAD_I32, L.slots), praw2(L.slot_state, RAD_I32, L.slots, 2),
+                    praw(L.st->ctl, RAD_I32, 16), praw2(L.host, RAD_U8, L.blocks, L.bbytes),
+                    kv_cache(group, layer));
 }
 
 /* Rotary positions of a pass, in the two forms consumers take.

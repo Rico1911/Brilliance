@@ -57,6 +57,7 @@ typedef struct RadKVStream {
      * then holds `window_blocks` rows and a selected block outside the window makes the resolve
      * refuse the call before it changes anything (the host promotes and retries). Null `win` is
      * the whole-context mirror, exactly as before. */
+    int64_t  blocks;          /* the logical block-id space (res and sel are this long) */
     int32_t* win;
     int64_t  window_blocks;
 } RadKVStream;
