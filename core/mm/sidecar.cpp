@@ -7,6 +7,7 @@
  * fails is reported to the caller (the engine decides what to do with the request).
  */
 #include "mm/sidecar.h"
+#include "mm/vision_cache.h"
 
 #include "rad_internal.h"
 
@@ -31,6 +32,7 @@ namespace {
  * worker may be in a multi-second pass). read_line checks it on every poll and fails the encode,
  * so the pump's thread joins promptly and the destructor does not hang. */
 std::atomic<bool> g_abort{false};
+std::atomic<uint64_t> g_generation{0};
 
 struct Cfg {
     std::string exe, mmproj;
@@ -108,12 +110,14 @@ struct Worker {
     HANDLE proc = nullptr;
     std::string pending;      /* bytes read but not yet a line */
     bool started = false;
+    uint64_t serial = 0;          /* guarded by mu; zero is never a READY generation */
     int64_t running_tokens = 0;   /* the --max-tokens this process was started with */
     std::string why;
 
     ~Worker() { stop(); }
 
     void stop() {
+        g_generation.store(0, std::memory_order_release);
         if (in_w) {
             DWORD wrote = 0;
             (void)WriteFile(in_w, "QUIT\n", 5, &wrote, nullptr);
@@ -181,6 +185,7 @@ struct Worker {
             stop();
             return false;
         }
+        g_generation.store(++serial, std::memory_order_release);
         started = true;
         running_tokens = max_tokens > 0 ? max_tokens : cfg().max_tokens;
         g_abort.store(false, std::memory_order_release);
@@ -258,6 +263,7 @@ Worker& worker() {
 bool vision_sidecar_enabled() { return cfg().ok; }
 
 void vision_sidecar_abort() { g_abort.store(true, std::memory_order_release); }
+uint64_t vision_sidecar_generation() { return g_generation.load(std::memory_order_acquire); }
 
 int64_t vision_sidecar_max_tokens() { return cfg().max_tokens; }
 
@@ -307,10 +313,13 @@ int vision_sidecar_encode(const std::vector<uint8_t>& img, int64_t n_embd, int64
     const bool head_ok = std::fread(&magic, 4, 1, f) == 1 && magic == 0x31455653 &&
                          std::fread(&n_tok, 4, 1, f) == 1 && std::fread(&nx, 4, 1, f) == 1 &&
                          std::fread(&ny, 4, 1, f) == 1 && std::fread(&dim, 4, 1, f) == 1;
-    if (!head_ok || nx <= 0 || ny <= 0 || dim <= 0 || n_tok != nx * ny ||
-        (int64_t)dim != n_embd) {
+    if (!head_ok || nx <= 0 || ny <= 0 || dim <= 0 || n_tok <= 0 ||
+        (int64_t)n_tok != (int64_t)nx * ny || (int64_t)dim != n_embd ||
+        (max_tokens > 0 && n_tok > max_tokens) ||
+        (uint64_t)dim > (std::numeric_limits<size_t>::max)() / sizeof(float) / (uint64_t)n_tok) {
         std::fclose(f);
         std::remove(img_path.c_str());
+        std::remove(sve_path.c_str());
         *why = "the .sve header does not fit (n/nx/ny/dim " + std::to_string(n_tok) + "/" +
                std::to_string(nx) + "/" + std::to_string(ny) + "/" + std::to_string(dim) +
                ", want dim " + std::to_string((long long)n_embd) + ")";
@@ -338,6 +347,7 @@ int vision_sidecar_encode(const std::vector<uint8_t>& img, int64_t n_embd, int64
 
 bool vision_sidecar_enabled() { return false; }
 void vision_sidecar_abort() {}
+uint64_t vision_sidecar_generation() { return 0; }
 int64_t vision_sidecar_max_tokens() { return 0; }
 std::string vision_sidecar_status() { return "external vision encoder off (Windows only)"; }
 int vision_sidecar_encode(const std::vector<uint8_t>&, int64_t, int64_t, std::vector<uint16_t>*,
@@ -347,6 +357,24 @@ int vision_sidecar_encode(const std::vector<uint8_t>&, int64_t, int64_t, std::ve
 }
 
 #endif
+
+int vision_sidecar_cached_encode(VisionCache& cache, const VisionCacheKey& key,
+                                 const std::vector<uint8_t>& img, std::vector<uint16_t>* rows,
+                                 bool* hit, std::string* why) {
+    cache.generation(vision_sidecar_generation());
+    *hit = cache.get(key, img, rows);
+    if (*hit) return RAD_OK;
+    int32_t gh = 0, gw = 0;
+    const int rc = vision_sidecar_encode(img, key.dim, key.cap, rows, &gh, &gw, why);
+    cache.generation(vision_sidecar_generation());
+    if (rc != RAD_OK) return rc;
+    if (gh != key.h || gw != key.w || !key.valid_rows(rows->size())) {
+        *why = "the external vision encoder's grid or row count does not match this picture";
+        return RAD_E_FORMAT;
+    }
+    (void)cache.put(key, img, *rows);
+    return RAD_OK;
+}
 
 }  /* namespace mm */
 }  /* namespace rad */

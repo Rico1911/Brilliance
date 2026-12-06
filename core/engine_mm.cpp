@@ -17,6 +17,7 @@
 
 #include "mm/processor.h"
 #include "mm/sidecar.h"
+#include "mm/vision_cache.h"
 
 #include <chrono>
 #include <cstdio>
@@ -380,10 +381,11 @@ struct Engine::VisionPump {
     Engine* e = nullptr;
     std::mutex mu;
     std::condition_variable cv, done_cv;
-    std::deque<std::shared_ptr<mm::Item>> q;
+    struct Job { std::shared_ptr<mm::Item> item; int64_t dim, cap; };
+    std::deque<Job> q;
+    mm::VisionCache cache{mm::vision_cache_budget(std::getenv("BRILLIANCE_VISION_CACHE_MIB"))};
     std::atomic<int64_t> inflight{0};
     bool stop = false;
-    int64_t n_embd = 0, tok_cap = 0;
     std::thread thr;
 
     explicit VisionPump(Engine* en) : e(en) {}
@@ -391,10 +393,8 @@ struct Engine::VisionPump {
     void push(std::vector<std::shared_ptr<mm::Item>> items, int64_t embd, int64_t cap) {
         {
             std::lock_guard<std::mutex> lk(mu);
-            n_embd = embd;
-            tok_cap = cap;
             for (auto& it : items) {
-                q.push_back(std::move(it));
+                q.push_back(Job{std::move(it), embd, cap});
                 inflight.fetch_add(1, std::memory_order_acq_rel);
             }
         }
@@ -403,7 +403,7 @@ struct Engine::VisionPump {
 
     void loop() {
         for (;;) {
-            std::shared_ptr<mm::Item> it;
+            Job job{};
             {
                 std::unique_lock<std::mutex> lk(mu);
                 cv.wait(lk, [&] { return stop || !q.empty(); });
@@ -411,20 +411,42 @@ struct Engine::VisionPump {
                     if (stop) return;
                     continue;
                 }
-                it = std::move(q.front());
+                job = std::move(q.front());
                 q.pop_front();
             }
-            mm::Item& x = *it;
+            mm::Item& x = *job.item;
             int64_t done_patches = 0;
             if (!x.encoded && !x.src.empty()) {
                 std::vector<uint16_t> rows;
-                int32_t gh = 0, gw = 0;
                 std::string why;
-                const int rc = mm::vision_sidecar_encode(x.src, n_embd, tok_cap, &rows, &gh, &gw,
-                                                         &why);
+                const mm::VisionCacheKey key{x.key_hi, x.key_lo, job.dim, job.cap, x.rows_h, x.rows_w};
+                bool hit = false;
+                const int64_t n_rows = x.row_at(x.n_seg);
+                const int32_t gh = x.rows_h, gw = x.rows_w;
+                int rc = RAD_E_FORMAT;
+                if (x.kind == mm::Kind::Image && (int64_t)gh * gw == n_rows) {
+                    rc = mm::vision_sidecar_cached_encode(cache, key, x.src, &rows, &hit, &why);
+                } else {
+                    // Preserve the original encoder path for non-image items; only pictures
+                    // with a single matching geometry are eligible for this cache.
+                    int32_t actual_h = 0, actual_w = 0;
+                    rc = mm::vision_sidecar_encode(x.src, job.dim, job.cap, &rows,
+                                                   &actual_h, &actual_w, &why);
+                    if (rc == RAD_OK && (actual_h != gh || actual_w != gw ||
+                                         (int64_t)gh * gw != n_rows)) {
+                        why = "the external vision encoder's grid does not match this item";
+                        rc = RAD_E_FORMAT;
+                    }
+                }
                 if (rc == RAD_OK) {
-                    const int64_t n_rows = x.row_at(x.n_seg);
-                    if ((int64_t)gh * (int64_t)gw == n_rows && gh == x.rows_h && gw == x.rows_w) {
+                    if ((int64_t)gh * gw == n_rows && key.valid_rows(rows.size())) {
+                        if (cache.budget()) {
+                            const auto& s = cache.stats();
+                            RAD_INFO("vision cache: %s entries=%zu bytes=%zu hits=%llu misses=%llu evictions=%llu",
+                                     hit ? "hit" : "miss", cache.size(), cache.bytes(),
+                                     (unsigned long long)s.hits, (unsigned long long)s.misses,
+                                     (unsigned long long)s.evictions);
+                        }
                         x.embd = std::move(rows);
                         x.pixels.clear();
                         x.pixels.shrink_to_fit();
@@ -433,7 +455,7 @@ struct Engine::VisionPump {
                         /* The flag goes last and under the scheduler's lock: a step admitting
                          * this request now finds every row in place. */
                         e->sched_.media_encoded(&x);
-                        done_patches = (int64_t)gh * (int64_t)gw;
+                        done_patches = hit ? 0 : (int64_t)gh * (int64_t)gw;
                         RAD_DEBUG("external vision encoder: %dx%d rows for item %016llx", gh, gw,
                                   (unsigned long long)x.key_lo);
                     } else {

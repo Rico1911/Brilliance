@@ -25,6 +25,9 @@ bool vision_sidecar_enabled();
  * of waiting out an image's deadline. The worker is restarted on the next picture. */
 void vision_sidecar_abort();
 
+/* Unique generation after each worker READY; zero before READY and after stop. */
+uint64_t vision_sidecar_generation();
+
 /* One line for the startup report: the worker and the pass limit, or why it is off. */
 std::string vision_sidecar_status();
 
@@ -39,6 +42,15 @@ int64_t vision_sidecar_max_tokens();
 int vision_sidecar_encode(const std::vector<uint8_t>& img, int64_t n_embd, int64_t max_tokens,
                           std::vector<uint16_t>* rows, int32_t* gh, int32_t* gw,
                           std::string* why);
+
+class VisionCache;
+struct VisionCacheKey;
+
+/* Encode or reuse validated host rows; the caller must still check its Item's row count.
+ * A cache hit never calls the worker, and a failed or wrong-grid encode is never inserted. */
+int vision_sidecar_cached_encode(VisionCache& cache, const VisionCacheKey& key,
+                                 const std::vector<uint8_t>& img, std::vector<uint16_t>* rows,
+                                 bool* hit, std::string* why);
 
 }  /* namespace mm */
 }  /* namespace rad */
