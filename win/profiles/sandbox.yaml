@@ -499,6 +499,25 @@ models:
     expert-profile: glm53-expert-profile.json
     # weight-prefetch off: the setting this profile was checked with, as the other host-tiered profiles; not measured for this model.
     weight-prefetch: off
+  glm53-flash-4card-b32:              # profiles/glm53-flash-4card-b32.yaml (its model: glm-5.3-flash), 4 cards
+    model: D:/models/hf/animusnull/glm-5.3-flash-iqr-v4/glm53-flash-iqr-v4.rad
+    tp: 4
+    tp-wire: exact
+    p2p: off
+    placement: expert_tiered
+    host-pool-mib: 18432
+    weights-disk-tier: true
+    expert-ram-mib: 40960
+    max-num-seqs: 1
+    max-model-len: 65536
+    max-num-batched-tokens: 2048
+    kv-cache-dtype: i8
+    prefix-cache-mib: 2048
+    num-speculative-tokens: 0
+    deterministic: true
+    expert-profile: glm53-expert-profile.json
+    # weight-prefetch off: the setting this profile was checked with, as the other host-tiered profiles; not measured for this model.
+    weight-prefetch: off
   hy4-4card-dfly:              # profiles/hy4-4card-dfly.yaml (its model: hy4-flash), 4 cards
     model: D:/models/hf/keptn/hy4-flash-iqr-v4/hy4-flash-iqr-v4-u3.rad
     tp: 4

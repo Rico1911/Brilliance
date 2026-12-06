@@ -38,6 +38,27 @@ Plugins are built for Windows from a source build's SDK.
 
 Upstream's own README is kept unchanged as [RADIANCE-README.md](RADIANCE-README.md).
 
+## Unreleased changes since 0.4.0
+
+These are on `main`, not in the 0.4.0 package; a [source build](#building-from-source) of `main` has
+them.
+
+- **Nemotron 3.5 Rerank 8B can be fetched.** `nemotron-rerank-1card` names its model in a fetch
+  line, so `.\serve.ps1 nemotron-rerank-1card -Fetch -Bus <bus>` fetches NVIDIA's safetensors
+  folder as it ships and serves it ([Get a model](#3-get-a-model)). [PREVIEW.md](win/PREVIEW.md) has
+  a new section, "Reranking (Nemotron 3.5 Rerank 8B)": the fetch, text and picture requests, the
+  response and the limits. With the 0.4.0 package, add the line
+  `# brilliance-fetch: nvidia/Nemotron-3.5-Rerank-8B-BF16 f88f8d9104726747791283ab156d2fcdb29e90a7`
+  to `profiles\nemotron-rerank-1card.yaml`, or fetch the folder with `libexec\brilliance\hfget.ps1`
+  and pass `-Model <the folder>`.
+- **GLM-5.3-Flash has `-b32` variants:** `glm53-flash-4card-b32` and `glm53-flash-4card-ppc-b32`
+  keep the fourth card in the startup report about 1 GiB lighter, as the other `-b32` variants do.
+  The default GLM profiles are unchanged.
+- **SUPPORT.md's Hy4-flash u4 four-card row** gives 0.4.0's measured figures and points to the
+  ROCm 10.2 known issue.
+- **A test-only fix** to `ppc_ctl_test`, a source-build host test, which could fail depending on the
+  order its threads started. Nothing in the package changes.
+
 ## How you use it
 
 - **Brilliance is an API server.** You start it on a model, then connect an app or agent to it: its
@@ -103,7 +124,9 @@ Release 0.4.0. What is qualified on Windows today, from [win/SUPPORT.md](win/SUP
 - **Model switching on one card** by parking, with HIP virtual memory.
 - **Embeddings** (`/v1/embeddings`) with EmbeddingGemma 2.
 - **Transcription and realtime** (`/v1/audio/transcriptions`, `/v1/realtime`) with Qwen3-ASR 1.7B, and
-  **rerank** (`/rerank`, `/v1/rerank`) with Nemotron 3.5 Rerank 8B, each on one card.
+  **rerank** (`/rerank`, `/v1/rerank`) with Nemotron 3.5 Rerank 8B, each on one card. Nemotron is
+  NVIDIA's safetensors folder as it ships, fetched with `-Fetch`
+  ([PREVIEW.md](win/PREVIEW.md), "Reranking").
 - **Image generation** (`/v1/images/generations`) with SDXL base 1.0 and Qwen-Image 2.1 IQ8R, each
   on one card. Qwen-Image's edits work for most seeds ([known issue 13](win/SUPPORT.md#known-issues)),
   and its licence allows research and evaluation only.
@@ -242,11 +265,19 @@ Every container is on Hugging Face:
 | `deepseek-v4.1-flash-1017-ud-iq1_s-dspark-q8_0.rad` | [`dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad`](https://huggingface.co/dad-vibes/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-rad) (26 parts to join, as its README says; `-Fetch` does not join them; bakon3's uncensored `deepseek-v4.1-flash-1017-uncensored.rad`, which has the same trunk, also serves) | 257.85 GiB | `deepseek41-4card`, `deepseek41-2card`, `deepseek41-2card-oneproc` |
 | `hy4-flash-iqr-v4-u3.rad` | [`keptn/hy4-flash-iqr-v4`](https://huggingface.co/keptn/hy4-flash-iqr-v4) | 128.61 GiB | `hy4-4card-dfly`, `hy4-2card`, `hy4-2card-dfly` |
 | `ernie55-iq8r-dspark.rad` (with `ernie55-chat-template.jinja`, which the profile needs) | [`gostar77/ernie-5.5-flash-iq8r-dspark-radiance`](https://huggingface.co/gostar77/ernie-5.5-flash-iq8r-dspark-radiance) | 154.62 GiB | `ernie55-4card` |
-| `glm53-flash-iqr-v4.rad` | [`animusnull/glm-5.3-flash-iqr-v4`](https://huggingface.co/animusnull/glm-5.3-flash-iqr-v4) | 158.94 GiB | `glm53-flash-4card-ppc`, `glm53-flash-4card` |
+| `glm53-flash-iqr-v4.rad` | [`animusnull/glm-5.3-flash-iqr-v4`](https://huggingface.co/animusnull/glm-5.3-flash-iqr-v4) | 158.94 GiB | `glm53-flash-4card-ppc`, `glm53-flash-4card`, `glm53-flash-4card-ppc-b32`, `glm53-flash-4card-b32` |
 
 Each profile's comment has its file's SHA-256 (`qwen3.8-27b-iq4r-l-v4.rad`:
 `d57d1428218e20a4cd578c3e286f30a2e566e589c832bf5004f49e164cb48ae4`). The other models in
 [Supported models](#supported-models) have no profile in the package.
+
+**Nemotron 3.5 Rerank 8B is not a container.** `nemotron-rerank-1card` serves NVIDIA's
+[`nvidia/Nemotron-3.5-Rerank-8B-BF16`](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16)
+safetensors folder as it ships (16.78 GB, not gated); no `.rad` is needed.
+`.\serve.ps1 nemotron-rerank-1card -Fetch -Bus 3` fetches the whole folder and serves it
+([Fetching with serve.ps1](#fetching-with-serveps1)); `-Model <the folder>` serves a copy you already
+have. [PREVIEW.md](win/PREVIEW.md), "Reranking (Nemotron 3.5 Rerank 8B)", has requests, the response
+and the limits.
 
 1. **Choose where the file goes.** Every profile expects `D:\models\hf\<owner>\<repo>\<file>`. Put it there
    and the profile needs no edit; any other folder works once you edit the profile (step 3 below).
@@ -279,7 +310,9 @@ fastest drive you have.
 #### Fetching with serve.ps1
 
 Steps 1 to 4 can be one command. `-Fetch` fetches the file a profile names in its
-`# brilliance-fetch: <owner/repo> <revision> <file>` line, then serves it, with no edit to the profile:
+`# brilliance-fetch: <owner/repo> <revision> <file>` line, then serves it, with no edit to the profile.
+A line that names no file fetches the whole repository and serves the folder, as
+`nemotron-rerank-1card` does (above):
 
 ```powershell
 .\serve.ps1 qwen27-preview -Fetch -Bus 3
@@ -475,6 +508,8 @@ Select-String -Path .\radiance-qwen27-preview.log -Pattern 'listening on'   # pr
 | `ernie55-4card-ppc-b32` | ERNIE-5.5-Flash-Preview IQ8R trunk (text, tools) | 4 (TP4), one process a card, every off-card expert pinned | **Preview**, as `ernie55-4card-ppc`: every card keeps about 1 GiB more free, about 1 GiB of experts a card moved to the pinned pool; greedy text identical | 16K | 1 | off | bf16 |
 | `glm53-flash-4card` | GLM-5.3-Flash IQR-V4 (text, tools, pictures) | 4 (TP4), experts tiered to host memory (a pinned pool and ordinary RAM; none read from the file) | **Preview**: loads and serves; smoke, API, picture and greedy consistency checks pass; about 10.5 tokens/s decode (decode-hot experts on the cards) | 64K | 1 | off (the container has no MTP layer) | int8 |
 | `glm53-flash-4card-ppc` | GLM-5.3-Flash IQR-V4 (text, tools) | 4 (TP4), one process a card ([process-per-card](win/SUPPORT.md#one-process-a-card-process-per-card)), every off-card expert pinned | **Preview**: smoke, API and greedy consistency checks pass; pictures refused (400); about 18 tokens/s decode, 900 tokens/s prefill | 64K | 1 | off (the container has no MTP layer) | int8 |
+| `glm53-flash-4card-b32` | GLM-5.3-Flash IQR-V4 (text, tools, pictures) | 4 (TP4), experts tiered to host memory | **Preview**, as `glm53-flash-4card`: the fourth card keeps about 1 GiB more free and holds about 1 GiB fewer experts; loads and serves, greedy text repeats exactly | 64K | 1 | off | int8 |
+| `glm53-flash-4card-ppc-b32` | GLM-5.3-Flash IQR-V4 (text, tools) | 4 (TP4), one process a card, every off-card expert pinned | **Preview**, as `glm53-flash-4card-ppc`: every card keeps about 1 GiB more free, about 1 GiB of experts a card moved to the pinned pool; greedy text identical | 64K | 1 | off | int8 |
 
 - **Context and requests at once are limits, not a promise that all of them fit at full length.** Context is
   the longest one request may be; requests at once is how many the scheduler runs together. All of them
@@ -819,7 +854,7 @@ models, text only.
 | DeepSeek-V4.1-Flash-1017 (stock UD-IQ1_S) | **Runs, not yet qualified** (preview) | `deepseek41-4card` (4), `deepseek41-2card` (2, one process a card, faster), `deepseek41-2card-oneproc` (2) |
 | Hy4-flash IQR-V4 u3 and u4 | **Preview** | `hy4-4card-dfly`, `hy4-4card-dfly-u4`, `hy4-4card-dfly-u4-b32` (4); `hy4-2card`, `hy4-2card-dfly`, `hy4-2card-u4` (2) |
 | ERNIE-5.5-Flash-Preview | **Preview**, four cards only | `ernie55-4card-ppc` (4, one process a card, faster), `ernie55-4card` (4), `ernie55-4card-b32`, `ernie55-4card-ppc-b32` (4) |
-| GLM-5.3-Flash IQR-V4 | **Preview**, four cards only | `glm53-flash-4card-ppc` (4, one process a card, faster, text), `glm53-flash-4card` (4, also pictures) |
+| GLM-5.3-Flash IQR-V4 | **Preview**, four cards only | `glm53-flash-4card-ppc` (4, one process a card, faster, text), `glm53-flash-4card` (4, also pictures), `glm53-flash-4card-b32`, `glm53-flash-4card-ppc-b32` (4) |
 | Swift-1.5-Qwen3.8-Flash-Next (frank8465's `-tier-l`, `-tier-s`) | **Not run**: not yet tested on Windows | none |
 | Other upstream models | **Not run** | none |
 

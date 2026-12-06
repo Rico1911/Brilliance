@@ -7,12 +7,19 @@
 # Loads in about 4 s and holds 18.94 GiB of the card, plus its 1.00 GiB token embedding pinned in
 # host memory.
 #
-#   .\serve.ps1 nemotron-rerank-1card -Bus 6
+#   .\serve.ps1 nemotron-rerank-1card -Fetch -Bus 6     fetch the model folder if it is not whole, then serve it
+#   .\serve.ps1 nemotron-rerank-1card -Model D:\models\hf\nvidia\Nemotron-3.5-Rerank-8B-BF16 -Bus 6   a copy you have
 #   bin\radiance.exe --config profiles\nemotron-rerank-1card.yaml
 #
 # The model: the checkpoint folder nvidia/Nemotron-3.5-Rerank-8B-BF16 on Hugging Face at revision
-# f88f8d91, as it ships (safetensors, bf16, 16.78 GB), no conversion. Point `model:` at the folder.
+# f88f8d91, as it ships (safetensors, bf16, 16.78 GB), no conversion and no .rad. -Fetch reads the
+# line below, which names no file, so the whole repo is the model: it shows every file's bytes, the
+# commit and the destination before the transfer (the store: -ModelDir, else BRILLIANCE_HF_CACHE,
+# else %LOCALAPPDATA%\radiance\hf), keeps a copy already whole, resumes a cut transfer, checks each
+# large file's SHA-256, and serves the folder; the `model:` line below is then not read, and
+# this file is not changed. Not gated. Without -Fetch or -Model, point `model:` at the folder.
 # OpenMDW-1.1, with NVIDIA's notice; the server shows both at /terms/licenses.
+# brilliance-fetch: nvidia/Nemotron-3.5-Rerank-8B-BF16 f88f8d9104726747791283ab156d2fcdb29e90a7
 #
 # The card: name ONE card with serve.ps1's -Bus (its PCI bus) or -Device (its HIP index). With exactly
 # one card visible, HIP virtual memory is on and the KV cache is elastic; without -Bus every discrete

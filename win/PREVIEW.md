@@ -212,7 +212,9 @@ first; it does not read `# brilliance-env:` lines. With `--check` it reads the p
 
 **Fetching with serve.ps1.** Steps 2 and 3 can be one command: `-Fetch` fetches the file a
 profile names in its `# brilliance-fetch: <owner/repo> <revision> <file>` line, then serves it.
-The profile is not edited, and its `model:` line is not read.
+A line that names no file fetches the whole repository and serves the folder (a checkpoint served as
+it ships, such as Nemotron 3.5 Rerank: "Reranking", below). The profile is not edited, and its
+`model:` line is not read.
 
 ```powershell
 .\serve.ps1 qwen27-preview -Fetch -Bus 3 -WhatIf   # the plan only: nothing is fetched or started
@@ -278,6 +280,64 @@ $body = @{
   then the arguments, and the last chunk says `finish_reason` `tool_calls`.
 - **Pictures and video clips** go in Chat Completions as `image_url` and `video_url` content parts
   (checked on Qwen3.8-27B). The Responses and Messages APIs take their own content formats.
+
+## Reranking (Nemotron 3.5 Rerank 8B)
+
+`nemotron-rerank-1card` serves NVIDIA's `nvidia/Nemotron-3.5-Rerank-8B-BF16` on one card: the
+safetensors folder as NVIDIA ships it (16.78 GB, not gated). There is no `.rad` for this model and
+none is needed; don't convert it. It holds about 19 GiB of the card, plus 1 GiB pinned in host
+memory, and loads in seconds.
+
+```powershell
+.\serve.ps1 nemotron-rerank-1card -Fetch -Bus 3 -WhatIf   # the plan only: every file, its size and whether it is kept
+.\serve.ps1 nemotron-rerank-1card -Fetch -Bus 3
+```
+
+- `-Fetch` gets the whole folder at the revision the profile names (config, tokenizer, `1_Pooling`,
+  `2_Dense` and four `model-0000X-of-00004.safetensors` files), as "Fetching with serve.ps1" above
+  describes, then serves the folder.
+- **A copy you already have:** `-Model <the folder>` in place of `-Fetch`, for example
+  `.\serve.ps1 nemotron-rerank-1card -Model D:\models\hf\nvidia\Nemotron-3.5-Rerank-8B-BF16 -Bus 3`.
+  Give the folder, not one of its files.
+
+The model's name in the API is `nemotron-rerank`. A request takes `query` (a string) and
+`documents` (a list); `top_n` returns only the best N (`0` or none returns all), and
+`return_documents = $false` leaves out each document's text. `/rerank` and `/v1/rerank` are the same.
+
+```powershell
+$body = @{
+  model = 'nemotron-rerank'
+  query = 'Where can I borrow books?'
+  documents = @(
+    'The stadium holds forty thousand people for a football match.',
+    'A public library lends books, films and music to anyone with a card.',
+    'Bread dough rises faster in a warm kitchen.'
+  )
+  top_n = 2
+} | ConvertTo-Json -Depth 10
+(Invoke-RestMethod http://127.0.0.1:8000/v1/rerank -Method Post -ContentType 'application/json' -Body $body).results |
+  Select-Object index, relevance_score, @{n='text';e={$_.document.text}}   # the library (index 1) first
+```
+
+**A picture as a document:** `@{ content = @( <one image_url part> ) }`, one picture a document, in
+the same list as text documents:
+
+```powershell
+$png = [Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\path\to\picture.png'))
+$doc = @{ content = @(@{ type = 'image_url'; image_url = @{ url = "data:image/png;base64,$png" } }) }
+$body = @{ model = 'nemotron-rerank'; query = 'a plain red square'; documents = @($doc, 'A recipe for bread.') } | ConvertTo-Json -Depth 10
+(Invoke-RestMethod http://127.0.0.1:8000/v1/rerank -Method Post -ContentType 'application/json' -Body $body).results
+```
+
+- **The response:** `results`, best first. Each has `index` (the document's place in your list),
+  `relevance_score` and, unless `return_documents` is false, `document`. A `usage` block counts the
+  tokens.
+- **Scores are raw logits**, not probabilities: they can be negative, and higher is more relevant.
+  Compare them within one request. They do not depend on how the documents are batched or ordered.
+- **32,768 tokens a query-document pair.** A longer pair is refused with HTTP 400
+  (`context_length_exceeded`), not truncated: split long documents yourself. An empty `documents`,
+  a missing `query` or a number as a document is a 400 too.
+- **It only reranks.** Chat, embeddings and the other endpoints answer 501.
 
 ## Connecting a client
 
@@ -439,6 +499,8 @@ use instead, is in [Not supported and refused](SUPPORT.md#not-supported-and-refu
 | `ernie55-4card-ppc-b32.yaml` | ERNIE-5.5-Flash-Preview IQ8R trunk (text, tools) | 4 (TP4), one process a card, every off-card expert pinned | Preview, as `ernie55-4card-ppc`: every card keeps about 1 GiB more free (a process sees only its own card), about 1 GiB of experts a card moves to the pinned pool; greedy text identical | 16K | 1 | off | bf16 |
 | `glm53-flash-4card.yaml` | GLM-5.3-Flash IQR-V4 (text, tools, pictures) | 4 (TP4), experts tiered to host memory (a pinned pool and ordinary RAM; none read from the file) | Preview: loads and serves; smoke, API, picture and greedy consistency checks pass; about 10.5 tokens/s decode (decode-hot experts on the cards) | 64K | 1 | off (the container has no MTP layer) | int8 |
 | `glm53-flash-4card-ppc.yaml` | GLM-5.3-Flash IQR-V4 (text, tools) | 4 (TP4), one process a card ([process-per-card](SUPPORT.md#one-process-a-card-process-per-card)), every off-card expert pinned | Preview: smoke, API and greedy consistency checks pass; pictures refused (400); about 18 tokens/s decode, 900 tokens/s prefill | 64K | 1 | off (the container has no MTP layer) | int8 |
+| `glm53-flash-4card-b32.yaml` | GLM-5.3-Flash IQR-V4 (text, tools, pictures) | 4 (TP4), experts tiered to host memory | Preview, as `glm53-flash-4card`: the fourth card keeps about 1 GiB more free and holds about 1 GiB fewer experts; loads and serves, greedy text repeats exactly | 64K | 1 | off | int8 |
+| `glm53-flash-4card-ppc-b32.yaml` | GLM-5.3-Flash IQR-V4 (text, tools) | 4 (TP4), one process a card, every off-card expert pinned | Preview, as `glm53-flash-4card-ppc`: every card keeps about 1 GiB more free (a process sees only its own card), about 1 GiB of experts a card moves to the pinned pool; greedy text identical | 64K | 1 | off | int8 |
 | `sandbox.yaml` | One fleet entry per profile, with startup warm-up off | What `-Bus` names | Preview. Switching to LTX on one card produced a VRAM-admission 503. [RC4 evidence](SUPPORT.md#alpha5-rc4-qualification) | As each profile | As each profile | As each profile | As each profile |
 
 - **Removed profiles:** 0.3.1's `inkling2-mini-1card` and `inkling2-mini-dspark-1card` are gone: their

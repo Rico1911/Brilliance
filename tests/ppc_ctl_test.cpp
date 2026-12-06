@@ -406,9 +406,15 @@ TEST(the_job_ledger_holds_the_limit_across_ranks) {
         REQUIRE_OK(rk.back()->open(job, r, 4));
     }
     CHECK_EQ(rk[2]->ledger_limit(), 10 * G);
-    /* Four ranks race 64 MiB reservations; exactly what fits under 10 GiB less the shared half is
-     * granted. */
+    /* Each rank first reserves 1 GiB on its own, so every row holds something however the race
+     * below falls (rank 0's thread may start last and find the limit taken): the peak check and
+     * the 1 GiB reserve after ranks 0 and 3 give their room back depend on it. Then four ranks
+     * race 64 MiB reservations; exactly what fits under 10 GiB less the shared half is granted. */
     std::atomic<int64_t> granted{ 0 };
+    for (int r = 0; r < 4; ++r) {
+        CHECK_OK(rk[(size_t)r]->ledger_reserve(G));
+        granted += G;
+    }
     std::vector<std::thread> ts;
     for (int r = 0; r < 4; ++r)
         ts.emplace_back([&, r] {

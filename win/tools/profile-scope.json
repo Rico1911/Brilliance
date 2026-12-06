@@ -438,6 +438,18 @@
         "ernie-5.5-flash": "ernie55-iq8r-dspark"
       }
     },
+    "glm53-flash-4card-b32": {
+      "support": "Preview",
+      "models": {
+        "glm-5.3-flash": "glm53-flash-iqr-v4"
+      }
+    },
+    "glm53-flash-4card-ppc-b32": {
+      "support": "Preview",
+      "models": {
+        "glm-5.3-flash": "glm53-flash-iqr-v4"
+      }
+    },
     "embeddinggemma2-1card": {
       "support": "Qualified",
       "models": {
@@ -647,6 +659,7 @@
         "flashnext-4card-b32": "qwen3.8-next-flash",
         "hy4-4card-dfly-u4-b32": "hy4-flash-iqr-v4-u4",
         "ernie55-4card-b32": "ernie55-iq8r-dspark",
+        "glm53-flash-4card-b32": "glm53-flash-iqr-v4",
         "deepseek41-2card-oneproc": "deepseek-v4.1-flash",
         "embeddinggemma2-1card": "embeddinggemma2",
         "nemotron-rerank-1card": "nemotron-3.5-rerank-8b",

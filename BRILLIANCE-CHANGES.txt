@@ -514,7 +514,7 @@ Modified (504)
   vendor/llama/common/jinja/value.cpp
   vendor/llama/src/unicode.cpp
 
-Added (443)
+Added (445)
 
   .gitattributes
   RADIANCE-README.md
@@ -842,6 +842,8 @@ Added (443)
   win/profiles/gemma4-12b-1card.yaml
   win/profiles/gemma4-31b-1card.yaml
   win/profiles/glm53-expert-profile.json
+  win/profiles/glm53-flash-4card-b32.yaml
+  win/profiles/glm53-flash-4card-ppc-b32.yaml
   win/profiles/glm53-flash-4card-ppc.yaml
   win/profiles/glm53-flash-4card.yaml
   win/profiles/hy4-2card-dfly.yaml
