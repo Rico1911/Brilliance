@@ -14,6 +14,7 @@
  * Entries are written most valuable first (recent, then shallow), so a smaller host tier at load
  * keeps what it would have kept anyway and skips the rest. */
 #include "mem/kvtier.h"
+#include "mem/ckpt_store.h"
 #include "mem/prefix.h"
 
 #include "rad_internal.h"
@@ -87,7 +88,9 @@ uint64_t age_of(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
  * the clock's start, still ordered by depth on the host list. */
 uint64_t stamp_of(uint64_t now, uint64_t age) { return now - std::min(age, now - 1); }
 
-int64_t slot_bytes_of(const HostArena* a) { return a && a->enabled() ? a->slot_bytes() : 0; }
+int64_t slot_bytes_of(const CheckpointStore* a) {
+    return a && a->enabled() ? a->slot_bytes() : 0;
+}
 
 /* The caller's identity plus what this file's records are cut to. */
 std::string file_id(const std::string& identity, int64_t slot, int64_t ck, int64_t block) {
@@ -98,7 +101,7 @@ std::string file_id(const std::string& identity, int64_t slot, int64_t ck, int64
 }  // namespace
 
 int PrefixCache::save(const std::string& path, const std::string& identity,
-                      const HostArena* ck_store, FileStats* out) const {
+                      CheckpointStore* ck_store, FileStats* out) const {
     *out = FileStats{};
     if (!enabled_ || !tiers_ || !tiers_->host_on() || !demotable_) return RAD_E_UNSUPPORTED;
     IdleTiers& T = *tiers_;
@@ -132,9 +135,11 @@ int PrefixCache::save(const std::string& path, const std::string& identity,
 
     std::vector<const Ckpt*> cks;
     const int64_t ck_bytes = slot_bytes_of(ck_store);
-    if (ck_bytes > 0)
+    if (ck_bytes > 0 && ck_store)
         for (const auto& [h, c] : ck_by_prefix_)
-            if (c.valid && c.slot >= 0 && want.count(h)) cks.push_back(&c);
+            /* A slot whose background write failed holds no usable bytes; leave it out. */
+            if (c.valid && c.slot >= 0 && want.count(h) && !ck_store->write_failed(c.slot))
+                cks.push_back(&c);
 
     const std::string tmp = path + ".tmp";
     Out o;
@@ -172,11 +177,31 @@ int PrefixCache::save(const std::string& path, const std::string& identity,
         o.put(T.arena_.at(x.r->host_slot), (size_t)slot_bytes);
     }
     for (const Ckpt* c : cks) {
+        /* The bytes come from the store: in place in RAM, back through the staging ring in disk
+         * mode (one read a snapshot at stop). A slot that cannot be read back aborts the whole
+         * save — a half-written snapshot would be served as KV after a restart. */
+        const void* src = nullptr;
+        CheckpointStore::RestoreHandle rh{};
+        bool staged = false;
+        if (ck_store->disk_mode()) {
+            if (ck_store->acquire_restore(c->slot, &rh) != RAD_OK) {
+                RAD_WARN("prefix cache: snapshot at %lld could not be read back; nothing saved",
+                         (long long)c->pos);
+                if (o.f) { (void)std::fclose(o.f); o.f = nullptr; }
+                std::remove(tmp.c_str());
+                return RAD_E_IO;
+            }
+            src = rh.ptr;
+            staged = true;
+        } else {
+            src = ck_store->at(c->slot);
+        }
         o.val(c->prefix);
         o.val(kRestoredId | c->session);
         o.val(c->pos);
         o.val(age_of(now, c->used_ns));
-        o.put(ck_store->at(c->slot), (size_t)ck_bytes);
+        o.put(src, (size_t)ck_bytes);
+        if (staged) ck_store->finish_restore(rh);
     }
     for (const Row& r : rows) {
         const IdleTiers::Session& s = *r.s;
@@ -212,8 +237,8 @@ int PrefixCache::save(const std::string& path, const std::string& identity,
     return RAD_OK;
 }
 
-int PrefixCache::load(const std::string& path, const std::string& identity, HostArena* ck_store,
-                      FileStats* out) {
+int PrefixCache::load(const std::string& path, const std::string& identity,
+                      CheckpointStore* ck_store, FileStats* out) {
     *out = FileStats{};
     In in;
     const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -305,15 +330,35 @@ int PrefixCache::load(const std::string& path, const std::string& identity, Host
         uint64_t age = 0;
         in.val(&c.prefix); in.val(&c.session); in.val(&c.pos); in.val(&age);
         int32_t slot = -1;
-        const bool fits = in.ok && !ck_by_prefix_.count(c.prefix) && c.pos > 0 &&
+        const bool fits = in.ok && ck_store && !ck_by_prefix_.count(c.prefix) && c.pos > 0 &&
                           c.pos % block_size_ == 0;
         if (fits && kv_->alloc_checkpoint(&slot) < 0) slot = -1;
-        void* dst = slot >= 0 ? ck_store->at(slot) : skip.data();
+        /* The slot's bytes go where the store keeps them: in place in RAM, or through a staging
+         * buffer that the store's writer then persists (disk mode). A full ring drains first;
+         * nothing else runs at load time. */
+        CheckpointStore::SaveHandle sh{};
+        bool staged = false;
+        void* dst = nullptr;
+        if (slot >= 0 && ck_store->disk_mode()) {
+            int rc = ck_store->begin_save(slot, &sh);
+            for (int tries = 0; rc == RAD_E_FULL && tries < 1000; ++tries) {
+                ck_store->drain();
+                rc = ck_store->begin_save(slot, &sh);
+            }
+            if (rc == RAD_OK) { dst = sh.ptr; staged = true; } else slot = -1;
+        } else if (slot >= 0) {
+            dst = ck_store->at(slot);
+        }
+        if (dst == nullptr) dst = skip.data();
         if (!in.get(dst, (size_t)ck_bytes)) {
-            if (slot >= 0) kv_->free_checkpoint(slot);
+            if (slot >= 0) {
+                if (staged) ck_store->abort_save(sh);
+                kv_->free_checkpoint(slot);
+            }
             break;
         }
         if (slot < 0) continue;
+        if (staged) ck_store->commit_save(sh);
         c.slot = slot;
         c.valid = true;
         c.used = c.made = ++clock_;
@@ -324,6 +369,9 @@ int PrefixCache::load(const std::string& path, const std::string& identity, Host
         T.note_snapshot(c.prefix, slot, c.pos);
         ++out->snapshots;
     }
+    /* Disk mode: write the staged snapshots before the first request can restore one, and hand
+     * the staging ring back for the session's own checkpoints. */
+    if (ck_store && ck_store->disk_mode()) ck_store->drain();
 
     {
         std::lock_guard lk(T.mu_);

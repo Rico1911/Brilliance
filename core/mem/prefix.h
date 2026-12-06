@@ -57,6 +57,7 @@
 namespace rad {
 
 class IdleTiers;
+class CheckpointStore;
 
 /* ------------------------------------------------------------------ block identity */
 /* 128 bits, chained: identical spans under different prefixes are different blocks. The width
@@ -530,13 +531,15 @@ public:
      * unlinked and the server starts cold, as it does on a short file or a bad checksum. Clocks
      * are saved as ages, so an entry is as old after a restart as before it (the downtime does
      * not count toward --prefix-cache-ttl). `ck_store` is the engine's snapshot store: a slot
-     * there holds every rank's shard, like a host-tier slot. */
+     * there holds every rank's shard, like a host-tier slot. In disk mode a snapshot is read back
+     * through the store's staging ring on save and staged for the writer on load, so a saved cache
+     * keeps its snapshots across a restart whatever the slots' backing is. */
     struct FileStats {
         int64_t entries = 0, snapshots = 0, sessions = 0, bytes = 0;
     };
-    int save(const std::string& path, const std::string& identity, const HostArena* ck_store,
+    int save(const std::string& path, const std::string& identity, CheckpointStore* ck_store,
              FileStats* out) const;
-    int load(const std::string& path, const std::string& identity, HostArena* ck_store,
+    int load(const std::string& path, const std::string& identity, CheckpointStore* ck_store,
              FileStats* out);
 
     /* ---------------- linear checkpoints ---------------- */

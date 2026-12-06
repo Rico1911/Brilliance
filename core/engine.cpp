@@ -3454,7 +3454,7 @@ void Engine::prefix_file_load() {
     const uint64_t t0 = rad_mono_ns();
     PrefixCache::FileStats st;
     const auto lk = sched_.hold();   /* a session release from an HTTP thread waits */
-    const int rc = ranks_[0]->prefix.load(cfg_.prefix_cache_save, id, ck_store_.mem_arena(), &st);
+    const int rc = ranks_[0]->prefix.load(cfg_.prefix_cache_save, id, &ck_store_, &st);
     if (rc == RAD_E_NOTFOUND) {
         RAD_INFO("prefix cache: no %s to load, starting cold", cfg_.prefix_cache_save.c_str());
     } else if (rc == RAD_OK) {
@@ -3477,7 +3477,7 @@ void Engine::prefix_file_save() {
     /* flush_copies lands at most 64 batches a call. */
     while (ranks_[0]->tiers.writeback_waiting() && flush_copies()) {}
     PrefixCache::FileStats st;
-    const int rc = ranks_[0]->prefix.save(cfg_.prefix_cache_save, id, ck_store_.mem_arena(), &st);
+    const int rc = ranks_[0]->prefix.save(cfg_.prefix_cache_save, id, &ck_store_, &st);
     if (rc == RAD_OK)
         note_prefix_file("saved", cfg_.prefix_cache_save, st, ranks_[0]->prefix.block_size(), t0);
     else if (rc == RAD_E_UNSUPPORTED)
@@ -3509,7 +3509,7 @@ int Engine::save_prefix_cache(const std::string& path, PrefixSaveStats* out, std
     {
         const auto lk = sched_.hold();
         block = ranks_[0]->prefix.block_size();
-        rc = ranks_[0]->prefix.save(target, id, ck_store_.mem_arena(), &st);
+        rc = ranks_[0]->prefix.save(target, id, &ck_store_, &st);
     }
     if (rc == RAD_E_UNSUPPORTED) {
         if (why) *why = "prefix cache save requires a host tier (--prefix-cache-mib)";
