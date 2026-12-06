@@ -140,7 +140,8 @@ __global__ __launch_bounds__(kThreads) void kv_resolve_kernel(
     int32_t* __restrict__ slot_state, int32_t* __restrict__ ctl,
     const uint8_t* __restrict__ host, uint8_t* __restrict__ cache,
     int32_t* __restrict__ miss_block, int32_t* __restrict__ miss_slot,
-    int M, int blocks, int slots, int pitch, int bbytes, int sst_ld, int cap, int ecache) {
+    int M, int blocks, int slots, int pitch, int bbytes, int sst_ld, int cap, int ecache,
+    const int32_t* __restrict__ win, int window_rows) {
 
     __shared__ int s_epoch, s_lookups, s_nmiss, s_distinct, s_placed, s_overflow, s_claims, s_hits;
     __shared__ int s_free;
@@ -443,8 +444,10 @@ __global__ __launch_bounds__(kThreads) void kv_resolve_kernel(
     if (bbytes >= 16 && bbytes % 16 == 0) {
         const int vec = bbytes / 16;
         for (int k = tid >> 5; k < placed; k += kThreads / 32) {
+            const int row = win ? win[miss_block[k]] : miss_block[k];
+            if (win && (row < 0 || row >= window_rows)) { ctl[3] = 1; continue; }
             const kv_v16* __restrict__ const src =
-                (const kv_v16*)host + (size_t)miss_block[k] * vec;
+                (const kv_v16*)host + (size_t)row * vec;
             kv_v16* __restrict__ const dst = (kv_v16*)cache + (size_t)miss_slot[k] * vec;
             int i = lane;
             for (; i + 96 < vec; i += 128) {
@@ -459,7 +462,9 @@ __global__ __launch_bounds__(kThreads) void kv_resolve_kernel(
         }
     } else {
         for (int k = tid >> 5; k < placed; k += kThreads / 32) {
-            const uint8_t* src = host + (size_t)miss_block[k] * bbytes;
+            const int row = win ? win[miss_block[k]] : miss_block[k];
+            if (win && (row < 0 || row >= window_rows)) { ctl[3] = 1; continue; }
+            const uint8_t* src = host + (size_t)row * bbytes;
             uint8_t* const dst = cache + (size_t)miss_slot[k] * bbytes;
             for (int i = lane; i < bbytes; i += 32) dst[i] = src[i];
         }
@@ -518,7 +523,7 @@ __global__ __launch_bounds__(kThreads) void kv_resolve_kernel(
 static int gen_kv_resolve_emit(long long sel, long long nsel, long long res, long long slot_block, long long slot_state,
                                long long ctl, long long host, long long cache, long long miss_block, long long miss_slot,
                                int M, int blocks, int slots, int pitch, int bbytes, int sst_ld,
-                               RadStream stream) {
+                               const int32_t* win, int window_rows, RadStream stream) {
     if (!sel || !nsel || !res || !slot_block || !slot_state || !ctl || !host || !cache ||
         !miss_block || !miss_slot)
         return GEN_NO(RAD_E_INVAL);
@@ -538,13 +543,13 @@ static int gen_kv_resolve_emit(long long sel, long long nsel, long long res, lon
                     (int32_t*)sel, (const int32_t*)nsel, (int32_t*)res, (int32_t*)slot_block,
                     (int32_t*)slot_state, (int32_t*)ctl, (const uint8_t*)host, (uint8_t*)cache,
                     (int32_t*)miss_block, (int32_t*)miss_slot, M, blocks, slots, pitch,
-                    bbytes, sst_ld, cap, ecache);
+                    bbytes, sst_ld, cap, ecache, win, window_rows);
 }
 
 /* ============================================================== the plugin ABI entry point */
 
 enum { KR_SEL = 0, KR_NSEL = 1, KR_RES = 2, KR_SBLK = 3, KR_SST = 4, KR_CTL = 5, KR_HOST = 6,
-       KR_CACHE = 7 };
+       KR_CACHE = 7, KR_WIN = 8 };
 
 /* Fan a byte extent into the shape's trailing elements: one block a row, dense, so the row pitch
  * in bytes and the product of the trailing extents' element bytes both equal `block_bytes`. */
@@ -564,6 +569,7 @@ extern "C" int gen_rad_kv_resolve(const RadArgs* a, RadStream stream) {
     const RadTensor* ct = gen_opt(a, KR_CTL);
     const RadTensor* ho = gen_opt(a, KR_HOST);
     const RadTensor* ca = gen_opt(a, KR_CACHE);
+    const RadTensor* wi = gen_opt(a, KR_WIN);
     if (!se || !ns || !re || !sb || !st || !ct || !ho || !ca)
         return GEN_NO(RAD_E_INVAL);
 
@@ -603,7 +609,14 @@ extern "C" int gen_rad_kv_resolve(const RadArgs* a, RadStream stream) {
         return GEN_NO(RAD_E_STRIDE);
     if (gen_numel(ct) < 16 || ct->stride[0] != 1) return GEN_NO(RAD_E_SHAPE);
     if (ho->rank < 2 || ca->rank < 2) return GEN_NO(RAD_E_SHAPE);
-    if (ho->shape[0] < blocks || ca->shape[0] < slots) return GEN_NO(RAD_E_SHAPE);
+    /* B04: with a window map, `host` holds window rows and win maps a block to one. Without it,
+     * the mirror is the whole id space, exactly as before. */
+    if (wi && (wi->dtype != RAD_I32 || wi->stride[0] != 1 || gen_numel(wi) < blocks))
+        return GEN_NO(RAD_E_SHAPE);
+    if (wi && ho->shape[0] < 1) return GEN_NO(RAD_E_SHAPE);
+    if (!wi && ho->shape[0] < blocks) return GEN_NO(RAD_E_SHAPE);
+    const long long window_rows = ho->shape[0];
+    if (ca->shape[0] < slots) return GEN_NO(RAD_E_SHAPE);
 
     /* The mirror's row and the pool's slot are both `block_bytes`. The pool is a KV group's cache, so
      * its dtype is the cache layout's; only its byte pitch is fixed. */
@@ -627,7 +640,8 @@ extern "C" int gen_rad_kv_resolve(const RadArgs* a, RadStream stream) {
                                gen_addr(st), gen_addr(ct), gen_addr(ho), gen_addr(ca),
                                (long long)(uintptr_t)miss_block, (long long)(uintptr_t)miss_slot,
                                (int)M, (int)blocks, (int)slots, (int)pitch, (int)bbytes,
-                               (int)st->stride[0], stream);
+                               (int)st->stride[0],
+                               wi ? (const int32_t*)wi->data : nullptr, (int)window_rows, stream);
 }
 
 /* `next_pow2(slots)` block ids (a wide launch sorts its claims here), then `slots` slots. */
