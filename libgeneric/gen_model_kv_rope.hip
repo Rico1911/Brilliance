@@ -338,7 +338,7 @@ __global__ __launch_bounds__(1024) void kv_store_streamed_i8_kernel(
     const int32_t* __restrict__ slot, uint8_t* __restrict__ kv,
     const int32_t* __restrict__ res, uint8_t* __restrict__ host,
     uint32_t head_dim, uint32_t kv_heads, uint32_t block_size, uint32_t blocks, uint32_t slots,
-    uint32_t k_ld, uint32_t v_ld) {
+    uint32_t k_ld, uint32_t v_ld, const int32_t* __restrict__ win) {
     __shared__ float s_m[2][32];
     const uint32_t t = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
     const KvI8 q = kv_i8_quant(k, v, head_dim, k_ld, v_ld, s_m);
@@ -349,7 +349,14 @@ __global__ __launch_bounds__(1024) void kv_store_streamed_i8_kernel(
     const size_t row = 2 * (size_t)head_dim + 4;
     const size_t brow = (size_t)kv_heads * block_size * row;      // one block of every head
     const size_t o = ((size_t)h * block_size + off) * row;
-    kv_i8_put(host + (size_t)blk * brow + o, head_dim, q);
+    /* B04: a windowed mirror keeps the block in a window row; without `win` the row is the
+     * block's identity, exactly as before. */
+    if (!win) {
+        kv_i8_put(host + (size_t)blk * brow + o, head_dim, q);
+    } else {
+        const int32_t wr = win[blk];
+        if (wr >= 0 && (uint32_t)wr < blocks) kv_i8_put(host + (size_t)wr * brow + o, head_dim, q);
+    }
     const int32_t sl = res[blk];
     if (sl >= 0 && (uint32_t)sl < slots) kv_i8_put(kv + (size_t)sl * brow + o, head_dim, q);
 }
@@ -753,6 +760,7 @@ extern "C" int gen_rad_kv_store_streamed(const RadArgs* a, RadStream stream) {
 /* The same into the int8 cache: kv_store_i8's workgroup, a head's dims one a lane, and a row of
  * 2 * head_dim + 4 bytes in both planes. */
 static int kv_store_streamed_i8(const RadArgs* a, RadStream stream) {
+    const RadTensor* win = a->n_t > 6 ? gen_opt(a, 6) : nullptr;
     KvStoreGeom g{};
     const int rc = kv_store_geom(a, &g, 32, 4);
     if (rc != RAD_OK) return rc;
@@ -764,7 +772,10 @@ static int kv_store_streamed_i8(const RadArgs* a, RadStream stream) {
     if (host->dtype != RAD_U8 || !gen_contig(host) || host->rank != 2)
         return GEN_NO(RAD_E_STRIDE);
     const long long row    = g.kv_heads * g.block_size * (2 * g.head_dim + 4);
-    const long long blocks = host->shape[0], slots = g.kv->shape[0];
+    /* B04: with `win`, `host` holds window rows and the logical id space is win's extent. */
+    if (win && (win->dtype != RAD_I32 || !gen_contig(win))) return GEN_NO(RAD_E_STRIDE);
+    const long long blocks = win ? gen_numel(win) : host->shape[0];
+    const long long slots = g.kv->shape[0];
     if (blocks <= 0 || slots <= 0 || row <= 0) return GEN_NO(RAD_E_SHAPE);
     if (host->shape[1] != row || host->stride[0] != row) return GEN_NO(RAD_E_STRIDE);
     if (gen_numel(res) < blocks) return GEN_NO(RAD_E_SHAPE);
@@ -777,6 +788,7 @@ static int kv_store_streamed_i8(const RadArgs* a, RadStream stream) {
                     (const int32_t*)gen_addr(res), (uint8_t*)gen_addr(host),
                     (uint32_t)g.head_dim, (uint32_t)g.kv_heads, (uint32_t)g.block_size,
                     (uint32_t)blocks, (uint32_t)slots, (uint32_t)k_ld,
-                    (uint32_t)v_ld) == RAD_OK ? RAD_OK : RAD_E_DEVICE;
+                    (uint32_t)v_ld, win ? (const int32_t*)gen_addr(win) : nullptr) == RAD_OK
+        ? RAD_OK : RAD_E_DEVICE;
 }
 
