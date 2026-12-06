@@ -2102,6 +2102,9 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     /* The vision tower, last: an encoder pass issues nothing else, so its activations share the
      * arena with every buffer above. Its weight groups start past every text layer and the MTP
      * head. */
+    /* With an external vision encoder (RadBuildCtx::encoder_external) VisionTower::declare still
+     * declares the encoder's shape and the media scatter below, but no tower weights and no encoder
+     * pass; the engine fills the rows from its worker (core/mm/sidecar.cpp). */
     if (m.media) RAD_ARCH_TRY(m.vit.declare(b, meta, ctx, nm, g.n_embd, (int)g.n_layer + 64));
     if (m.tp2_host_pipe && !ctx->shape_probe && g.rank == 0) {
         if (tp2_pipe_ops(m))

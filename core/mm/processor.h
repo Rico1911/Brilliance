@@ -319,6 +319,11 @@ struct Item {
     int64_t patch_dim = 0;
     std::vector<uint16_t> pixels;                 /* [n_patch, patch_dim] bf16 */
 
+    /* With an external vision encoder (mm/sidecar.h) the request's own picture bytes, kept so the
+     * worker decodes and preprocesses them the way the client sent them; empty for the native
+     * tower and for frames that arrived already decoded (a video keyframe). */
+    std::vector<uint8_t> src;
+
     /* The encoder's output: n_seg segments of seg_rows rows, one segment per temporal group.
      * `rows_w` is a segment's width in output rows, which is where its rotary grid wraps. */
     int32_t n_seg = 0, seg_rows = 0, rows_w = 0, rows_h = 0;

@@ -16,6 +16,7 @@
 #include "engine_priv.h"
 
 #include "mm/processor.h"
+#include "mm/sidecar.h"
 
 #include <chrono>
 #include <cstdio>
@@ -97,6 +98,49 @@ int Engine::run_encodes() {
         ip->aux_embd.resize((size_t)e.n_aux);
         for (auto& plane : ip->aux_embd) plane.assign(elements, 0);
         if (dump_dir && *dump_dir) dump(*ip, ".pix.bf16", ip->pixels.data(), ip->pixels.size());
+    }
+
+    /* External vision encoder (BRILLIANCE_VISION_SIDECAR): the program declares the media path but
+     * no tower, so every picture that arrived as bytes is encoded here, before the scheduler needs
+     * its rows. A failure is reported and fails the run -- silently falling back to a tower this
+     * program does not have would corrupt the prompt. Audio and already-decoded frames (a video
+     * keyframe) stay on the native path, which needs a tower this program has none of. */
+    if (mm::vision_sidecar_enabled()) {
+        for (auto& ip : items) {
+            mm::Item& it = *ip;
+            if (it.encoded || it.src.empty() || it.kind == mm::Kind::Audio) continue;
+            std::vector<uint16_t> rows;
+            int32_t gh = 0, gw = 0;
+            std::string why;
+            const int64_t n_embd = prog.meta.n_embd;
+            const int64_t merge = prog.encoder.merge > 0 ? prog.encoder.merge : 4;
+            const int64_t tok_cap = prog.encoder.max_patches > 0
+                                        ? prog.encoder.max_patches / merge
+                                        : 16384;
+            const int rc = mm::vision_sidecar_encode(it.src, n_embd, tok_cap, &rows, &gh, &gw, &why);
+            if (rc != RAD_OK) {
+                RAD_ERR("external vision encoder: %s", why.c_str());
+                return rc;
+            }
+            const int64_t n_rows = it.row_at(it.n_seg);
+            if ((int64_t)gh * (int64_t)gw != n_rows || gh != it.rows_h || gw != it.rows_w) {
+                RAD_ERR("external vision encoder: the worker's %dx%d grid does not match this "
+                        "item's %dx%d (%lld rows)", gh, gw, it.rows_h, it.rows_w,
+                        (long long)n_rows);
+                return RAD_E_FORMAT;
+            }
+            /* The item's `expand` is family-specific (Qwen-VL adds the image-start/end tokens
+             * around the rows), so the invariant is the grid: rows_h x rows_w == the worker's
+             * h x w, checked above. `embd` is exactly the encoder's rows. */
+            it.embd = std::move(rows);
+            it.encoded = true;
+            it.pixels.clear();
+            it.pixels.shrink_to_fit();
+            it.src.clear();
+            it.src.shrink_to_fit();
+            RAD_DEBUG("external vision encoder: %dx%d rows for item %016llx", gh, gw,
+                      (unsigned long long)it.key_lo);
+        }
     }
 
     /* Passes per encoder: audio through the audio encoder, pictures and video through the vision
