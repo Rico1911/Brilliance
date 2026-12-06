@@ -1041,6 +1041,15 @@ int             rad_kv_stage_next(RadCtx* c, rad_kvgroup group, int layer);
 int             rad_kv_window_prefetch(RadCtx* c, const RadKVStream* st, int64_t layer,
                                        rad_buf sel, rad_buf nsel, int64_t off, int64_t rows,
                                        int64_t pitch);
+/* B04: before a windowed layer's store, with the step's device slot mapping. Every block the slots
+ * name that the window does not hold is promoted (demoting the LRU unreferenced row), so the store
+ * can address host[win[block]]. A host step on the pass's tape (Ctx::tape_kv_write). Returns 0 when
+ * the group has no window. */
+int             rad_kv_window_write(RadCtx* c, const RadKVStream* st, int64_t layer,
+                                    const void* slot, int64_t n_tok, int64_t block_size);
+/* Whether `st`'s group has a cold window open. A fused store that writes the whole-space identity
+ * row must not be used then; the caller falls back to the windowed kv_store_streamed. */
+int             rad_kv_window_active(RadCtx* c, const RadKVStream* st);
 int             rad_rank(RadCtx* c);
 /* The instance's slot, rad_build_slot() of the declare that built it: what a plugin indexes its
  * per-instance state by. */

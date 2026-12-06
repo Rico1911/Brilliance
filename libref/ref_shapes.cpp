@@ -1599,6 +1599,8 @@ SHAPE_FN(kv_store_streamed) {
 
     return Opd().bf16({ M, kvh, hd }).bf16({ M, kvh, hd })
         .idx_u({ M }, bs).t(KV, { 1, kvh, bs, rowe }).idx({ 1 }, 1).u8({ 1, row })
+        /* The optional window map (block -> row); a call without it passes a null operand. */
+        .idx({ 1 }, 1)
         .finish("kv_store_streamed", operand, out);
 }
 
@@ -1888,7 +1890,10 @@ SHAPE_FN(kv_resolve) {
     return Opd().idx({ M, pitch }, blocks).idx({ M }, pitch + 1)
         .idx({ blocks }, slots).idx({ slots }, blocks)
         .t_idx({ slots, 2 }, 2, 0, 0).t_idx({ 16 }, 2, 0, 0)
-        .u8({ blocks, bbytes }).u8({ slots, bbytes }).finish("kv_resolve", operand, out);
+        .u8({ blocks, bbytes }).u8({ slots, bbytes })
+        /* `win` (optional block -> row) and `cold` (a host RadKVCold*, absent in a device call). */
+        .idx({ blocks }, 2).skip()
+        .finish("kv_resolve", operand, out);
 }
 
 /* `delta` is described as the whole [T, 2 * taps * NG] coefficient projection, of which the op

@@ -1404,6 +1404,19 @@ bool Ctx::tapes_agree(const PassTape& a, const PassTape& b, std::string* why) {
             return false;
         }
     }
+    if (a.kvw.size() != b.kvw.size()) {
+        *why = fmt("%zu write promotions against %zu", a.kvw.size(), b.kvw.size());
+        return false;
+    }
+    for (size_t i = 0; i < a.kvw.size(); ++i) {
+        const TapeKvWrite& x = a.kvw[i];
+        const TapeKvWrite& y = b.kvw[i];
+        if (x.st != y.st || x.layer != y.layer || x.slot != y.slot || x.n_tok != y.n_tok ||
+            x.block_size != y.block_size) {
+            *why = fmt("write promotion %zu differs", i);
+            return false;
+        }
+    }
     for (size_t i = 0; i < a.route.size(); ++i)
         if (a.route[i].first != b.route[i].first ||
             std::memcmp(&a.route[i].second, &b.route[i].second, sizeof(RadRouting)) != 0) {
@@ -1549,6 +1562,15 @@ int Ctx::play_pass(PassTape& t) {
             const TapeKvPromote& p = t.kvp[(size_t)st.a];
             lane_ = st.lane;
             rc = kvpromote_run(this, p.st, p.layer, p.sel, p.nsel, p.off, p.rows, p.pitch);
+            lane_ = l0;
+            break;
+        }
+        case kTapeKvWrite: {
+            rc = flush_play();
+            if (rc < 0) break;
+            const TapeKvWrite& p = t.kvw[(size_t)st.a];
+            lane_ = st.lane;
+            rc = kvwrite_run(this, p.st, p.layer, p.slot, p.n_tok, p.block_size);
             lane_ = l0;
             break;
         }

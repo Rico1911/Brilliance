@@ -88,6 +88,11 @@ public:
     int     prefetch(RadStream s, const RadKVStream* st, int64_t layer, const void* sel_dev,
                      const void* nsel_dev,
                      int64_t rows, int64_t pitch);
+    /* The write set before a layer's store: the step's slots name the blocks its tokens write, so
+     * every one that the window does not hold is promoted first (a slot past the id space is
+     * skipped, as the store skips it). */
+    int     promote_write(RadStream s, const RadKVStream* st, int64_t layer,
+                          const void* slot_dev, int64_t n_tok, int64_t block_size);
 
     /* The store that owns this stream's window, for the engine's resolve hook. */
     static KVStreamStore* find(const RadKVStream* st);

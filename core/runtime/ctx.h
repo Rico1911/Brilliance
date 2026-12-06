@@ -211,6 +211,9 @@ int kvstage_run(Ctx* c, int group, int layer, bool after);
  * Ctx::tape_kv_promote. */
 int kvpromote_run(Ctx* c, const RadKVStream* st, int64_t layer, rad_buf sel, rad_buf nsel,
                   int64_t off, int64_t rows, int64_t pitch);
+/* The write promotion's host step (kvstream/stage.cpp), declared here for Ctx::tape_kv_write. */
+int kvwrite_run(Ctx* c, const RadKVStream* st, int64_t layer, const void* slot_dev, int64_t n_tok,
+                int64_t block_size);
 
 struct CtxDesc {
     Program*        program     = nullptr;
@@ -311,6 +314,19 @@ public:
         rec_->kvp.push_back(TapeKvPromote{st, layer, sel, nsel, off, rows, pitch});
         return tape_host(step, [&] {
             return kvpromote_run(this, st, layer, sel, nsel, off, rows, pitch);
+        });
+    }
+    /* A write-set promotion while recording: the same host-step contract as the read promotion.
+     * The step's slots are device memory; a replay re-reads them (the replayed advance produced
+     * them in the stretch before this step). */
+    int tape_kv_write(const RadKVStream* st, int64_t layer, const void* slot, int64_t n_tok,
+                      int64_t block_size) {
+        TapeStep step;
+        step.kind = kTapeKvWrite;
+        step.a = (int32_t)rec_->kvw.size();
+        rec_->kvw.push_back(TapeKvWrite{st, layer, slot, n_tok, block_size});
+        return tape_host(step, [&] {
+            return kvwrite_run(this, st, layer, slot, n_tok, block_size);
         });
     }
     /* This rank's device ordinal, for the calls that name a card rather than a stream. */
@@ -664,7 +680,7 @@ private:
                               kTapeXp = 4, kTapeXpMark = 5, kTapeXpStep = 6,
                               kTapeKvStage = 7, kTapeKvStageAfter = 8,
                               kTapeCtTable = 9,     /* the CPU tail's early refresh (cputail.cpp) */
-                              kTapeKvPromote = 10 };
+                              kTapeKvPromote = 10, kTapeKvWrite = 11 };
     /* One window promotion: the arch's call, kept whole so a play runs it on the same buffers
      * with the same rows. The handles stay valid (the arena is declared once); the device
      * pointers behind them are re-resolved at every play. */
@@ -675,6 +691,14 @@ private:
         int64_t            off = 0, rows = 0, pitch = 0;
     };
     /* A prefetch call (Ctx::xp_predict), run again where the pass made it. */
+    /* One write-set promotion: the step's slots were already on the device, so only their
+     * address and the geometry need recording; a replay re-reads them. */
+    struct TapeKvWrite {
+        const RadKVStream* st = nullptr;
+        int64_t            layer = -1;
+        const void*        slot = nullptr;
+        int64_t            n_tok = 0, block_size = 0;
+    };
     struct TapeXp {
         RadPrefetchNext next{};
         rad_buf         h = 0;
@@ -706,6 +730,7 @@ private:
         std::vector<std::pair<int, RadRouting>> route;
         std::vector<TapeXp> xp;
         std::vector<TapeKvPromote> kvp;
+        std::vector<TapeKvWrite> kvw;
         /* What the recording added to the Ctx's counters, and the bookkeeping it ended on. */
         int64_t  issues = 0, ar_calls = 0, ar_bytes = 0, stream_waits = 0, host_syncs = 0;
         LinkTraffic traffic;      /* what the recording added to the kernel library's count */

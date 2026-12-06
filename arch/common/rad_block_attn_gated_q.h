@@ -803,9 +803,34 @@ inline void AttnGatedQ::store_cache(RadCtx* c, const RadKVGroupBatch* kvb,
                          "kv_store_streamed row to write its host mirror with");
         return;
     }
-    RAD_ISSUE(c, op_kv_stream,
-              brows(w.k, T), brows(w.v, T), praw(slot, RAD_I32, T), kv_cache(kv, layer),
-              praw(L.res, RAD_I32, L.blocks), praw2(L.host, RAD_U8, L.blocks, L.bbytes));
+    /* A windowed mirror on a decode pass: promote the write set, then let the store address
+     * host[win[block]]. A staged prefill keeps the identity store, so the whole-space mirror
+     * stays the history the window manager adopts from. */
+    int wr = 0;
+    if (L.win && !staged) {
+        if (std::strcmp(g.kv_dtype, "i8") != 0) {
+            rad_step_fail(c, "kv streaming: a windowed mirror needs the i8 store (the only "
+                             "kv_store_streamed row that addresses host[win[block]])");
+            return;
+        }
+        wr = rad_kv_window_write(c, L.st, L.li, slot, T, kvb->block_size);
+        if (wr < 0) {
+            rad_step_fail(c, "kv streaming: the write set could not be promoted into the window");
+            return;
+        }
+    }
+    const bool windowed = wr > 0;
+    if (windowed) {
+        RAD_ISSUE(c, op_kv_stream,
+                  brows(w.k, T), brows(w.v, T), praw(slot, RAD_I32, T), kv_cache(kv, layer),
+                  praw(L.res, RAD_I32, L.blocks),
+                  praw2(L.host, RAD_U8, L.window_blocks, L.bbytes),
+                  praw(L.win, RAD_I32, L.blocks));
+    } else {
+        RAD_ISSUE(c, op_kv_stream,
+                  brows(w.k, T), brows(w.v, T), praw(slot, RAD_I32, T), kv_cache(kv, layer),
+                  praw(L.res, RAD_I32, L.blocks), praw2(L.host, RAD_U8, L.blocks, L.bbytes));
+    }
     if (staged) store_stage_identity(c, slot, T);
 }
 
@@ -958,7 +983,11 @@ inline void AttnGatedQ::step(RadCtx* c, const RadBatch* batch, bool own_ar,
     const bool fused_kv = op_fused_kv && fuse_ok && !streamed;
     const KVStreamLayer L = streamed && op_fused_stream && fuse_ok
                                 ? kv_stream_layer(c, kv, layer, kvb) : KVStreamLayer{};
-    const bool folded_stream = L.host && L.blocks > 0;
+    /* The fused prologue writes the mirror at the block's identity row. With a cold window the
+     * store must address host[win[block]] and promote the write set first, so the separate
+     * kv_store_streamed takes over (store_cache). */
+    const bool cold_window = L.st && rad_kv_window_active(c, L.st) > 0;
+    const bool folded_stream = L.host && L.blocks > 0 && !cold_window;
     if (folded_stream) {
         /* The prologue is the store, so the stage copy must land before it (kv_stage_wait). */
         const bool staged = kv_stage_wait(c, kv, kvb, layer);
@@ -1037,17 +1066,24 @@ inline void AttnGatedQ::step(RadCtx* c, const RadBatch* batch, bool own_ar,
      * step's tokens) and before the attention. A pass on the stage view leaves `sel` as block ids
      * and never resolves, so a prefill cannot overflow the ring. */
     const KVStreamLayer res_l = op_resolve ? kv_stream_layer(c, kv, layer, kvb) : KVStreamLayer{};
-    auto resolve_sel = [&](int64_t off, int64_t rows) {
-        if (by_table) return;                   /* never a streamed group (qsa_use) */
-        if (kv_stage_layer(c, kv, kvb, layer)) return;
-        if (!res_l.host || res_l.blocks <= 0 || res_l.slots <= 0 || rows <= 0) return;
+    auto resolve_sel = [&](int64_t off, int64_t rows) -> bool {
+        if (by_table) return true;              /* never a streamed group (qsa_use) */
+        if (kv_stage_layer(c, kv, kvb, layer)) return true;
+        if (!res_l.host || res_l.blocks <= 0 || res_l.slots <= 0 || rows <= 0) return true;
         /* A windowed mirror: promote this launch's selection on the host and upload this layer's
          * win entries before the device resolve runs. A host step on the pass's tape, so a replay
-         * promotes again (no-op on a whole-space mirror). */
-        (void)rad_kv_window_prefetch(c, res_l.st, res_l.li, qsa_sel, qsa_nsel, off, rows,
-                                     qsa_topk + 1);
+         * promotes again (no-op on a whole-space mirror). The selection must not reach the
+         * attention unless every block it names is resident: a refusal would leave the attention
+         * reading block ids as ring slots. */
+        const int prc = rad_kv_window_prefetch(c, res_l.st, res_l.li, qsa_sel, qsa_nsel, off,
+                                               rows, qsa_topk + 1);
+        if (prc < 0) {
+            rad_step_fail(c, "kv streaming: the read set could not be promoted into the window");
+            return false;
+        }
         kv_resolve_issue(c, op_resolve, res_l, brow_slice(qsa_sel, off, rows, qsa_topk + 1),
                          brow_slice(qsa_nsel, off, rows, 1), kv, layer, rows);
+        return true;
     };
     /* A piece at a time where the caller takes the all-reduce that way (ArPieces). On the gated
      * sparse path every query row is its own (q_len 1) and the gate rides in the merge, so the
@@ -1061,7 +1097,7 @@ inline void AttnGatedQ::step(RadCtx* c, const RadBatch* batch, bool own_ar,
             const int64_t pn = T - p0 < pieces->rows ? T - p0 : pieces->rows;
             for (int64_t off = p0; off < p0 + pn; off += chunk) {
                 const int64_t rows = (p0 + pn - off) < chunk ? (p0 + pn - off) : chunk;
-                resolve_sel(off, rows);
+                if (!resolve_sel(off, rows)) return;
                 RAD_ISSUE_N(c, op_attn_gq, 1,
                             brow_slice(w.q, off, rows, qw),
                             kv_cache(kv, layer),
@@ -1084,7 +1120,7 @@ inline void AttnGatedQ::step(RadCtx* c, const RadBatch* batch, bool own_ar,
         const int64_t qw = g.q_dim(), hd = g.head_dim;
         for (int64_t off = 0; off < T; off += chunk) {
             const int64_t rows = (T - off) < chunk ? (T - off) : chunk;
-            resolve_sel(off, rows);
+            if (!resolve_sel(off, rows)) return;
             RAD_ISSUE_N(c, op_attn_gq, 1,
                         brow_slice(w.q, off, rows, qw),
                         kv_cache(kv, layer),
@@ -1100,7 +1136,7 @@ inline void AttnGatedQ::step(RadCtx* c, const RadBatch* batch, bool own_ar,
         const int64_t qw = g.q_dim();
         for (int64_t off = 0; off < T; off += chunk) {
             const int64_t rows = (T - off) < chunk ? (T - off) : chunk;
-            resolve_sel(off, rows);
+            if (!resolve_sel(off, rows)) return;
             RAD_ISSUE_N(c, op_attn, 1,
                         brow_slice(w.q, off, rows, qw),
                         kv_cache(kv, layer),

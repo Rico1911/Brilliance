@@ -1043,6 +1043,8 @@ int ref_kv_store_streamed(const RadArgs* a, RadStream) {
     if (!have(a, 6)) return RAD_E_INVAL;
     const RadTensor *k = &a->t[0], *v = &a->t[1], *sm = &a->t[2], *kv = &a->t[3];
     const RadTensor *res = &a->t[4], *host = &a->t[5];
+    /* B04: an optional `win` makes `host` a window of the id space (block -> window row). */
+    const RadTensor* win = a->n_t > 6 && a->t[6].data ? &a->t[6] : nullptr;
 
     const int64_t head_dim   = p_int(a, "head_dim", k->rank >= 3 ? k->shape[k->rank - 1] : 0);
     const int64_t block_size = p_int(a, "block_size", 0);
@@ -1072,11 +1074,13 @@ int ref_kv_store_streamed(const RadArgs* a, RadStream) {
     /* Both planes are dense rows of one block of one layer: a padded mirror row would copy over its
      * neighbour, and the two copies must share offsets. */
     const int64_t row = kv_heads * block_size * rowe * (kv->dtype == RAD_BF16 ? 2 : 1);
-    const int64_t slots = kv->shape[0], blocks = host->shape[0];
+    const int64_t slots = kv->shape[0], rows = host->shape[0];
+    const int64_t blocks = win ? numel(win) : rows;
     if (host->shape[1] != row || host->stride[0] * rad_dtype_bytes(host->dtype, 1) != row)
         return RAD_E_STRIDE;
     if (kv->stride[0] * rad_dtype_bytes(kv->dtype, 1) != row) return RAD_E_STRIDE;
-    if (slots <= 0 || blocks <= 0) return RAD_E_SHAPE;
+    if (slots <= 0 || blocks <= 0 || rows <= 0) return RAD_E_SHAPE;
+    if (win && (win->dtype != RAD_I32 || win->stride[0] != 1)) return RAD_E_STRIDE;
     if (numel(res) < blocks || res->stride[0] != 1) return RAD_E_SHAPE;
 
     const int64_t M = numel(sm);
@@ -1088,19 +1092,21 @@ int ref_kv_store_streamed(const RadArgs* a, RadStream) {
     /* Everything that can refuse is checked before the first write: a half-written mirror would
      * make later copies plausible and wrong. */
     const int32_t* const R = (int32_t*)res->data;
+    const int32_t* const W = win ? (int32_t*)win->data : nullptr;
     for (int64_t t = 0; t < M; ++t) {
         const int64_t s = ld_int(sm->dtype, sm->data, offlin(sm, t));
         if (s < 0) continue;                      /* padded row, no cache slot */
         const int64_t blk = s / block_size;
         if (blk >= blocks) return RAD_E_SHAPE;
         if (R[blk] < -1 || R[blk] >= slots) return RAD_E_INVAL;
+        if (W && (W[blk] < -1 || W[blk] >= rows)) return RAD_E_INVAL;
     }
 
     /* The mirror seen as the plane it holds, so both copies round the same. A view's strides are
      * in the plane's elements: the mirror's row pitch is `row` bytes. */
     RadTensor hkv = *kv;
     hkv.data = host->data;
-    hkv.shape[0] = blocks;
+    hkv.shape[0] = rows;
     const KVView kvv = kv_view(kv, head_dim, block_size, kv_heads);
     const KVView hv  = kv_view(&hkv, head_dim, block_size, kv_heads);
 
@@ -1109,13 +1115,17 @@ int ref_kv_store_streamed(const RadArgs* a, RadStream) {
         const int64_t s = ld_int(sm->dtype, sm->data, offlin(sm, t));
         if (s < 0) continue;
         const int64_t blk = s / block_size, off = s % block_size;
-        const int64_t hb = blk * hv.sb + off * hv.so;
+        /* A windowed mirror has no identity row: a block without a window entry stores nothing
+         * there (the host promotes the write set before the store). */
+        const int64_t hb = W ? (W[blk] >= 0 ? W[blk] * hv.sb + off * hv.so : -1)
+                             : blk * hv.sb + off * hv.so;
         /* A non-resident block is written to the mirror alone; the resolve copies it in whole. */
         const int64_t cb = R[blk] >= 0 ? R[blk] * kvv.sb + off * kvv.so : -1;
         for (int64_t h = 0; h < kv_heads; ++h) {
             const int64_t kx = t * kst.rs + h * kst.hs, vx = t * vst.rs + h * vst.hs;
-            kv_put_head(&hkv, hv, hb + h * hv.sh, k, kx, kst.ds, v, vx, vst.ds, head_dim, rbits, i8,
-                        ks, vs);
+            if (hb >= 0)
+                kv_put_head(&hkv, hv, hb + h * hv.sh, k, kx, kst.ds, v, vx, vst.ds, head_dim, rbits,
+                            i8, ks, vs);
             if (cb >= 0)
                 kv_put_head(kv, kvv, cb + h * kvv.sh, k, kx, kst.ds, v, vx, vst.ds, head_dim, rbits,
                             i8, ks, vs);

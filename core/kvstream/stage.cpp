@@ -482,7 +482,37 @@ int kvpromote_run(Ctx* c, const RadKVStream* st, int64_t layer, rad_buf sel, rad
     return store->prefetch(c->cur_stream(), st, layer, s32, n32, rows, pitch);
 }
 
+int kvwrite_run(Ctx* c, const RadKVStream* st, int64_t layer, const void* slot_dev,
+                int64_t n_tok, int64_t block_size) {
+    if (!c || !st || !st->win || !slot_dev || n_tok <= 0 || block_size <= 0) return 0;
+    KVStreamStore* store = KVStreamStore::find(st);
+    if (!store || !store->cold_window()) return 0;
+    return store->promote_write(c->cur_stream(), st, layer, slot_dev, n_tok, block_size);
+}
+
 }  /* namespace rad */
+
+extern "C" int rad_kv_window_active(RadCtx* c, const RadKVStream* st) {
+    using namespace rad;
+    if (!c || !st || !st->win) return 0;
+    KVStreamStore* store = KVStreamStore::find(st);
+    return store && store->cold_window() ? 1 : 0;
+}
+
+extern "C" int rad_kv_window_write(RadCtx* c, const RadKVStream* st, int64_t layer,
+                                    const void* slot, int64_t n_tok, int64_t block_size) {
+    using namespace rad;
+    if (!c || !st || !st->win || !slot || n_tok <= 0 || block_size <= 0) return 0;
+    Ctx* cc = static_cast<Ctx*>(c);
+    /* No cold window: no step at all, and the caller keeps the identity store (stock path). */
+    KVStreamStore* store = KVStreamStore::find(st);
+    if (!store || !store->cold_window()) return 0;
+    /* Like the read promotion: a host step on the pass's tape, so a replay promotes the write set
+     * again before submitting the store. */
+    if (cc->recording())
+        return cc->tape_kv_write(st, layer, slot, n_tok, block_size);
+    return kvwrite_run(cc, st, layer, slot, n_tok, block_size);
+}
 
 extern "C" int rad_kv_window_prefetch(RadCtx* c, const RadKVStream* st, int64_t layer,
                                        rad_buf sel, rad_buf nsel, int64_t off, int64_t rows,

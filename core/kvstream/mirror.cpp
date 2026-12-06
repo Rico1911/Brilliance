@@ -81,7 +81,15 @@ struct KVStreamStore::Cold {
         std::vector<std::unique_ptr<ColdTiers>> tiers;
         std::vector<Rows> rows;              /* one a layer */
         std::vector<int32_t> refs;           /* block -> pins (host side), group-wide */
+        /* The blocks of the promotion pass in flight: an eviction may not take them, because the
+         * caller has not consumed them yet. Cleared when the pass ends. */
+        std::vector<uint8_t> protect;
+        /* Blocks a windowed store has written since the last staged pass; their whole-space
+         * identity row is stale and cannot serve as the byte reference. */
+        std::vector<uint8_t> written;
+        int64_t max_block = -1;
         uint64_t clock = 0;                  /* monotonic; per-layer order is what matters */
+        int64_t demoted = 0, fresh = 0, adopted = 0, tier_gets = 0;  /* tier movement */
         RadKVCold wire;
         bool probe_pass = false;      /* fetch copies host[block], not the cold tiers */
         bool probe_pending = false;   /* the first decode pass empties the window */
@@ -101,6 +109,27 @@ struct KVStreamStore::Cold {
         if (!g || !win || !out) return RAD_E_INVAL;
         const int64_t layer = (win - g->win_base) / (g->blocks > 0 ? g->blocks : 1);
         return fetch_layer(g, layer, win, block, out);
+    }
+
+    static void set_protect(Group* g, const std::vector<int32_t>& blocks, uint8_t v) {
+        if (!g) return;
+        std::lock_guard<std::mutex> lk(g->mu);
+        for (const int32_t b : blocks)
+            if (b >= 0 && (size_t)b < g->protect.size()) g->protect[(size_t)b] = v;
+    }
+
+    /* Make a resident selected block the newest row of its layer, so an eviction in the same
+     * promotion pass takes an unselected row. Without it a resident selection entry is skipped by
+     * fetch_layer and can be the LRU victim of a later miss in the same pass, leaving a hole the
+     * resolve then refuses. */
+    static void touch(Group* g, int64_t layer, const int32_t* win, int64_t block) {
+        if (!g || !win) return;
+        std::lock_guard<std::mutex> lk(g->mu);
+        if (layer < 0 || layer >= g->layers || block < 0 || block >= g->blocks) return;
+        Rows& rows = g->rows[(size_t)layer];
+        const int32_t r = win[block];
+        if (r >= 0 && (size_t)r < rows.row_block.size() && rows.row_block[(size_t)r] == block)
+            rows.row_age[(size_t)r] = ++g->clock;
     }
 
     static int fetch_layer(Group* g, int64_t layer, int32_t* win, int64_t block,
@@ -128,22 +157,87 @@ struct KVStreamStore::Cold {
         }
         for (int64_t r = 0; row < 0 && r < (int64_t)rows.row_block.size(); ++r)
             if (rows.row_block[(size_t)r] < 0) { row = r; break; }
+        ColdTiers* t = g->probe_pass ? nullptr : g->tiers[(size_t)layer].get();
+        if (!g->probe_pass && !t) return RAD_E_STATE;
         if (row < 0) {
             uint64_t best = UINT64_MAX;
             for (int64_t r = 0; r < (int64_t)rows.row_block.size(); ++r) {
                 const int64_t b = rows.row_block[(size_t)r];
                 if (b < 0 || (b < (int64_t)g->refs.size() && g->refs[(size_t)b] != 0)) continue;
+                if ((size_t)b < g->protect.size() && g->protect[(size_t)b]) continue;
                 if (rows.row_age[(size_t)r] < best) { best = rows.row_age[(size_t)r]; row = r; }
             }
             if (row < 0) return RAD_E_FULL;
-            win[rows.row_block[(size_t)row]] = -1;  /* the victim is evicted, its copy stays cold */
+            const int64_t victim = rows.row_block[(size_t)row];
+            if (victim >= 0 && (size_t)victim < g->protect.size() && g->protect[(size_t)victim])
+                return RAD_E_FULL;   /* the whole window is the pass's working set */
+            if (!g->probe_pass) {
+                /* Demote the victim before its row is reused: a partial tail block's bytes are
+                 * only safe here, where no store for this layer is in flight. A second demotion
+                 * replaces the older copy. */
+                uint8_t* vrow = g->host + layer * g->host_layer_stride + row * g->row_bytes;
+                (void)t->drop(victim);
+                if (const int rc = t->put(victim, vrow); rc != RAD_OK) return rc;
+                ++g->demoted;
+                /* BRILLIANCE_KV_COLD_VERIFY: the tier is the only copy of an evicted block, so a
+                 * write/read divergence here is a silent KV corruption. Read it back at once; the
+                 * first mismatch names layer, block and row. */
+                static const bool verify = std::getenv("BRILLIANCE_KV_COLD_VERIFY") != nullptr;
+                if (verify) {
+                    std::vector<uint8_t> back((size_t)g->row_bytes);
+                    if (t->get(victim, back.data()) != RAD_OK ||
+                        std::memcmp(back.data(), vrow, (size_t)g->row_bytes) != 0) {
+                        RAD_ERR("kv cold: demotion divergence: layer %lld block %lld row %lld",
+                                (long long)layer, (long long)victim, (long long)row);
+                        return RAD_E_STATE;
+                    }
+                }
+            }
+            win[victim] = -1;   /* the victim is evicted, its copy is in the tier */
             rows.row_block[(size_t)row] = -1;
         }
         if (!g->probe_pass) {
-            ColdTiers* t = g->tiers[(size_t)layer].get();
-            if (!t) return RAD_E_STATE;
             uint8_t* dst = g->host + layer * g->host_layer_stride + row * g->row_bytes;
-            if (const int rc = t->get(block, dst); rc != RAD_OK) return rc;
+            int rc = t->get(block, dst);
+            if (rc == RAD_E_NOTFOUND) {
+                /* The window never held it. Rows past the window are untouched whole-space rows
+                 * (a staged prefill wrote them), so adopt those bytes; anything else is a block
+                 * whose first store is this step. */
+                if (block >= (int64_t)rows.row_block.size()) {
+                    std::memcpy(dst, g->host + layer * g->host_layer_stride +
+                                         block * g->row_bytes, (size_t)g->row_bytes);
+                    ++g->adopted;
+                } else {
+                    std::memset(dst, 0, (size_t)g->row_bytes);
+                    ++g->fresh;
+                }
+            } else if (rc != RAD_OK) {
+                return rc;
+            } else {
+                ++g->tier_gets;
+                /* BRILLIANCE_KV_COLD_VERIFY: a restored block that no windowed store has touched
+                 * must be byte-identical to its whole-space identity row (the staged prefill's
+                 * copy). The first mismatch names the block, the row and the first byte. */
+                static const bool verify_bytes =
+                    std::getenv("BRILLIANCE_KV_COLD_VERIFY") != nullptr;
+                if (verify_bytes && block >= (int64_t)rows.row_block.size() &&
+                    (size_t)block < g->written.size() && !g->written[(size_t)block]) {
+                    const uint8_t* ref = g->host + layer * g->host_layer_stride +
+                                         block * g->row_bytes;
+                    if (std::memcmp(dst, ref, (size_t)g->row_bytes) != 0) {
+                        size_t off = 0;
+                        while (off < (size_t)g->row_bytes && dst[off] == ref[off]) ++off;
+                        RAD_ERR("kv cold: restoration divergence: layer %lld block %lld row %lld "
+                                "first byte %zu written %d max %lld was %02x%02x%02x%02x now "
+                                "%02x%02x%02x%02x", (long long)layer, (long long)block,
+                                (long long)row, off,
+                                (int)((size_t)block < g->written.size() ? g->written[(size_t)block] : 9),
+                                (long long)g->max_block, ref[0], ref[1], ref[2], ref[3], dst[0],
+                                dst[1], dst[2], dst[3]);
+                        return RAD_E_STATE;
+                    }
+                }
+            }
         } else {
             /* The probe validates the map path without a cold copy, so it must not move bytes
              * either: block ids ARE the first rows while the window is whole, and moving one
@@ -229,6 +323,25 @@ int KVStreamStore::prefetch(RadStream rs, const RadKVStream* st, int64_t layer,
         rc = rad_memcpy_async(hw, g->win_base + layer * g->blocks, win_b, rs);
     if (rc == RAD_OK) rc = rad_stream_sync(rs);
     int64_t promoted = 0;
+    /* The pass's whole working set, protected from eviction until it has been consumed. A touch
+     * alone is not enough: a later miss in the same pass can still find the touched row the LRU. */
+    std::vector<int32_t> protect;
+    for (int64_t q = 0; rc == RAD_OK && q < rows; ++q) {
+        int64_t n = hn[(size_t)q];
+        if (n < 0) n = 0;
+        if (n > pitch) n = pitch;
+        for (int64_t i = 0; i < n; ++i) {
+            const int64_t b = hs[(size_t)(q * pitch + i)];
+            if (b < 0 || b >= g->blocks) { rc = RAD_E_INVAL; break; }
+            protect.push_back((int32_t)b);
+            Cold::touch(g, layer, hw, b);
+        }
+    }
+    if (rc == RAD_OK) {
+        std::sort(protect.begin(), protect.end());
+        protect.erase(std::unique(protect.begin(), protect.end()), protect.end());
+        Cold::set_protect(g, protect, 1);
+    }
     for (int64_t q = 0; rc == RAD_OK && q < rows; ++q) {
         int64_t n = hn[(size_t)q];
         if (n < 0) n = 0;
@@ -244,6 +357,7 @@ int KVStreamStore::prefetch(RadStream rs, const RadKVStream* st, int64_t layer,
             if (rc == RAD_OK) ++promoted;
         }
     }
+    if (!protect.empty()) Cold::set_protect(g, protect, 0);
     /* One copy of the whole slice: a map entry is 4 bytes, an uploaded list would be longer. */
     if (rc == RAD_OK)
         rc = rad_memcpy_async(g->win_base + layer * g->blocks, hw, win_b, rs);
@@ -252,12 +366,74 @@ int KVStreamStore::prefetch(RadStream rs, const RadKVStream* st, int64_t layer,
     rad_dev_free(hn, RAD_MEM_HOST_PINNED);
     rad_dev_free(hw, RAD_MEM_HOST_PINNED);
     if (rc == RAD_OK && promoted > 0)
-        RAD_INFO("kv cold: %lld promotions in layer %lld (probe %d, fetched %lld)",
-                 (long long)promoted, (long long)layer, (int)g->probe_pass,
-                 (long long)g->fetched);
+        RAD_INFO("kv cold: %lld promotions in layer %lld (probe %d, gets %lld, fresh %lld, "
+                 "adopted %lld, demoted %lld)", (long long)promoted, (long long)layer,
+                 (int)g->probe_pass, (long long)g->tier_gets, (long long)g->fresh,
+                 (long long)g->adopted, (long long)g->demoted);
     return rc;
 }
 
+
+int KVStreamStore::promote_write(RadStream rs, const RadKVStream* st, int64_t layer,
+                                 const void* slot_dev, int64_t n_tok, int64_t block_size) {
+    if (!cold_ || !st || !st->win || !slot_dev || n_tok <= 0 || block_size <= 0) return 0;
+    Cold::Group* g = nullptr;
+    for (auto& up : cold_->groups)
+        if (up->win_base == st->win) { g = up.get(); break; }
+    if (!g) return RAD_E_NOTFOUND;
+    if (layer < 0 || layer >= g->layers) return RAD_E_INVAL;
+    const int64_t slot_b = n_tok * (int64_t)sizeof(int32_t);
+    const int64_t win_b = g->blocks * (int64_t)sizeof(int32_t);
+    auto* hs = static_cast<int32_t*>(rad_dev_alloc(slot_b, RAD_MEM_HOST_PINNED));
+    auto* hw = static_cast<int32_t*>(rad_dev_alloc(win_b, RAD_MEM_HOST_PINNED));
+    if (!hs || !hw) {
+        if (hs) rad_dev_free(hs, RAD_MEM_HOST_PINNED);
+        if (hw) rad_dev_free(hw, RAD_MEM_HOST_PINNED);
+        return RAD_E_NOMEM;
+    }
+    int rc = rad_memcpy_async(hs, slot_dev, slot_b, rs);
+    if (rc == RAD_OK)
+        rc = rad_memcpy_async(hw, g->win_base + layer * g->blocks, win_b, rs);
+    if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    int64_t promoted = 0;
+    std::vector<int32_t> protect;
+    for (int64_t t = 0; rc == RAD_OK && t < n_tok; ++t) {
+        const int64_t slot = hs[(size_t)t];
+        if (slot < 0) continue;
+        const int64_t b = slot / block_size;
+        if (b >= g->blocks) continue;
+        if (b > g->max_block) g->max_block = b;
+        if ((size_t)b < g->written.size()) g->written[(size_t)b] = 1;
+        protect.push_back((int32_t)b);
+    }
+    std::sort(protect.begin(), protect.end());
+    protect.erase(std::unique(protect.begin(), protect.end()), protect.end());
+    Cold::set_protect(g, protect, 1);
+    for (int64_t t = 0; rc == RAD_OK && t < n_tok; ++t) {
+        const int64_t slot = hs[(size_t)t];
+        if (slot < 0) continue;
+        const int64_t b = slot / block_size;
+        if (b >= g->blocks) continue;
+        if (hw[(size_t)b] >= 0) continue;
+        int32_t row = -1;
+        rc = Cold::fetch_layer(g, layer, hw, b, &row);
+        if (rc == RAD_OK) ++promoted;
+    }
+    if (!protect.empty()) Cold::set_protect(g, protect, 0);
+    if (rc == RAD_OK)
+        rc = rad_memcpy_async(g->win_base + layer * g->blocks, hw, win_b, rs);
+    if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    rad_dev_free(hs, RAD_MEM_HOST_PINNED);
+    rad_dev_free(hw, RAD_MEM_HOST_PINNED);
+    if (rc == RAD_OK && promoted > 0)
+        RAD_INFO("kv cold: %lld write promotions in layer %lld (gets %lld, fresh %lld, "
+                 "adopted %lld, demoted %lld)", (long long)promoted, (long long)layer,
+                 (long long)g->tier_gets, (long long)g->fresh, (long long)g->adopted,
+                 (long long)g->demoted);
+    /* 1, not the promotion count: the caller's store must pass `win` even when every block was
+     * already resident. */
+    return rc == RAD_OK ? 1 : rc;
+}
 
 int64_t kvstream_map_bytes(int64_t blocks, int64_t slots, int64_t layers) {
     return map_layout(blocks, slots, layers).bytes;
@@ -351,6 +527,13 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
         cold_probe(std::getenv("BRILLIANCE_KV_COLD_PROBE") != nullptr);
     }
 
+    /* B04: BRILLIANCE_KV_WINDOW_TOKENS shrinks the window below the whole id space. In blocks,
+     * per group, because a block's token count is the group's. */
+    int64_t window_tokens = 0;
+    if (const char* e = std::getenv("BRILLIANCE_KV_WINDOW_TOKENS")) {
+        const long long v = std::strtoll(e, nullptr, 10);
+        if (v > 0) window_tokens = (int64_t)v;
+    }
     for (const auto& p : plans) {
         if (!windowed(p.index) || p.zero || p.kind != RAD_KV_FULL) continue;
         const int64_t blocks = context_blocks(p, max_ctx, max_seqs);
@@ -397,7 +580,12 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
         /* B04: the logical id space and the pinned window are separate. Until the window manager
          * shrinks the window, every block is resident and `win` is the identity. */
         m.blocks        = blocks;
-        m.window_blocks = window_blocks_ > 0 && window_blocks_ < blocks ? window_blocks_ : blocks;
+        const int64_t wb = window_tokens > 0 && p.block_size > 0 ? window_tokens / p.block_size : 0;
+        m.window_blocks = wb > 0 && wb < blocks ? wb : blocks;
+        if (m.window_blocks < blocks)
+            RAD_INFO("kv cold: '%s' window %lld of %lld blocks (%lld tokens of the id space)",
+                     p.name.c_str(), (long long)m.window_blocks, (long long)blocks,
+                     (long long)window_tokens);
         m.host_bytes    = blocks * p.bytes_per_block;
         host_alloc_  = &host_alloc;
         set_map(p.index, m);
@@ -413,10 +601,20 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
             g->win_base = m.win;
             g->rows.resize((size_t)layers);
             for (auto& r : g->rows) {
-                r.row_block.assign((size_t)m.window_blocks, -1);
-                r.row_age.assign((size_t)m.window_blocks, 0);
+                r.row_block.resize((size_t)m.window_blocks);
+                r.row_age.resize((size_t)m.window_blocks);
+                /* init() uploads win[i] = i for the window, so the rows are OWNED from the start:
+                 * marking them free let the first promotion of a block past the window overwrite
+                 * the identity row of a block below it without clearing that block's win entry. */
+                for (int64_t i = 0; i < m.window_blocks; ++i) {
+                    r.row_block[(size_t)i] = i;
+                    r.row_age[(size_t)i] = (uint64_t)(i + 1);
+                }
             }
+            g->clock = (uint64_t)m.window_blocks;
             g->refs.assign((size_t)blocks, 0);
+            g->protect.assign((size_t)blocks, 0);
+            g->written.assign((size_t)blocks, 0);
             g->tiers.resize((size_t)layers);
             bool tiers_ok = true;
             for (int64_t l = 0; l < layers && tiers_ok; ++l) {
@@ -485,14 +683,19 @@ int KVStreamStore::init(const std::vector<KVGroupPlan>& plans, RadStream s) {
 
 void KVStreamStore::release(MemAllocator& host_alloc) {
     if (cold_) {
-        int64_t fetched = 0, rows = 0;
+        int64_t fetched = 0, rows = 0, demoted = 0, fresh = 0, adopted = 0, gets = 0;
         for (auto& up : cold_->groups) {
             fetched += up->fetched;
+            demoted += up->demoted;
+            fresh   += up->fresh;
+            adopted += up->adopted;
+            gets    += up->tier_gets;
             for (const auto& r : up->rows) rows += (int64_t)r.row_block.size();
         }
         if (rows > 0)
-            RAD_INFO("kv cold: %lld window promotions through %lld rows", (long long)fetched,
-                     (long long)rows);
+            RAD_INFO("kv cold: %lld window promotions through %lld rows (tier gets %lld, demoted %lld, "
+                     "fresh %lld, adopted %lld)", (long long)fetched, (long long)rows,
+                     (long long)gets, (long long)demoted, (long long)fresh, (long long)adopted);
     }
     {
         std::lock_guard<std::mutex> lk(g_stores_mu);

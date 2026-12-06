@@ -109,4 +109,10 @@ int kvstage_run(Ctx* c, int group, int layer, bool after);
 int kvpromote_run(Ctx* c, const RadKVStream* st, int64_t layer, rad_buf sel, rad_buf nsel,
                   int64_t off, int64_t rows, int64_t pitch);
 
+/* The write promotion before a layer's store: the step's slots name the blocks its tokens write,
+ * so every one the window does not hold is promoted first. A host step, also re-run by a recorded
+ * pass (Ctx::tape_kv_write); the store then addresses host[win[block]]. */
+int kvwrite_run(Ctx* c, const RadKVStream* st, int64_t layer, const void* slot_dev, int64_t n_tok,
+                int64_t block_size);
+
 }  /* namespace rad */

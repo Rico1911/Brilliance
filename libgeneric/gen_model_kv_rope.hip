@@ -338,7 +338,7 @@ __global__ __launch_bounds__(1024) void kv_store_streamed_i8_kernel(
     const int32_t* __restrict__ slot, uint8_t* __restrict__ kv,
     const int32_t* __restrict__ res, uint8_t* __restrict__ host,
     uint32_t head_dim, uint32_t kv_heads, uint32_t block_size, uint32_t blocks, uint32_t slots,
-    uint32_t k_ld, uint32_t v_ld, const int32_t* __restrict__ win) {
+    uint32_t k_ld, uint32_t v_ld, const int32_t* __restrict__ win, uint32_t window_rows) {
     __shared__ float s_m[2][32];
     const uint32_t t = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
     const KvI8 q = kv_i8_quant(k, v, head_dim, k_ld, v_ld, s_m);
@@ -355,7 +355,8 @@ __global__ __launch_bounds__(1024) void kv_store_streamed_i8_kernel(
         kv_i8_put(host + (size_t)blk * brow + o, head_dim, q);
     } else {
         const int32_t wr = win[blk];
-        if (wr >= 0 && (uint32_t)wr < blocks) kv_i8_put(host + (size_t)wr * brow + o, head_dim, q);
+        /* A window row, not a block id: the bound is host's row count, never the id space. */
+        if (wr >= 0 && (uint32_t)wr < window_rows) kv_i8_put(host + (size_t)wr * brow + o, head_dim, q);
     }
     const int32_t sl = res[blk];
     if (sl >= 0 && (uint32_t)sl < slots) kv_i8_put(kv + (size_t)sl * brow + o, head_dim, q);
@@ -788,7 +789,8 @@ static int kv_store_streamed_i8(const RadArgs* a, RadStream stream) {
                     (const int32_t*)gen_addr(res), (uint8_t*)gen_addr(host),
                     (uint32_t)g.head_dim, (uint32_t)g.kv_heads, (uint32_t)g.block_size,
                     (uint32_t)blocks, (uint32_t)slots, (uint32_t)k_ld,
-                    (uint32_t)v_ld, win ? (const int32_t*)gen_addr(win) : nullptr) == RAD_OK
+                    (uint32_t)v_ld, win ? (const int32_t*)gen_addr(win) : nullptr,
+                    (uint32_t)host->shape[0]) == RAD_OK
         ? RAD_OK : RAD_E_DEVICE;
 }
 

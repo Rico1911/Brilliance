@@ -6955,6 +6955,30 @@ TEST(op_kv_store_streamed_writes_the_mirror_always_and_the_ring_when_resident) {
     for (int i = 8; i < 24; ++i) CHECK_EQ(host.at(i), 0.0f);
 }
 
+/* B04: the same store into a WINDOWED mirror. `host` holds window rows, `win` maps block -> row,
+ * and a block without an entry stores nothing there (the host promotes the write set first). This
+ * is the byte oracle the device store and the promotion path are measured against: block 0 has no
+ * row, block 1's token must land at row 3, offset 1, and nowhere else. */
+TEST(op_kv_store_streamed_window_map_writes_the_block_row_and_nothing_else) {
+    T k(RAD_BF16, {2, 1, 2}); k.f({ 127, 64, 254, -2 });
+    T v(RAD_BF16, {2, 1, 2}); v.f({ -127, 2, 4, 508 });
+    T sm(RAD_I32, {2});       sm.n({ 0, 3 });        /* block 0 offset 0, block 1 offset 1 */
+    T res(RAD_I32, {2});      res.n({ -1, -1 });     /* neither block in the ring */
+    T win(RAD_I32, {2});      win.n({ -1, 3 });      /* block 0 absent, block 1 at window row 3 */
+    T host(RAD_U8, {4, 16});                         /* four window rows */
+    T kv(RAD_I8, {1, 1, 2, 8});
+    CHECK_OK(run("kv_store_streamed", A().t(k).t(v).t(sm).t(kv).t(res).t(host).t(win)
+          .i("M", 2).i("head_dim", 2).i("n_head_kv", 1).i("block_size", 2)
+          .s("kv_dtype", "i8")));
+    /* Token 1 (block 1, position 1) is the only write: the same bytes as the identity case. */
+    const int t1[8] = { 127, 255 /* -1 */, 1, 127, 0x00, 0x40, 0x00, 0x44 };
+    for (int i = 0; i < 8; ++i) CHECK_EQ((int)host.at(3 * 16 + 8 + i), t1[i]);
+    /* Token 0's block has no row: nothing at all. Row 3's first position and rows 0..2 too. */
+    for (int i = 0; i < 16; ++i) CHECK_EQ(host.at(3 * 16 + i), i >= 8 ? t1[i - 8] : 0);
+    for (int i = 0; i < 3 * 16; ++i) CHECK_EQ(host.at(i), 0.0f);
+    for (int i = 0; i < 16; ++i) CHECK_EQ(kv.at(i), 0.0f);
+}
+
 /* kv_store into the rotated int6 cache (abi/rad_kv_i4r.h): each 256-wide half of a token's row is
  * the codec's row, so a token is 388 bytes and the bytes are rad_kvr_put's -- the function the
  * device store reproduces (tests/r4d_emu/test_kvi6r holds that side byte for byte). The float
