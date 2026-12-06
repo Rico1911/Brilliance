@@ -715,9 +715,12 @@ int r4d_rad_gated_had_quant_i8g(const RadArgs*, RadStream);
 int r4d_rad_swiglu_clamped_had_quant_i8g(const RadArgs*, RadStream);
 int r4d_rad_gate_quant_fp8  (const RadArgs*, RadStream);
 int r4d_rad_gate_had_quant_i8g(const RadArgs*, RadStream);
+int r4d_rad_dflash_conv_had_quant_i8g(const RadArgs*, RadStream);
+int r4d_rad_dflash_conv_add_rmsnorm(const RadArgs*, RadStream);
 /* The same accumulator over a plain bf16 activation, no scale operand. */
 int r4d_rad_gram_accum_bf16 (const RadArgs*, RadStream);
 int r4d_rad_qsa_score       (const RadArgs*, RadStream);
+int r4d_rad_qsa_work_bkey_tail(const RadArgs*, RadStream);
 int r4d_rad_kv_store_streamed(const RadArgs*, RadStream);
 int r4d_rad_qsa_tail_store  (const RadArgs*, RadStream);
 int r4d_rad_qsa_work        (const RadArgs*, RadStream);
@@ -1085,8 +1088,11 @@ int r4d_shape_gated_quant_fp8    (const RadParam*, int, int operand, RadOpdDesc*
 int r4d_shape_rmsnorm_had_quant_i8g (const RadParam*, int, int operand, RadOpdDesc*);
 int r4d_shape_gated_had_quant_i8g   (const RadParam*, int, int operand, RadOpdDesc*);
 int r4d_shape_gate_quant_fp8     (const RadParam*, int, int operand, RadOpdDesc*);
+int r4d_shape_dflash_conv_had_quant_i8g(const RadParam*, int, int operand, RadOpdDesc*);
+int r4d_shape_dflash_conv_add_rmsnorm(const RadParam*, int, int operand, RadOpdDesc*);
 int r4d_shape_gram_accum         (const RadParam*, int, int operand, RadOpdDesc*);
 int r4d_shape_qsa_score          (const RadParam*, int, int operand, RadOpdDesc*);
+int r4d_shape_qsa_work_bkey_tail (const RadParam*, int, int operand, RadOpdDesc*);
 
 int r4d_shape_loop_ctl         (const RadParam*, int, int operand, RadOpdDesc*);
 int r4d_shape_loop_ctl_blend   (const RadParam*, int, int operand, RadOpdDesc*);

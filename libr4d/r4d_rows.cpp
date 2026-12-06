@@ -1969,6 +1969,15 @@ static const RadConstraint cQsaScore[] = {
     C_GE("blocks", 1), C_IN("dtype", "bf16"),
 };
 
+/* Fused QSA key-side pass (work list + block key + bounded tail store): one thread per dim at
+ * n = 128 or 256, ratio fixed at 4, even rotary_dim <= n. No bound on seqs for the same reason
+ * as qsa_work and qsa_score. */
+static const RadConstraint cQsaWorkBkeyTail[] = {
+    C_DIV("n", 128), C_GE("n", 128), C_LE("n", 256), C_EQ("ratio", 4), C_GE("ring", 4),
+    C_GE("work", 1), C_DIV("rotary_dim", 2), C_GE("rotary_dim", 0), C_LE("rotary_dim", 256),
+    C_IN("dtype", "bf16"),
+};
+
 /* The head dim is bounded by the LDS row the block reduction needs, and the rotary width by the
  * neox pairing (`rot/2` apart, so even and inside the head). The bounds are the kernel's. */
 
@@ -2219,6 +2228,23 @@ static const RadConstraint cGemmW8A8Tiled[] = {
 static const RadConstraint cGemmW4A8Prefill[] = {
     C_GE("M", 1), C_DIV("K", 128), C_DIV("N", 256),
     C_EQ("group", R4D_W4_GROUP), C_IN("dtype", "w4a8"),
+};
+/* Fused DFlash2 prepare conv + 128-wide FWHT + int8 activation quantisation (group 128 or 256)
+ * and finish conv + in-place residual add + RMSNorm (r4d_dflash_conv_fused.hip). */
+static const RadConstraint cDflashConvHadQuantI8g[] = {
+    C_GE("T", 1), C_LE("T", 65535),
+    C_DIV("hidden_size", 128), C_GE("hidden_size", 128),
+    C_GE("taps", 2), C_LE("taps", 4),
+    C_DIV("group_size", 4), C_GE("group_size", 4), C_LE("group_size", 128),
+    C_DIV("group", 128), C_GE("group", 128), C_LE("group", 256),
+    C_IN("dtype", "bf16"),
+};
+static const RadConstraint cDflashConvAddRmsNorm[] = {
+    C_GE("T", 1), C_LE("T", 65535),
+    C_DIV("hidden_size", 32), C_GE("hidden_size", 32),
+    C_GE("taps", 2), C_LE("taps", 4),
+    C_GE("group_size", 1), C_LE("group_size", 256),
+    C_IN("dtype", "bf16"),
 };
 
 /* =================================================================================== tunables
@@ -5022,6 +5048,20 @@ ROW_DEV_NOTUNE("had_quant_act_iq8r", "had_quant_act_i8g", "quant",
     "bf16 in, int8 out in PLAIN ROW-MAJOR order with an f32 scale of amax/127 per (row, 256 columns); the factor of 128 is left to the weight's stored scale",
     R4D_PRIO_ONLY, cHadQuantActIq8r, r4d_rad_had_quant_act_i8g),
 
+ROW_DEV_NOTUNE("dflash_conv_had_quant_i8g_bf16", "dflash_conv_had_quant_i8g", "dflash",
+    "fused DFlash2 prepare conv, 128-wide FWHT and symmetric int8 activation quantisation",
+    "T 1..65535, hidden_size a multiple of 128, taps 2 or 4, pow2 group_size 4..128, quant group 128 or 256",
+    "bf16 x / delta / base in, int8 codes and f32 per-group scales out; byte-identical to dflash_conv followed by had_quant_act_i8g",
+    R4D_PRIO_ONLY, cDflashConvHadQuantI8g, r4d_rad_dflash_conv_had_quant_i8g, nullptr, nullptr,
+    nullptr, r4d_shape_dflash_conv_had_quant_i8g),
+
+ROW_DEV_NOTUNE("dflash_conv_add_rmsnorm_bf16", "dflash_conv_add_rmsnorm", "dflash",
+    "fused DFlash2 finish conv, in-place residual add and RMSNorm",
+    "T 1..65535, hidden_size a multiple of 32, taps 2 or 4, pow2 group_size 1..256, disjoint src / x / y",
+    "bf16 src / delta / base in, bf16 x inout, f32 or bf16 w in, bf16 y out; byte-identical to dflash_conv followed by add_rmsnorm",
+    R4D_PRIO_ONLY, cDflashConvAddRmsNorm, r4d_rad_dflash_conv_add_rmsnorm, nullptr, nullptr,
+    nullptr, r4d_shape_dflash_conv_add_rmsnorm),
+
 /* QSA (docs/QSA.md). The work list: one workgroup per potential block. */
 
 /* One workgroup per token; most exit on the second compare. */
@@ -5041,6 +5081,15 @@ ROW_DEV_NOTUNE("qsa_score_bf16", "qsa_score", "attn",
     "n a multiple of 32 up to 256, at most 8 heads, any block count and any M",
     "bf16 queries and block keys, an i32 page-id table, f32 scores; a negative table entry scores -inf and not zero",
     R4D_PRIO_ONLY, cQsaScore, r4d_rad_qsa_score, nullptr, nullptr, nullptr, r4d_shape_qsa_score),
+
+/* Fused QSA key-side pass: work list, mean/RMSNorm/RoPE block key, and bounded alias-free tail
+ * store in one launch, eliminating the staging plane round-trip and two dispatch barriers. */
+ROW_DEV_NOTUNE("qsa_work_bkey_tail_bf16", "qsa_work_bkey_tail", "attn",
+    "fused QSA indexer key side: work list, mean/RMSNorm/RoPE block key, and bounded tail store",
+    "n 128 or 256, ratio 4, ring >= 4, even rotary_dim <= n, mode neox/mrope/imrope, optional YaRN",
+    "bf16 raw keys and tail state, f32 or bf16 gain, i32 tables, bf16 block-key cache",
+    R4D_PRIO_ONLY, cQsaWorkBkeyTail, r4d_rad_qsa_work_bkey_tail, nullptr, nullptr, nullptr,
+    r4d_shape_qsa_work_bkey_tail),
 
 /* The only query-independent piece of QSA, hence a kernel of its own: a block key is fixed once
  * its tokens exist, so it is built when the last arrives and read by every later query. */
@@ -6084,6 +6133,7 @@ extern "C" int rad_kernel_chain(int i) {
          * convolution and the verify-height reductions */
                 "gemm_fp8a8_nt_m16", "gemm_i8a8_nt_m16", "quant_act_fp8", "quant_act_fp8_g32", "rmsnorm_bf16",
                 "add_rmsnorm_bf16",
+                "dflash_conv_had_quant_i8g_bf16", "dflash_conv_add_rmsnorm_bf16",
         /* several int8 linears in one K-parallel launch (gemm_nt_q_multi) */
         "gemm_i8a8_multi_m16",
         /* IQ8R's decode chain: the narrow GEMM, the activation quantiser and the fused norm,
@@ -6132,7 +6182,7 @@ extern "C" int rad_kernel_chain(int i) {
         /* the sparse-attention layers' selection: the pages' work list and tail store, the block
          * keys, the WMMA score, the per-query select (its split forms stay plain), and the
          * norm-rope-gate producers in front of the selection and of the attention */
-        "qsa_score_bf16",
+        "qsa_score_bf16", "qsa_work_bkey_tail_bf16",
         "qsa_select_i32", "qk_norm_rope_gate",
         /* Inkling 2's: SiTU and the fused 128-group norm in front of its chained int8 GEMMs (121
          * a verify pass, each of which left a packet-processor gap: tp 2, depth 7, one stream

@@ -2242,11 +2242,12 @@ TEST(qwen4exp_yarn_reaches_attention_indexer_and_compressed_keys) {
     meta.n_kv = (int)keys.size(); meta.kv_key = keys.data(); meta.kv_val = vals.data();
     RadBuilder b;
     declare_qwen4exp(b, meta, 0, 1, 2048, 8, 3, 524288);
-    int direct = 0, table = 0, compressed = 0;
+    int direct = 0, table = 0, compressed = 0, fused = 0;
     for (const auto& op : b.ops) {
         if (op.op == "rope") ++direct;
         else if (op.op == "rope_table") ++table;
         else if (op.op == "qsa_block_key") ++compressed;
+        else if (op.op == "qsa_work_bkey_tail") ++fused;
         else continue;
         int found = 0;
         for (const auto& p : op.p) {
@@ -2256,7 +2257,7 @@ TEST(qwen4exp_yarn_reaches_attention_indexer_and_compressed_keys) {
         }
         CHECK_EQ(found, 2);
     }
-    CHECK(direct > 0); CHECK(table > 0); CHECK(compressed > 0);
+    CHECK(direct > 0); CHECK(table > 0); CHECK(compressed > 0); CHECK_EQ(fused, compressed);
 }
 
 /* A streamed attention group's selection must be made resident and rewritten between
@@ -2796,7 +2797,7 @@ TEST(qsa_below_the_exact_bound_the_indexer_issues_no_query_score_or_select) {
     for (const auto& l : m.layers) full += l.full ? 1 : 0;
     REQUIRE(full > 0);
 
-    struct Seen { size_t work = 0, bkey = 0, tail = 0, score = 0, select = 0, qprep = 0;
+    struct Seen { size_t work = 0, bkey = 0, tail = 0, wpt = 0, score = 0, select = 0, qprep = 0;
                   size_t attn = 0, by_table = 0, by_sel = 0, dense = 0; };
     auto look = [&](const Kit& k) {
         RadCtx ctx = step_qwen4exp(b, &k.b);
@@ -2807,6 +2808,7 @@ TEST(qsa_below_the_exact_bound_the_indexer_issues_no_query_score_or_select) {
             if (o->op == "qsa_work") ++s.work;
             else if (o->op == "qsa_block_key") ++s.bkey;
             else if (o->op == "qsa_tail_store") ++s.tail;
+            else if (o->op == "qsa_work_bkey_tail") ++s.wpt;
             else if (o->op == "qsa_score") ++s.score;
             else if (o->op == "qsa_select") ++s.select;
             else if (o->op == "attn_paged" || o->op == "attn_paged_gate_quant") {
@@ -2836,7 +2838,8 @@ TEST(qsa_below_the_exact_bound_the_indexer_issues_no_query_score_or_select) {
     {
         const auto k = kit(b, { 4, 4 }, {});
         const Seen s = look(*k);
-        CHECK_EQ(s.work, full); CHECK_EQ(s.bkey, full); CHECK_EQ(s.tail, full);
+        CHECK_EQ(s.wpt, full); CHECK_EQ(s.work, (size_t)0); CHECK_EQ(s.bkey, (size_t)0);
+        CHECK_EQ(s.tail, (size_t)0);
         CHECK_EQ(s.score, (size_t)0); CHECK_EQ(s.select, (size_t)0); CHECK_EQ(s.qprep, (size_t)0);
         CHECK_EQ(s.attn, full); CHECK_EQ(s.dense, full);
         CHECK_EQ(s.by_sel, (size_t)0);
@@ -2845,7 +2848,8 @@ TEST(qsa_below_the_exact_bound_the_indexer_issues_no_query_score_or_select) {
     {
         const auto k = kit(b, { 1, 1, 1 }, {});
         const Seen s = look(*k);
-        CHECK_EQ(s.work, full); CHECK_EQ(s.bkey, full); CHECK_EQ(s.tail, full);
+        CHECK_EQ(s.wpt, full); CHECK_EQ(s.work, (size_t)0); CHECK_EQ(s.bkey, (size_t)0);
+        CHECK_EQ(s.tail, (size_t)0);
         CHECK_EQ(s.score, (size_t)0); CHECK_EQ(s.select, (size_t)0); CHECK_EQ(s.qprep, (size_t)0);
         CHECK_EQ(s.attn, full); CHECK_EQ(s.by_table, full);
         CHECK_EQ(s.by_sel, (size_t)0); CHECK_EQ(s.dense, (size_t)0);
@@ -2856,7 +2860,8 @@ TEST(qsa_below_the_exact_bound_the_indexer_issues_no_query_score_or_select) {
         const auto k = kit(b, { rows, rows }, {});
         k->b.max_ctx_len = 3072;
         const Seen s = look(*k);
-        CHECK_EQ(s.work, full); CHECK_EQ(s.bkey, full); CHECK_EQ(s.tail, full);
+        CHECK_EQ(s.wpt, full); CHECK_EQ(s.work, (size_t)0); CHECK_EQ(s.bkey, (size_t)0);
+        CHECK_EQ(s.tail, (size_t)0);
         CHECK_EQ(s.score, full); CHECK_EQ(s.select, full); CHECK_EQ(s.qprep, full);
         CHECK(s.attn >= full);
         CHECK_EQ(s.by_sel, s.attn); CHECK_EQ(s.dense, (size_t)0); CHECK_EQ(s.by_table, (size_t)0);
@@ -2869,7 +2874,8 @@ TEST(qsa_below_the_exact_bound_the_indexer_issues_no_query_score_or_select) {
         k->b.max_q_len = 2;
         const Seen s = look(*k);
         CHECK_EQ(s.select, (size_t)1); CHECK_EQ(s.score, (size_t)1); CHECK_EQ(s.qprep, (size_t)1);
-        CHECK_EQ(s.work, full); CHECK_EQ(s.bkey, full); CHECK_EQ(s.tail, full);
+        CHECK_EQ(s.wpt, full); CHECK_EQ(s.work, (size_t)0); CHECK_EQ(s.bkey, (size_t)0);
+        CHECK_EQ(s.tail, (size_t)0);
         CHECK_EQ(s.by_sel, s.attn); CHECK_EQ(s.by_table, (size_t)0);
     }
 }
@@ -2957,15 +2963,20 @@ TEST(a_flash_next_decode_step_orders_its_small_launches) {
             CHECK(pos(*is, l.qsa.proj.op) < pos(*is, l.attn.kp.op));
             CHECK(pos(*is, l.attn.kp.op) < pos(*is, l.attn.vp.op));
             CHECK(pos(*is, l.attn.vp.op) < pos(*is, l.attn.qg.op));
-            /* The keys behind the attention's projections, in their own order, and all of them
-             * in front of the write that ends the block. */
-            CHECK(pos(*is, l.qsa.op_work) > pos(*is, l.attn.qg.op));
-            CHECK(pos(*is, l.qsa.op_bkey) > pos(*is, l.qsa.op_work));
-            CHECK(pos(*is, l.qsa.op_tail) > pos(*is, l.qsa.op_bkey));
-            CHECK(pos(*is, l.qsa.op_tail) < pos(*is, wr));
+            /* The fused key-side launch behind the attention's projections and in front of the
+             * write that ends the block; at max_q_len <= ring - ratio + 1 it replaces all three
+             * unfused launches. */
+            REQUIRE(l.qsa.op_wpt != 0);
+            CHECK(pos(*is, l.qsa.op_wpt) > pos(*is, l.attn.qg.op));
+            CHECK(pos(*is, l.qsa.op_wpt) < pos(*is, wr));
+            CHECK_EQ(pos(*is, l.qsa.op_work), (int64_t)-1);
+            CHECK_EQ(pos(*is, l.qsa.op_bkey), (int64_t)-1);
+            CHECK_EQ(pos(*is, l.qsa.op_tail), (int64_t)-1);
         }
-        /* A prompt step: the indexer in front of the attention, q|gate in front of k and v. */
-        CHECK(pos(ip, l.qsa.op_tail) > pos(ip, l.qsa.op_work));
+        /* A prompt step (32 > ring - ratio + 1): fused work+bkey then tail store, in front of the
+         * attention, q|gate in front of k and v. */
+        CHECK(pos(ip, l.qsa.op_wpt) >= 0);
+        CHECK(pos(ip, l.qsa.op_tail) > pos(ip, l.qsa.op_wpt));
         CHECK(pos(ip, l.qsa.op_tail) < pos(ip, l.attn.qg.op));
         CHECK(pos(ip, l.attn.qg.op) < pos(ip, l.attn.kp.op));
         CHECK(pos(ip, l.attn.kp.op) < pos(ip, l.attn.vp.op));
@@ -2980,9 +2991,99 @@ TEST(a_flash_next_decode_step_orders_its_small_launches) {
         const auto is = run(*k);
         for (const auto& l : m.layers) {
             if (!l.full) continue;
-            CHECK(pos(is, l.qsa.op_work) >= 0);
-            CHECK(pos(is, l.qsa.op_tail) < pos(is, l.attn.kp.op));
+            CHECK(pos(is, l.qsa.op_wpt) >= 0);
+            CHECK(pos(is, l.qsa.op_wpt) < pos(is, l.attn.kp.op));
         }
+    }
+}
+
+/* Fused qsa_work_bkey_tail replaces qsa_work + qsa_block_key (+ qsa_tail_store within the
+ * alias-free bound max_q_len <= ring - ratio + 1), falls back to the three unfused ops on
+ * ckpt_cut steps so the mid-chunk tail snapshot stays exact, and falls back cleanly when the
+ * optional op is undeclared or declined (non-RDNA4 backends). */
+TEST(qsa_work_bkey_tail_fuses_key_path_and_falls_back_cleanly) {
+    RadModelMeta meta = qwen4exp_meta();
+    auto count_ops = [](const RadBuilder& b, const RadCtx& ctx) {
+        struct C { size_t work = 0, bkey = 0, tail = 0, wpt = 0; } c;
+        for (const RecIssue& i : ctx.issues) {
+            const RecOp* o = b.op_of(i.op);
+            if (!o) continue;
+            if (o->op == "qsa_work") ++c.work;
+            else if (o->op == "qsa_block_key") ++c.bkey;
+            else if (o->op == "qsa_tail_store") ++c.tail;
+            else if (o->op == "qsa_work_bkey_tail") ++c.wpt;
+        }
+        return c;
+    };
+
+    /* 1. Fused path active: ring = 4 + 3 = 7, alias-free bound = ring - ratio + 1 = 4. */
+    {
+        RadBuilder b;
+        declare_qwen4exp(b, meta, 0, 1, 64, 4, 3, 200000);
+        const qwen4exp_fp8::Model& m = qwen4exp_fp8::g_model[0];
+        size_t full = 0;
+        for (const auto& l : m.layers) {
+            if (!l.full) continue;
+            ++full;
+            CHECK(l.qsa.op_wpt != 0);
+        }
+        REQUIRE(full > 0);
+
+        /* At max_q_len == 4 (at the alias-free bound): qsa_work_bkey_tail alone. */
+        {
+            const auto k = kit(b, { 4, 4 }, {});
+            const RadCtx ctx = step_qwen4exp(b, &k->b);
+            const auto c = count_ops(b, ctx);
+            CHECK_EQ(c.wpt, full);
+            CHECK_EQ(c.work, (size_t)0);
+            CHECK_EQ(c.bkey, (size_t)0);
+            CHECK_EQ(c.tail, (size_t)0);
+        }
+        /* Above the alias-free bound (max_q_len == 8 > 4): qsa_work_bkey_tail + qsa_tail_store. */
+        {
+            const auto k = kit(b, {}, { 8 });
+            const RadCtx ctx = step_qwen4exp(b, &k->b);
+            const auto c = count_ops(b, ctx);
+            CHECK_EQ(c.wpt, full);
+            CHECK_EQ(c.work, (size_t)0);
+            CHECK_EQ(c.bkey, (size_t)0);
+            CHECK_EQ(c.tail, full);
+        }
+        /* Mid-chunk checkpoint (ckpt_cut): unfused qsa_work + qsa_block_key + 2x qsa_tail_store. */
+        {
+            const auto k = kit(b, {}, { 16 });
+            int32_t ckpt_cu[3] = { 0, 8, 16 };
+            k->b.ckpt_cut = 8;
+            k->b.ckpt_cu  = ckpt_cu;
+            const RadCtx ctx = step_qwen4exp(b, &k->b);
+            const auto c = count_ops(b, ctx);
+            CHECK_EQ(c.wpt, (size_t)0);
+            CHECK_EQ(c.work, full);
+            CHECK_EQ(c.bkey, full);
+            CHECK_EQ(c.tail, 2 * full);
+        }
+    }
+
+    /* 2. Optional op undeclared or refused: clean fallback to the three unfused ops. */
+    for (int mode = 0; mode < 2; ++mode) {
+        RadBuilder b;
+        if (mode == 0) b.undeclared.insert("qsa_work_bkey_tail");
+        else           b.refuse.insert("qsa_work_bkey_tail");
+        declare_qwen4exp(b, meta, 0, 1, 64, 4, 3, 200000);
+        const qwen4exp_fp8::Model& m = qwen4exp_fp8::g_model[0];
+        size_t full = 0;
+        for (const auto& l : m.layers) {
+            if (!l.full) continue;
+            ++full;
+            CHECK_EQ(l.qsa.op_wpt, (rad_op)0);
+        }
+        const auto k = kit(b, { 4 }, {});
+        const RadCtx ctx = step_qwen4exp(b, &k->b);
+        const auto c = count_ops(b, ctx);
+        CHECK_EQ(c.wpt, (size_t)0);
+        CHECK_EQ(c.work, full);
+        CHECK_EQ(c.bkey, full);
+        CHECK_EQ(c.tail, full);
     }
 }
 
@@ -3016,7 +3117,7 @@ TEST(qsa_reads_the_exact_host_bound_and_keys_its_side_of_the_exact_bound) {
             const RecOp* o = b.op_of(i.op);
             if (!o) continue;
             if (o->op == "qsa_score") ++s.score;
-            else if (o->op == "qsa_work") ++s.work;
+            else if (o->op == "qsa_work" || o->op == "qsa_work_bkey_tail") ++s.work;
             else if (o->op == "qsa_select") {
                 ++s.select;
                 if (!s.first_sel) s.first_sel = at;
@@ -3862,7 +3963,9 @@ TEST(a_sizing_declare_leaves_the_step_state_alone_and_shrinks_only_rows) {
                     /* Capacities in libr4d's schema (RAD_PROLE_CAPACITY) may shrink: qsa_work
                      * launches as wide as its `page` operand regardless of `work`, and
                      * attn_paged_gate_quant by its block table's rows regardless of `max_seqs`. */
-                    const bool cap = (full.ops[i].op == "qsa_work" && a.key == "work") ||
+                    const bool cap = ((full.ops[i].op == "qsa_work" ||
+                                       full.ops[i].op == "qsa_work_bkey_tail") &&
+                                      a.key == "work") ||
                                      (full.ops[i].op == "attn_paged_gate_quant" &&
                                       a.key == "max_seqs");
                     if (cap && q.ival <= a.ival) continue;
@@ -4923,7 +5026,9 @@ TEST(a_sizing_declare_with_a_vision_tower_is_the_same_graph) {
                     const RecParam& a = full.ops[i].p[k];
                     const RecParam& q = small.ops[i].p[k];
                     if (a.kind == RAD_P_RANGE) continue;
-                    const bool cap = (full.ops[i].op == "qsa_work" && a.key == "work") ||
+                    const bool cap = ((full.ops[i].op == "qsa_work" ||
+                                       full.ops[i].op == "qsa_work_bkey_tail") &&
+                                      a.key == "work") ||
                                      (full.ops[i].op == "attn_paged_gate_quant" &&
                                       a.key == "max_seqs");
                     if (cap && q.ival <= a.ival) continue;
@@ -10097,9 +10202,10 @@ TEST(gemma4_31b_dflash2_block16_tree_runs_its_short_block) {
 }
 
 /* DFlash2's query pass issues each residual add with the norm after it, as one add_rmsnorm where it
- * resolves: after every attention (the feed-forward norm) and every feed-forward (the next layer's
- * attention norm, after the last the final norm), ten on the 31B's five layers, no add left and
- * one plain norm (layer 0's, after the embedding). With add_rmsnorm refused, the pairs. */
+ * resolves and dflash_conv_add_rmsnorm is absent: after every attention (the feed-forward norm) and
+ * every feed-forward (the next layer's attention norm, after the last the final norm), ten on the
+ * 31B's five layers, no add left and one plain norm (layer 0's, after the embedding). With
+ * add_rmsnorm also refused, the pairs. */
 TEST(gemma4_31b_dflash2_folds_each_residual_add_into_the_next_norm) {
     G431Df2 f;
     const RadModelMeta meta = f.meta();
@@ -10107,6 +10213,7 @@ TEST(gemma4_31b_dflash2_folds_each_residual_add_into_the_next_norm) {
     for (int off = 0; off < 2; ++off) {
         RadBuilder b;
         g431df2_encs(b, true);
+        b.refuse.insert("dflash_conv_add_rmsnorm");
         if (off) b.refuse.insert("add_rmsnorm");
         RadBuildCtx ctx = build_ctx(0, 4);
         ctx.max_tok = 2048;
@@ -10119,6 +10226,72 @@ TEST(gemma4_31b_dflash2_folds_each_residual_add_into_the_next_norm) {
         CHECK_EQ(count_issued(ops, "add_rmsnorm"), off ? 0 : 2 * L);
         CHECK_EQ(count_issued(ops, "add"), off ? 2 * L : 0);
         CHECK_EQ(count_issued(ops, "rmsnorm"), off ? 2 * L + 1 : 1);
+    }
+}
+
+/* DFlash2's query pass fuses prepare dflash_conv with had_quant_act_i8g (dflash_conv_had_quant_i8g)
+ * and finish dflash_conv with add_rmsnorm (dflash_conv_add_rmsnorm) where the active library serves
+ * them, across both full and short blocks, and falls back cleanly when either or both are absent. */
+TEST(gemma4_31b_dflash2_fuses_conv_with_had_quant_and_add_rmsnorm) {
+    G431Df2 f;
+    const RadModelMeta meta = f.meta();
+    const int L = 5;
+    for (int mode = 0; mode < 4; ++mode) {
+        const bool have_q  = (mode & 1) == 0;
+        const bool have_an = (mode & 2) == 0;
+        RadBuilder b;
+        g431df2_encs(b, true);
+        if (!have_q)  b.undeclared.insert("dflash_conv_had_quant_i8g");
+        if (!have_an) b.refuse.insert("dflash_conv_add_rmsnorm");
+        RadBuildCtx ctx = build_ctx(0, 4);
+        ctx.max_tok = 2048;
+        ctx.max_spec = 7;
+        REQUIRE_EQ(gemma4_bf16::declare(&b, &meta, &ctx), RAD_OK);
+        CHECK(b.asked_undeclared.empty());
+        const auto qry = query_pass(b, 1, 8, 7);
+        const auto v = run_passes(b, gemma4_bf16::step, { qry.get() }, 0, 4);
+        REQUIRE(steps_ok(v));
+        const std::vector<std::string> ops = issued_ops(b, *v[0]);
+        CHECK_EQ(count_issued(ops, "dflash_conv_had_quant_i8g"), have_q ? 2 * L : 0);
+        CHECK_EQ(count_issued(ops, "dflash_conv_add_rmsnorm"), have_an ? 2 * L : 0);
+        CHECK_EQ(count_issued(ops, "dflash_conv"), (have_q ? 0 : 2 * L) + (have_an ? 0 : 2 * L));
+        CHECK_EQ(count_issued(ops, "add_rmsnorm"), have_an ? 0 : 2 * L);
+        CHECK_EQ(count_issued(ops, "add"), 0);
+        CHECK_EQ(count_issued(ops, "rmsnorm"), 1);
+        CHECK_EQ(count_issued(ops, "had_quant_act_i8g"), have_q ? L : 3 * L);
+    }
+
+    /* Short block (block_lo = 8 beside block = 16): both fused ops issue at the pass's block_size. */
+    G431Df2 f16;
+    for (size_t i = 0; i < f16.keys.size(); ++i)
+        if (!std::strcmp(f16.keys[i], "draft.block_size")) f16.vals[i] = "16";
+    const RadModelMeta meta16 = f16.meta();
+    RadBuilder b;
+    g431df2_encs(b, true);
+    RadBuildCtx ctx = build_ctx(0, 4);
+    ctx.max_tok = 2048;
+    ctx.max_spec = 15;
+    ctx.draft_tree = 1;
+    REQUIRE_EQ(gemma4_bf16::declare(&b, &meta16, &ctx), RAD_OK);
+    REQUIRE_EQ(b.drafter_short, 8);
+    for (int64_t rows : { (int64_t)16, (int64_t)8 }) {
+        const auto qry = query_pass(b, 2, rows, rows - 1);
+        const auto v = run_passes(b, gemma4_bf16::step, { qry.get() }, 0, 4);
+        REQUIRE(steps_ok(v));
+        int n_q = 0, n_an = 0;
+        for (const RecIssue& is : v[0]->issues) {
+            const RecOp* o = b.op_of(is.op);
+            if (!o) continue;
+            if (o->op == "dflash_conv_had_quant_i8g") {
+                CHECK_EQ(pint(o, "block_size"), rows);
+                ++n_q;
+            } else if (o->op == "dflash_conv_add_rmsnorm") {
+                CHECK_EQ(pint(o, "block_size"), rows);
+                ++n_an;
+            }
+        }
+        CHECK_EQ(n_q, 2 * L);
+        CHECK_EQ(n_an, 2 * L);
     }
 }
 
@@ -13052,6 +13225,10 @@ TEST(flashnext_qsa_tail_is_per_layer_state) {
     const auto v = run_passes(b, qwen4exp_fp8::step, { k.get() });
     CHECK_PASSES(b, v);
     std::set<int64_t> layers;
+    for (const RecIssue* i : issues_of(b, *v[0], "qsa_work_bkey_tail"))
+        for (const RadOperand& o : i->opd)
+            if (o.kind == RAD_OPK_KV && o.handle == tail)
+                layers.insert(o.offset);
     for (const RecIssue* i : issues_of(b, *v[0], "qsa_tail_store"))
         for (const RadOperand& o : i->opd)
             if (o.kind == RAD_OPK_KV) {
@@ -14580,22 +14757,22 @@ struct ArchCases {
             nullptr, 3, { "ar_rmsnorm_quant_fp8" }, 0x91408682a38a1754ull);
         add("qwen35_fp8 + DFlash2", [this, sc](RadBuilder* b) {
                 auto c = sc(1, 7); return qwen35_fp8::declare(b, q35df.meta(), &c); },
-            qwen35_fp8::step, 7, {}, 0x15af38f61e9d5b4aull);
+            qwen35_fp8::step, 7, {}, 0x0f455fbdea7e1396ull);
         add("qwen35_w8a8 + DFlash2", [this, sc](RadBuilder* b) {
                 auto c = sc(1, 7); return w8a8_declare(b, q35w8df.meta(), &c); },
-            qwen35_w8a8::step, 7, {}, 0xa9e383dbf3c24fa9ull);
+            qwen35_w8a8::step, 7, {}, 0x26d9b1f231804181ull);
         add("qwen35_w8a8 + DFlash2, two ranks", [this, sc](RadBuilder* b) {
                 auto c = sc(2, 7); return w8a8_declare(b, q35w8df.meta(), &c); },
-            nullptr, 7, { "ar_rmsnorm_quant_fp8" }, 0x1167ab2341e22d4full);
+            nullptr, 7, { "ar_rmsnorm_quant_fp8" }, 0xf04e20e56eba3757ull);
         add("qwen35moe_fp8 + MTP", [this, sc](RadBuilder* b) {
                 auto c = sc(1, 3); return qwen35moe_fp8::declare(b, q35moe.meta(), &c); },
             qwen35moe_fp8::step, 3, {}, 0x325d0299495a0dd8ull);
         add("qwen4exp_fp8", [this](RadBuilder* b) {
                 auto c = q4_ctx(0, 1); return qwen4exp_fp8::declare(b, &q4, &c); },
-            qwen4exp_fp8::step, 3, {}, 0x5e4aa781dd0a8265ull);
+            qwen4exp_fp8::step, 3, {}, 0x4110646960bbdafcull);
         add("qwen4exp_fp8, two ranks", [this](RadBuilder* b) {
                 auto c = q4_ctx(0, 2); return qwen4exp_fp8::declare(b, &q4, &c); },
-            nullptr, 3, { "ar_hc_write" }, 0x4c0ee9dc540c7a66ull);
+            nullptr, 3, { "ar_hc_write" }, 0x89c048b9a23bed25ull);
         /* The cache dtype stated rather than left to the plugin's default. The streamed store and
          * the prologue that folds it are declared only where the vocabulary has them, and both are
          * written at the KV group's dtype -- bf16 being the copy-only one, and it is what
@@ -14607,7 +14784,7 @@ struct ArchCases {
                 auto c = q4_ctx(0, 1);
                 c.kv_dtype = RAD_BF16;
                 return qwen4exp_fp8::declare(b, &q4, &c); },
-            qwen4exp_fp8::step, 3, {}, 0x5e4aa781dd0a8265ull);
+            qwen4exp_fp8::step, 3, {}, 0x4110646960bbdafcull);
         add("lfm2_bf16", [this, sc](RadBuilder* b) {
                 auto c = sc(1, 0); return lfm2_bf16::declare(b, &lfm, &c); },
             lfm2_bf16::step, 0, {}, 0x5bce917918dbd478ull);
@@ -15830,11 +16007,11 @@ TEST(a_4096_budget_without_a_span_is_the_pinned_graph_and_steps) {
          * front of q|gate, the indexer's keys behind the attention's launches and, at the verify,
          * the shared down projection in front of the routed one. Prefill and mixed steps, past
          * the bound, issue everything a layer in declared order. */
-        { "qwen4exp_fp8", 1, 0, 0x881ba494c03cf58cull, 0xb168a4c58f8d8de4ull },
-        { "qwen4exp_fp8", 2, 0, 0xbffe09779e2ef4bdull, 0xd6a934ef994f1d61ull },
-        { "qwen4exp_fp8", 2, 1, 0xf46b5a266ae4adc4ull, 0x5c2748da0ce70561ull },
-        { "qwen4exp_fp8", 4, 0, 0x99d61a3674d165d9ull, 0xb73c5153743fe511ull },
-        { "qwen4exp_fp8", 4, 3, 0x3406b7110ef6eec3ull, 0xd20c858b21e7bfa3ull },
+        { "qwen4exp_fp8", 1, 0, 0xf3f4ab84d45f7d99ull, 0x06a37a9e3c38d3e3ull },
+        { "qwen4exp_fp8", 2, 0, 0x2448b07c91ed2b86ull, 0xca92efb812c0388aull },
+        { "qwen4exp_fp8", 2, 1, 0x74698a4c4fa03a07ull, 0xc6b6b11bec742a2cull },
+        { "qwen4exp_fp8", 4, 0, 0x3d82920bf90b9426ull, 0x6452baba7e7dcb6eull },
+        { "qwen4exp_fp8", 4, 3, 0x75c789d8833192dcull, 0x342323d1beba0586ull },
         { "qwen35_fp8", 1, 0, 0x0f08ba5027cba71aull, 0xa7ec3cf6252cd441ull },
         { "qwen35_fp8", 2, 1, 0xe7780f241685a18bull, 0xdd5d65ef158c4136ull },
         { "qwen35moe_fp8", 1, 0, 0xb1e6173bd121dc2aull, 0x2b5989b2a6dbc7dfull },
