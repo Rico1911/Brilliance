@@ -102,4 +102,11 @@ void kvstream_bound_live(Ctx* c, const std::vector<std::vector<KVStageRun>>& run
  * layer's attention (rad_kv_stage_next) rather than before its store. */
 int kvstage_run(Ctx* c, int group, int layer, bool after);
 
+/* The window promotion of one resolve launch: read selection rows [off, off + rows) back, promote
+ * every selected block the layer's window map does not hold, upload the map. A host step, also
+ * re-run by a recorded pass (Ctx::tape_kv_promote): a replay submits the resolve as a recorded
+ * kernel and never reaches the arch step that would otherwise promote. */
+int kvpromote_run(Ctx* c, const RadKVStream* st, int64_t layer, rad_buf sel, rad_buf nsel,
+                  int64_t off, int64_t rows, int64_t pitch);
+
 }  /* namespace rad */

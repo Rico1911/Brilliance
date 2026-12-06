@@ -65,6 +65,13 @@ MapLayout map_layout(int64_t blocks, int64_t slots, int64_t layers) {
  * a block with refs > 0 is never a victim.
  */
 struct KVStreamStore::Cold {
+    /* The window manager's state for ONE layer. Every layer has its own window map and its own
+     * host rows, so row r is a different physical row in each layer; sharing this state (as the
+     * first cut did) let one layer allocate and evict another layer's rows. */
+    struct Rows {
+        std::vector<int64_t> row_block;      /* window row -> block, -1 free */
+        std::vector<uint64_t> row_age;
+    };
     struct Group {
         int32_t group = -1;
         int64_t blocks = 0, layers = 0, bbytes = 0, row_bytes = 0;
@@ -72,11 +79,9 @@ struct KVStreamStore::Cold {
         int64_t host_layer_stride = 0;
         int32_t* win_base = nullptr;         /* [layers][blocks] */
         std::vector<std::unique_ptr<ColdTiers>> tiers;
-        std::vector<int64_t> row_block;      /* window row -> block, -1 free */
-        std::vector<uint64_t> row_age;
-        std::vector<int32_t> refs;           /* block -> pins (host side) */
-        int64_t free_rows = 0;
-        uint64_t clock = 0;
+        std::vector<Rows> rows;              /* one a layer */
+        std::vector<int32_t> refs;           /* block -> pins (host side), group-wide */
+        uint64_t clock = 0;                  /* monotonic; per-layer order is what matters */
         RadKVCold wire;
         bool probe_pass = false;      /* fetch copies host[block], not the cold tiers */
         bool probe_pending = false;   /* the first decode pass empties the window */
@@ -87,48 +92,68 @@ struct KVStreamStore::Cold {
 
     static Group* from(void* p) { return static_cast<Group*>(p); }
 
+    /* `win` here is the layer's map in HOST memory. The device resolve cannot call this: its
+     * wrapper copies the map back, promotes through fetch_layer() and uploads it again. The
+     * reference and AVX plugins call fetch() directly; there the pool is host memory, so the
+     * layer is the offset from the group's map base. */
     static int fetch(void* p, int32_t* win, int64_t block, int32_t* out) {
         Group* g = from(p);
         if (!g || !win || !out) return RAD_E_INVAL;
-        std::lock_guard<std::mutex> lk(g->mu);
         const int64_t layer = (win - g->win_base) / (g->blocks > 0 ? g->blocks : 1);
+        return fetch_layer(g, layer, win, block, out);
+    }
+
+    static int fetch_layer(Group* g, int64_t layer, int32_t* win, int64_t block,
+                           int32_t* out) {
+        if (!g || !win || !out) return RAD_E_INVAL;
+        std::lock_guard<std::mutex> lk(g->mu);
         if (layer < 0 || layer >= g->layers) return RAD_E_INVAL;
         if (block < 0 || block >= g->blocks) return RAD_E_INVAL;
-        if ((size_t)block < g->refs.size() && g->refs[(size_t)block] == 0 && win[block] >= 0) {
-            *out = win[block];
-            g->row_age[(size_t)*out] = ++g->clock;
+        Rows& rows = g->rows[(size_t)layer];
+        const int32_t have = win[block];
+        if (have >= 0 && (size_t)have < rows.row_block.size() &&
+            rows.row_block[(size_t)have] == block) {
+            *out = have;
+            rows.row_age[(size_t)have] = ++g->clock;
             return RAD_OK;
         }
-        /* A free row first, then the least recently used unreferenced one. */
+        /* A free row first, then the least recently used unreferenced one IN THIS LAYER. The
+         * probe takes the block's own row, which is free while the window is whole. */
         int64_t row = -1;
-        for (int64_t r = 0; r < (int64_t)g->row_block.size(); ++r)
-            if (g->row_block[(size_t)r] < 0) { row = r; break; }
+        if (g->probe_pass) {
+            if (block >= (int64_t)rows.row_block.size() ||
+                rows.row_block[(size_t)block] >= 0)
+                return RAD_E_STATE;
+            row = block;
+        }
+        for (int64_t r = 0; row < 0 && r < (int64_t)rows.row_block.size(); ++r)
+            if (rows.row_block[(size_t)r] < 0) { row = r; break; }
         if (row < 0) {
             uint64_t best = UINT64_MAX;
-            for (int64_t r = 0; r < (int64_t)g->row_block.size(); ++r) {
-                const int64_t b = g->row_block[(size_t)r];
+            for (int64_t r = 0; r < (int64_t)rows.row_block.size(); ++r) {
+                const int64_t b = rows.row_block[(size_t)r];
                 if (b < 0 || (b < (int64_t)g->refs.size() && g->refs[(size_t)b] != 0)) continue;
-                if (g->row_age[(size_t)r] < best) { best = g->row_age[(size_t)r]; row = r; }
+                if (rows.row_age[(size_t)r] < best) { best = rows.row_age[(size_t)r]; row = r; }
             }
             if (row < 0) return RAD_E_FULL;
-            win[g->row_block[(size_t)row]] = -1;   /* the victim is evicted, its copy stays cold */
-            g->row_block[(size_t)row] = -1;
+            win[rows.row_block[(size_t)row]] = -1;  /* the victim is evicted, its copy stays cold */
+            rows.row_block[(size_t)row] = -1;
         }
-        uint8_t* dst = g->host + layer * g->host_layer_stride + row * g->row_bytes;
-        if (g->probe_pass) {
-            /* The probe validates the promotion path without a cold copy: the block's bytes are
-             * still in their whole-space row, so the fetch is a move into the window row. */
-            std::memcpy(dst, g->host + layer * g->host_layer_stride + block * g->row_bytes,
-                        (size_t)g->row_bytes);
-            ++g->fetched;
-        } else {
+        if (!g->probe_pass) {
             ColdTiers* t = g->tiers[(size_t)layer].get();
             if (!t) return RAD_E_STATE;
+            uint8_t* dst = g->host + layer * g->host_layer_stride + row * g->row_bytes;
             if (const int rc = t->get(block, dst); rc != RAD_OK) return rc;
+        } else {
+            /* The probe validates the map path without a cold copy, so it must not move bytes
+             * either: block ids ARE the first rows while the window is whole, and moving one
+             * block would overwrite the source row of another. Identity rows instead. */
+            if (row != block) return RAD_E_STATE;
+            ++g->fetched;
         }
         win[block] = (int32_t)row;
-        g->row_block[(size_t)row] = block;
-        g->row_age[(size_t)row] = ++g->clock;
+        rows.row_block[(size_t)row] = block;
+        rows.row_age[(size_t)row] = ++g->clock;
         *out = (int32_t)row;
         return RAD_OK;
     }
@@ -144,81 +169,6 @@ int KVStreamStore::cold_open(int64_t ram_bytes, const std::string& c_path,
     return RAD_OK;
 }
 
-namespace {
-struct ColdReg { const void* host; int64_t bytes; RadKVColdPromote fn; void* ctx; };
-std::mutex g_cold_mu;
-std::vector<ColdReg> g_cold;
-
-int cold_promote_cb(void* ctx, RadStream rs, const int32_t* sel_dev, const int32_t* nsel_dev,
-                    int rows, int pitch, const int32_t* win_dev, int window_rows) {
-    auto* g = static_cast<KVStreamStore::Cold::Group*>(ctx);
-    if (!g || !sel_dev || !nsel_dev || !win_dev || rows <= 0 || pitch <= 0) return RAD_E_INVAL;
-    const int64_t nb = g->blocks;
-    if (nb <= 0 || window_rows <= 0) return RAD_E_INVAL;
-    const int64_t sel_b = rows * pitch * (int64_t)sizeof(int32_t);
-    const int64_t nsel_b = rows * (int64_t)sizeof(int32_t);
-    const int64_t win_b = nb * (int64_t)sizeof(int32_t);
-    /* The backend copies in and out of pinned host memory: a pageable vector may not be a valid
-     * transfer target (and the direction cannot be inferred from it). */
-    auto* hs = static_cast<int32_t*>(rad_dev_alloc(sel_b, RAD_MEM_HOST_PINNED));
-    auto* hn = static_cast<int32_t*>(rad_dev_alloc(nsel_b, RAD_MEM_HOST_PINNED));
-    auto* hw = static_cast<int32_t*>(rad_dev_alloc(win_b, RAD_MEM_HOST_PINNED));
-    if (!hs || !hn || !hw) {
-        if (hs) rad_dev_free(hs, RAD_MEM_HOST_PINNED);
-        if (hn) rad_dev_free(hn, RAD_MEM_HOST_PINNED);
-        if (hw) rad_dev_free(hw, RAD_MEM_HOST_PINNED);
-        return RAD_E_NOMEM;
-    }
-    int rc = rad_memcpy_async(hs, sel_dev, sel_b, rs);
-    if (rc == RAD_OK) rc = rad_memcpy_async(hn, nsel_dev, nsel_b, rs);
-    if (rc == RAD_OK) rc = rad_memcpy_async(hw, win_dev, win_b, rs);
-    if (rc == RAD_OK) rc = rad_stream_sync(rs);
-    if (rc == RAD_OK && g->probe_pending) {
-        const int64_t lb = g->layers * nb * (int64_t)sizeof(int32_t);
-        rc = rad_memset_async(g->win_base, 0xff, lb, rs);
-        if (rc == RAD_OK) rc = rad_stream_sync(rs);
-        g->probe_pending = false;
-        g->fetched = 0;
-    }
-    if (rc == RAD_OK) {
-        const int64_t layer = (win_dev - g->win_base) / (nb > 0 ? nb : 1);
-        if (layer < 0 || layer >= g->layers) rc = RAD_E_INVAL;
-        else
-            for (int64_t q = 0; q < rows && rc == RAD_OK; ++q) {
-                int64_t n = hn[q];
-                if (n < 0) n = 0;
-                if (n > pitch) n = pitch;
-                for (int64_t i = 0; i < n; ++i) {
-                    const int64_t b = hs[q * pitch + i];
-                    if (b < 0 || b >= nb) { rc = RAD_E_INVAL; break; }
-                    if (hw[b] >= 0) continue;
-                    int32_t row = -1;
-                    rc = KVStreamStore::Cold::fetch(g, g->win_base + layer * nb, b, &row);
-                    if (rc != RAD_OK) break;
-                    hw[b] = row;
-                }
-            }
-    }
-    if (rc == RAD_OK) rc = rad_memcpy_async(const_cast<int32_t*>(win_dev), hw, win_b, rs);
-    if (rc == RAD_OK) rc = rad_stream_sync(rs);
-    rad_dev_free(hs, RAD_MEM_HOST_PINNED);
-    rad_dev_free(hn, RAD_MEM_HOST_PINNED);
-    rad_dev_free(hw, RAD_MEM_HOST_PINNED);
-    return rc;
-}
-}  /* namespace */
-
-extern "C" int rad_kv_cold_lookup(const void* host, RadKVColdPromote* fn, void** ctx) {
-    if (!host || !fn || !ctx) return RAD_E_INVAL;
-    std::lock_guard<std::mutex> lk(g_cold_mu);
-    const auto* p = static_cast<const uint8_t*>(host);
-    for (const ColdReg& r : g_cold) {
-        const auto* b = static_cast<const uint8_t*>(r.host);
-        if (p >= b && p < b + r.bytes) { *fn = r.fn; *ctx = r.ctx; return RAD_OK; }
-    }
-    return RAD_E_NOTFOUND;
-}
-
 KVStreamStore* KVStreamStore::find(const RadKVStream* st) {
     if (!st || !st->win) return nullptr;
     std::lock_guard<std::mutex> lk(g_stores_mu);
@@ -229,47 +179,82 @@ KVStreamStore* KVStreamStore::find(const RadKVStream* st) {
     return nullptr;
 }
 
-int KVStreamStore::prefetch(RadStream rs, const RadKVStream* st, const void* sel_dev,
-                            const void* nsel_dev, int64_t rows, int64_t pitch) {
+int KVStreamStore::prefetch(RadStream rs, const RadKVStream* st, int64_t layer,
+                            const void* sel_dev, const void* nsel_dev, int64_t rows,
+                            int64_t pitch) {
     if (!cold_ || !st || !st->win || !sel_dev || !nsel_dev || rows <= 0 || pitch <= 0) return 0;
     Cold::Group* g = nullptr;
     for (auto& up : cold_->groups)
         if (up->win_base == st->win) { g = up.get(); break; }
     if (!g) return RAD_E_NOTFOUND;
-    const int64_t layer = (st->win - g->win_base) / (g->blocks > 0 ? g->blocks : 1);
+    /* The view is the group's base; the map and the host rows are a layer's slice. */
     if (layer < 0 || layer >= g->layers) return RAD_E_INVAL;
 
-    /* Bring the selection to the host once: the resolve is a device kernel, so this is the only
-     * place that can drive a promotion. */
-    std::vector<int32_t> sel((size_t)(rows * pitch)), nsel((size_t)rows);
-    int rc = rad_memcpy_async(sel.data(), sel_dev, rows * pitch * (int64_t)sizeof(int32_t), rs);
-    if (rc == RAD_OK)
-        rc = rad_memcpy_async(nsel.data(), nsel_dev, rows * (int64_t)sizeof(int32_t), rs);
-    if (rc == RAD_OK) rc = rad_stream_sync(rs);
-    if (rc != RAD_OK) return rc;
-
-    /* Cold::fetch takes g->mu itself: no lock here, or the promotion deadlocks. */
-    int64_t promoted = 0;
-    for (int64_t q = 0; q < rows; ++q) {
-        int64_t n = nsel[(size_t)q];
-        if (n < 0) n = 0;
-        if (n > pitch) n = pitch;
-        for (int64_t i = 0; i < n; ++i) {
-            const int64_t b = sel[(size_t)(q * pitch + i)];
-            if (b < 0 || b >= g->blocks) return RAD_E_INVAL;
-            int32_t row = g->win_base[layer * g->blocks + b];
-            if (row >= 0) continue;
-            int32_t got = -1;
-            rc = Cold::fetch(g, g->win_base + layer * g->blocks, b, &got);
-            if (rc != RAD_OK) return rc;
-            const int32_t up = got;
-            rc = rad_memcpy_async(g->win_base + layer * g->blocks + b, &up,
-                                  (int64_t)sizeof(int32_t), rs);
-            if (rc != RAD_OK) return rc;
-            ++promoted;
+    /* A host step (the arch's promotion call, re-run by a recorded pass): the selection comes
+     * back once, the layer's map is promoted on a host copy and uploaded again. The copies need
+     * pinned memory: a pageable vector is not a valid transfer target and its direction cannot be
+     * inferred. */
+    const int64_t sel_b = rows * pitch * (int64_t)sizeof(int32_t);
+    const int64_t nsel_b = rows * (int64_t)sizeof(int32_t);
+    const int64_t win_b = g->blocks * (int64_t)sizeof(int32_t);
+    auto* hs = static_cast<int32_t*>(rad_dev_alloc(sel_b, RAD_MEM_HOST_PINNED));
+    auto* hn = static_cast<int32_t*>(rad_dev_alloc(nsel_b, RAD_MEM_HOST_PINNED));
+    auto* hw = static_cast<int32_t*>(rad_dev_alloc(win_b, RAD_MEM_HOST_PINNED));
+    if (!hs || !hn || !hw) {
+        if (hs) rad_dev_free(hs, RAD_MEM_HOST_PINNED);
+        if (hn) rad_dev_free(hn, RAD_MEM_HOST_PINNED);
+        if (hw) rad_dev_free(hw, RAD_MEM_HOST_PINNED);
+        return RAD_E_NOMEM;
+    }
+    int rc = RAD_OK;
+    /* The probe empties the window once, BEFORE the readback, so this pass has to promote every
+     * block it selects. It is a device memset on the stream; the host never writes the map. */
+    if (g->probe_pending) {
+        rc = rad_memset_async(g->win_base, 0xff, g->layers * g->blocks * (int64_t)sizeof(int32_t),
+                              rs);
+        if (rc == RAD_OK) rc = rad_stream_sync(rs);
+        if (rc == RAD_OK) {
+            std::lock_guard<std::mutex> lk(g->mu);
+            for (auto& r : g->rows) {
+                std::fill(r.row_block.begin(), r.row_block.end(), (int64_t)-1);
+                std::fill(r.row_age.begin(), r.row_age.end(), (uint64_t)0);
+            }
+            g->probe_pending = false;
+            g->fetched = 0;
         }
     }
-    if (promoted > 0) rc = rad_stream_sync(rs);
+    if (rc == RAD_OK) rc = rad_memcpy_async(hs, sel_dev, sel_b, rs);
+    if (rc == RAD_OK) rc = rad_memcpy_async(hn, nsel_dev, nsel_b, rs);
+    if (rc == RAD_OK)
+        rc = rad_memcpy_async(hw, g->win_base + layer * g->blocks, win_b, rs);
+    if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    int64_t promoted = 0;
+    for (int64_t q = 0; rc == RAD_OK && q < rows; ++q) {
+        int64_t n = hn[(size_t)q];
+        if (n < 0) n = 0;
+        if (n > pitch) n = pitch;
+        for (int64_t i = 0; i < n && rc == RAD_OK; ++i) {
+            const int64_t b = hs[(size_t)(q * pitch + i)];
+            if (b < 0 || b >= g->blocks) { rc = RAD_E_INVAL; break; }
+            if (hw[(size_t)b] >= 0) continue;
+            int32_t row = -1;
+            /* `hw` is this layer's map in HOST memory: fetch_layer() updates it in place and
+             * never dereferences the device map. */
+            rc = Cold::fetch_layer(g, layer, hw, b, &row);
+            if (rc == RAD_OK) ++promoted;
+        }
+    }
+    /* One copy of the whole slice: a map entry is 4 bytes, an uploaded list would be longer. */
+    if (rc == RAD_OK)
+        rc = rad_memcpy_async(g->win_base + layer * g->blocks, hw, win_b, rs);
+    if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    rad_dev_free(hs, RAD_MEM_HOST_PINNED);
+    rad_dev_free(hn, RAD_MEM_HOST_PINNED);
+    rad_dev_free(hw, RAD_MEM_HOST_PINNED);
+    if (rc == RAD_OK && promoted > 0)
+        RAD_INFO("kv cold: %lld promotions in layer %lld (probe %d, fetched %lld)",
+                 (long long)promoted, (long long)layer, (int)g->probe_pass,
+                 (long long)g->fetched);
     return rc;
 }
 
@@ -426,8 +411,11 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
             g->host = m.host;
             g->host_layer_stride = m.host_layer_stride;
             g->win_base = m.win;
-            g->row_block.assign((size_t)m.window_blocks, -1);
-            g->row_age.assign((size_t)m.window_blocks, 0);
+            g->rows.resize((size_t)layers);
+            for (auto& r : g->rows) {
+                r.row_block.assign((size_t)m.window_blocks, -1);
+                r.row_age.assign((size_t)m.window_blocks, 0);
+            }
             g->refs.assign((size_t)blocks, 0);
             g->tiers.resize((size_t)layers);
             bool tiers_ok = true;
@@ -445,10 +433,6 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
                 g->probe_pending = cold_probe_;
                 g->wire.ctx = g.get();
                 g->wire.fetch = &Cold::fetch;
-                {
-                    std::lock_guard<std::mutex> lk(g_cold_mu);
-                    g_cold.push_back(ColdReg{m.host, m.host_bytes, &cold_promote_cb, g.get()});
-                }
                 m.cold = &g->wire;
                 cold_->groups.push_back(std::move(g));
             } else {
@@ -502,7 +486,10 @@ int KVStreamStore::init(const std::vector<KVGroupPlan>& plans, RadStream s) {
 void KVStreamStore::release(MemAllocator& host_alloc) {
     if (cold_) {
         int64_t fetched = 0, rows = 0;
-        for (auto& up : cold_->groups) { fetched += up->fetched; rows += (int64_t)up->row_block.size(); }
+        for (auto& up : cold_->groups) {
+            fetched += up->fetched;
+            for (const auto& r : up->rows) rows += (int64_t)r.row_block.size();
+        }
         if (rows > 0)
             RAD_INFO("kv cold: %lld window promotions through %lld rows", (long long)fetched,
                      (long long)rows);

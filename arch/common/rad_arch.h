@@ -1571,6 +1571,7 @@ struct KVStreamLayer {
     int32_t* slot_state = nullptr;   /* [slots, 2] */
     int32_t* win = nullptr;          /* [blocks] block -> window slot, -1 when not resident */
     int64_t  blocks = 0, bbytes = 0, slots = 0, window_blocks = 0;
+    int64_t  li = -1;                /* the group-local layer index (the mirror row) */
 };
 inline KVStreamLayer kv_stream_layer(RadCtx* c, rad_kvgroup group, int layer,
                                      const RadKVGroupBatch* kvb) {
@@ -1580,6 +1581,7 @@ inline KVStreamLayer kv_stream_layer(RadCtx* c, rad_kvgroup group, int layer,
     const int64_t li = rad_kv_layer_index(c, group, layer);
     if (li < 0) return L;
     L.st         = st;
+    L.li         = li;
     L.bbytes     = st->block_bytes;
     /* The logical id space may exceed the pinned window: `blocks` is what sel and res address,
      * `window_blocks` is how many rows `host` has. */

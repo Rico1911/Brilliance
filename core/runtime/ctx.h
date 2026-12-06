@@ -207,6 +207,10 @@ struct KVPoolBinding {
 
 /* The KV stage's driver (kvstream/stage.cpp), declared here for Ctx::tape_kv_stage. */
 int kvstage_run(Ctx* c, int group, int layer, bool after);
+/* The window promotion's host step (kvstream/stage.cpp), declared here for
+ * Ctx::tape_kv_promote. */
+int kvpromote_run(Ctx* c, const RadKVStream* st, int64_t layer, rad_buf sel, rad_buf nsel,
+                  int64_t off, int64_t rows, int64_t pitch);
 
 struct CtxDesc {
     Program*        program     = nullptr;
@@ -295,6 +299,19 @@ public:
         st.a = group;
         st.b = layer;
         return tape_host(st, [&] { return kvstage_run(this, group, layer, after); });
+    }
+    /* A window promotion while recording: the same host-step contract as the stage. It must be on
+     * the tape, not merely run inline, because a replayed pass submits the resolve as a recorded
+     * kernel and never re-enters the arch step that calls rad_kv_window_prefetch. */
+    int tape_kv_promote(const RadKVStream* st, int64_t layer, rad_buf sel, rad_buf nsel,
+                        int64_t off, int64_t rows, int64_t pitch) {
+        TapeStep step;
+        step.kind = kTapeKvPromote;
+        step.a = (int32_t)rec_->kvp.size();
+        rec_->kvp.push_back(TapeKvPromote{st, layer, sel, nsel, off, rows, pitch});
+        return tape_host(step, [&] {
+            return kvpromote_run(this, st, layer, sel, nsel, off, rows, pitch);
+        });
     }
     /* This rank's device ordinal, for the calls that name a card rather than a stream. */
     int             device()     const { return device_; }
@@ -646,7 +663,17 @@ private:
     enum TapeKind : uint8_t { kTapePlay = 0, kTapeTable = 1, kTapeHost = 2, kTapeRoute = 3,
                               kTapeXp = 4, kTapeXpMark = 5, kTapeXpStep = 6,
                               kTapeKvStage = 7, kTapeKvStageAfter = 8,
-                              kTapeCtTable = 9 };   /* the CPU tail's early refresh (cputail.cpp) */
+                              kTapeCtTable = 9,     /* the CPU tail's early refresh (cputail.cpp) */
+                              kTapeKvPromote = 10 };
+    /* One window promotion: the arch's call, kept whole so a play runs it on the same buffers
+     * with the same rows. The handles stay valid (the arena is declared once); the device
+     * pointers behind them are re-resolved at every play. */
+    struct TapeKvPromote {
+        const RadKVStream* st = nullptr;
+        int64_t            layer = -1;
+        rad_buf            sel = 0, nsel = 0;
+        int64_t            off = 0, rows = 0, pitch = 0;
+    };
     /* A prefetch call (Ctx::xp_predict), run again where the pass made it. */
     struct TapeXp {
         RadPrefetchNext next{};
@@ -678,6 +705,7 @@ private:
         std::vector<TapeHost>  host;
         std::vector<std::pair<int, RadRouting>> route;
         std::vector<TapeXp> xp;
+        std::vector<TapeKvPromote> kvp;
         /* What the recording added to the Ctx's counters, and the bookkeeping it ended on. */
         int64_t  issues = 0, ar_calls = 0, ar_bytes = 0, stream_waits = 0, host_syncs = 0;
         LinkTraffic traffic;      /* what the recording added to the kernel library's count */

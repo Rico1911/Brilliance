@@ -60,9 +60,11 @@ typedef struct RadKVStream {
     int64_t  blocks;          /* the logical block-id space (res and sel are this long) */
     int32_t* win;
     int64_t  window_blocks;
-    /* A windowed mirror's cold-store promotion: the resolve calls fetch(ctx, block, &row) when
-     * win[block] is -1; the engine copies the block into a window row, sets win[block] and
-     * returns RAD_OK (RAD_E_FULL when no row can be freed). Null on a whole-space mirror. */
+    /* A windowed mirror's cold-store promotion: fetch(ctx, win, block, &row) copies the block
+     * into a window row of the layer whose map `win` points at, sets win[block] and returns
+     * RAD_OK (RAD_E_FULL when no row can be freed). The reference and AVX plugins call it from
+     * their own resolve; the device resolve is promoted by rad_kv_window_prefetch, a host step
+     * the engine records and replays (core/kvstream/stage.cpp). Null on a whole-space mirror. */
     struct RadKVCold* cold;
 } RadKVStream;
 
@@ -1031,18 +1033,14 @@ int             rad_kv_stage_layer(RadCtx* c, rad_kvgroup group, const RadKVGrou
                                    int layer);
 int             rad_kv_stage_next(RadCtx* c, rad_kvgroup group, int layer);
 /* B04: between a layer's qsa_select and its kv_resolve, with a windowed mirror. The selection's
- * first `rows` rows (from `off`) are copied back, every block without a window row is promoted out
- * of the cold tier, the win entries are uploaded and the stream is synced; the resolve then finds
- * every selected block resident. Returns 0 when the group has no window (the stock path). */
-/* B04: the resolve's host wrapper asks the engine for the cold store behind a mirror. `fn` is
- * called with the device selection pointers and the layer's win slice; it copies the selection
- * back, promotes every block without a window row, uploads the win entries and syncs. Returns
- * RAD_E_NOTFOUND when the mirror has no cold window (the stock whole-space mirror). */
-typedef int (*RadKVColdPromote)(void* ctx, RadStream s, const int32_t* sel, const int32_t* nsel,
-                                int rows, int pitch, const int32_t* win, int window_rows);
-int             rad_kv_cold_lookup(const void* host, RadKVColdPromote* fn, void** ctx);
-int             rad_kv_window_prefetch(RadCtx* c, const RadKVStream* st, rad_buf sel,
-                                       rad_buf nsel, int64_t off, int64_t rows, int64_t pitch);
+ * `rows` rows from `off` are copied back, every block without a window row is promoted out of the
+ * cold tier, the layer's win entries are uploaded and the stream is synced; the resolve then finds
+ * every selected block resident. While a pass is recorded this is a host step on its tape
+ * (Ctx::tape_kv_promote), so every replay promotes too, not only the recording. Returns 0 when the
+ * group has no window (the stock path). */
+int             rad_kv_window_prefetch(RadCtx* c, const RadKVStream* st, int64_t layer,
+                                       rad_buf sel, rad_buf nsel, int64_t off, int64_t rows,
+                                       int64_t pitch);
 int             rad_rank(RadCtx* c);
 /* The instance's slot, rad_build_slot() of the declare that built it: what a plugin indexes its
  * per-instance state by. */

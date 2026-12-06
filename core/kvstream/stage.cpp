@@ -456,13 +456,11 @@ extern "C" int rad_kv_stage_layer(RadCtx* c, rad_kvgroup group, const RadKVGroup
     return kvstage_wait(static_cast<Ctx*>(c), group, kvb, layer);
 }
 
-extern "C" int rad_kv_window_prefetch(RadCtx* c, const RadKVStream* st, rad_buf sel,
-                                       rad_buf nsel, int64_t off, int64_t rows, int64_t pitch) {
-    using namespace rad;
-    if (!c || !st || !st->win || !sel || !nsel || rows <= 0 || pitch <= 0 || off < 0) return 0;
-    KVStreamStore* store = KVStreamStore::find(st);
-    if (!store) return 0;
-    Ctx* cc = static_cast<Ctx*>(c);
+namespace rad {
+
+int kvpromote_run(Ctx* c, const RadKVStream* st, int64_t layer, rad_buf sel, rad_buf nsel,
+                  int64_t off, int64_t rows, int64_t pitch) {
+    if (!c || !st || !st->win || rows <= 0 || pitch <= 0 || off < 0) return 0;
     /* The handle comes from the arch's builder: a zero or all-ones handle is not a buffer and
      * resolving it faults inside rad_buf_ptr. Report it once instead of crashing. */
     if (sel == 0 || sel == 0xFFFFFFFFu || nsel == 0 || nsel == 0xFFFFFFFFu) {
@@ -472,12 +470,32 @@ extern "C" int rad_kv_window_prefetch(RadCtx* c, const RadKVStream* st, rad_buf 
                     (unsigned)sel, (unsigned)nsel);
         return 0;
     }
-    void* sp = cc->buf_ptr(sel);
-    void* np = cc->buf_ptr(nsel);
+    KVStreamStore* store = KVStreamStore::find(st);
+    if (!store) return 0;
+    void* sp = c->buf_ptr(sel);
+    void* np = c->buf_ptr(nsel);
     if (!sp || !np) return RAD_E_STATE;
     auto* s32 = static_cast<int32_t*>(sp) + off * pitch;
     auto* n32 = static_cast<int32_t*>(np) + off;
-    return store->prefetch(cc->stream(), st, s32, n32, rows, pitch);
+    /* The current lane's stream: the selection was produced there, and a replayed host step runs
+     * with the lane the recording made (Ctx::play_pass). */
+    return store->prefetch(c->cur_stream(), st, layer, s32, n32, rows, pitch);
+}
+
+}  /* namespace rad */
+
+extern "C" int rad_kv_window_prefetch(RadCtx* c, const RadKVStream* st, int64_t layer,
+                                       rad_buf sel, rad_buf nsel, int64_t off, int64_t rows,
+                                       int64_t pitch) {
+    using namespace rad;
+    if (!c || !st || !st->win || rows <= 0 || pitch <= 0 || off < 0) return 0;
+    Ctx* cc = static_cast<Ctx*>(c);
+    /* While recording the promotion is a HOST step on the pass's tape, so every play runs it
+     * again. Promoting inline instead would run only on the recording: a replay submits the
+     * resolve as a recorded kernel without the wrapper that called this. */
+    if (cc->recording())
+        return cc->tape_kv_promote(st, layer, sel, nsel, off, rows, pitch);
+    return kvpromote_run(cc, st, layer, sel, nsel, off, rows, pitch);
 }
 
 extern "C" int rad_kv_stage_next(RadCtx* c, rad_kvgroup group, int layer) {

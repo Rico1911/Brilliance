@@ -82,7 +82,8 @@ public:
      * layer: `sel_dev`/`nsel_dev` are the device buffers the select kernel wrote. The selection is
      * copied back, every block with no window row is promoted out of the cold tier into a row,
      * the win entries are uploaded, and the call returns with the layer ready to resolve. */
-    int     prefetch(RadStream s, const RadKVStream* st, const void* sel_dev, const void* nsel_dev,
+    int     prefetch(RadStream s, const RadKVStream* st, int64_t layer, const void* sel_dev,
+                     const void* nsel_dev,
                      int64_t rows, int64_t pitch);
 
     /* The store that owns this stream's window, for the engine's resolve hook. */

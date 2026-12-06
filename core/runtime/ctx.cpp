@@ -1391,6 +1391,19 @@ bool Ctx::tapes_agree(const PassTape& a, const PassTape& b, std::string* why) {
             return false;
         }
     }
+    if (a.kvp.size() != b.kvp.size()) {
+        *why = fmt("%zu window promotions against %zu", a.kvp.size(), b.kvp.size());
+        return false;
+    }
+    for (size_t i = 0; i < a.kvp.size(); ++i) {
+        const TapeKvPromote& x = a.kvp[i];
+        const TapeKvPromote& y = b.kvp[i];
+        if (x.st != y.st || x.layer != y.layer || x.sel != y.sel || x.nsel != y.nsel ||
+            x.off != y.off || x.rows != y.rows || x.pitch != y.pitch) {
+            *why = fmt("window promotion %zu differs", i);
+            return false;
+        }
+    }
     for (size_t i = 0; i < a.route.size(); ++i)
         if (a.route[i].first != b.route[i].first ||
             std::memcmp(&a.route[i].second, &b.route[i].second, sizeof(RadRouting)) != 0) {
@@ -1530,6 +1543,15 @@ int Ctx::play_pass(PassTape& t) {
             rc = kvstage_run(this, st.a, st.b, st.kind == kTapeKvStageAfter);
             lane_ = l0;
             break;
+        case kTapeKvPromote: {
+            rc = flush_play();
+            if (rc < 0) break;
+            const TapeKvPromote& p = t.kvp[(size_t)st.a];
+            lane_ = st.lane;
+            rc = kvpromote_run(this, p.st, p.layer, p.sel, p.nsel, p.off, p.rows, p.pitch);
+            lane_ = l0;
+            break;
+        }
         }
         if (rc < 0) {
             if (step_status_ >= 0) step_status_ = rc;
