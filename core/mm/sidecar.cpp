@@ -33,6 +33,11 @@ namespace {
  * so the pump's thread joins promptly and the destructor does not hang. */
 std::atomic<bool> g_abort{false};
 std::atomic<uint64_t> g_generation{0};
+/* The worker and its in/out files are process-wide. Serialize the entire
+ * transaction (including cache lookup/publication and SVE parsing), not just
+ * pipe I/O. Otherwise a second engine can replace out.sve or restart the
+ * worker between a successful ENC and cache publication. Abort stays atomic. */
+std::mutex g_transaction_mu;
 
 struct Cfg {
     std::string exe, mmproj;
@@ -224,6 +229,13 @@ struct Worker {
         }
     }
 
+    uint64_t live_generation() {
+        std::lock_guard<std::mutex> lk(mu);
+        if (started && (!proc || WaitForSingleObject(proc, 0) != WAIT_TIMEOUT))
+            stop();
+        return g_generation.load(std::memory_order_acquire);
+    }
+
     /* Sends one ENC and waits for its OK; restarts the worker once if it was not running. */
     int encode(const std::string& img, const std::string& sve, int64_t max_tokens, std::string* err) {
         std::lock_guard<std::mutex> lk(mu);
@@ -274,7 +286,7 @@ std::string vision_sidecar_status() {
            std::to_string((long long)c.max_tokens) + " image tokens" + (c.gpu ? " on the GPU" : " on the CPU");
 }
 
-int vision_sidecar_encode(const std::vector<uint8_t>& img, int64_t n_embd, int64_t max_tokens,
+static int vision_sidecar_encode_locked(const std::vector<uint8_t>& img, int64_t n_embd, int64_t max_tokens,
                           std::vector<uint16_t>* rows, int32_t* gh, int32_t* gw,
                           std::string* why) {
     const Cfg& c = cfg();
@@ -350,7 +362,7 @@ void vision_sidecar_abort() {}
 uint64_t vision_sidecar_generation() { return 0; }
 int64_t vision_sidecar_max_tokens() { return 0; }
 std::string vision_sidecar_status() { return "external vision encoder off (Windows only)"; }
-int vision_sidecar_encode(const std::vector<uint8_t>&, int64_t, int64_t, std::vector<uint16_t>*,
+static int vision_sidecar_encode_locked(const std::vector<uint8_t>&, int64_t, int64_t, std::vector<uint16_t>*,
                           int32_t*, int32_t*, std::string* why) {
     *why = "the external vision encoder is Windows-only in this checkout";
     return RAD_E_UNSUPPORTED;
@@ -358,21 +370,43 @@ int vision_sidecar_encode(const std::vector<uint8_t>&, int64_t, int64_t, std::ve
 
 #endif
 
+// Caller holds g_transaction_mu. Check liveness before reusing a generation.
+static uint64_t live_generation_locked() {
+#if defined(_WIN32)
+    return worker().live_generation();
+#else
+    return 0;
+#endif
+}
+
+int vision_sidecar_encode(const std::vector<uint8_t>& img, int64_t n_embd, int64_t max_tokens,
+                          std::vector<uint16_t>* rows, int32_t* gh, int32_t* gw,
+                          std::string* why) {
+    std::lock_guard<std::mutex> lk(g_transaction_mu);
+    return vision_sidecar_encode_locked(img, n_embd, max_tokens, rows, gh, gw, why);
+}
+
 int vision_sidecar_cached_encode(VisionCache& cache, const VisionCacheKey& key,
                                  const std::vector<uint8_t>& img, std::vector<uint16_t>* rows,
                                  bool* hit, std::string* why) {
-    cache.generation(vision_sidecar_generation());
+    std::lock_guard<std::mutex> lk(g_transaction_mu);
+    cache.generation(live_generation_locked());
     *hit = cache.get(key, img, rows);
     if (*hit) return RAD_OK;
     int32_t gh = 0, gw = 0;
-    const int rc = vision_sidecar_encode(img, key.dim, key.cap, rows, &gh, &gw, why);
-    cache.generation(vision_sidecar_generation());
+    const int rc = vision_sidecar_encode_locked(img, key.dim, key.cap, rows, &gh, &gw, why);
+    // Actual generation that answered ENC, including a first start or retry.
+    // No other caller can restart the worker or reuse its files in this scope.
+    const uint64_t encoded_epoch = vision_sidecar_generation();
+    const uint64_t live_epoch = live_generation_locked();
+    cache.generation(live_epoch);
     if (rc != RAD_OK) return rc;
     if (gh != key.h || gw != key.w || !key.valid_rows(rows->size())) {
         *why = "the external vision encoder's grid or row count does not match this picture";
         return RAD_E_FORMAT;
     }
-    (void)cache.put(key, img, *rows);
+    if (encoded_epoch != 0 && encoded_epoch == live_epoch)
+        (void)cache.put(key, img, *rows);
     return RAD_OK;
 }
 

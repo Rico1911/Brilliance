@@ -10,6 +10,9 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <barrier>
+#include <chrono>
 
 #if defined(_WIN32)
 namespace {
@@ -25,6 +28,7 @@ int fake_reader(const char* mmproj) {
         std::string op, src, dst;
         cmd >> op >> src >> dst;
         if (op != "ENC" || src.empty() || dst.empty()) return 2;
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
         std::ifstream in(src,std::ios::binary);
         int b = in.get();
         {
@@ -131,6 +135,40 @@ TEST(vision_sidecar_cache_mock_worker) {
     CHECK(rows==first);
     CHECK_EQ(call_count(calls),16);
     CHECK_EQ(off.bytes(),0u);
+    // Separate engines/caches share the worker and its temp files. A concurrent
+    // request with a different token cap restarts it. No image may receive
+    // another request's bytes or cache rows under the wrong generation.
+    VisionCache left(4096), right(4096);
+    auto kl=k; kl.cap=48;
+    auto kr=k; kr.cap=64;
+    std::vector<uint16_t> lrows,rrows;
+    bool lhit=false,rhit=false;
+    std::string lwhy,rwhy;
+    int lrc=-1,rrc=-1;
+    for (int i=0;i<4;++i) {
+        std::barrier gate(3);
+        std::thread a([&]{gate.arrive_and_wait(); lrc=vision_sidecar_cached_encode(left,kl,{3},&lrows,&lhit,&lwhy);});
+        std::thread b([&]{gate.arrive_and_wait(); rrc=vision_sidecar_cached_encode(right,kr,{4},&rrows,&rhit,&rwhy);});
+        gate.arrive_and_wait();
+        a.join(); b.join();
+        CHECK_EQ(lrc,RAD_OK); CHECK_EQ(rrc,RAD_OK);
+        CHECK_EQ(lrows.size(),24u); CHECK_EQ(rrows.size(),24u);
+        if(lrows.size()==24 && rrows.size()==24) {
+            CHECK_EQ(lrows[0],0x42c0u); // 96
+            CHECK_EQ(rrows[0],0x4300u); // 128
+            CHECK_EQ(lrows[23],0x42eeu); // 119
+            CHECK_EQ(rrows[23],0x4317u); // 151
+        }
+    }
+    const auto live=vision_sidecar_generation();
+    CHECK(live!=0);
+    // Switching to either engine must not reuse entries from an earlier worker.
+    CHECK_EQ(vision_sidecar_cached_encode(left,kl,{3},&lrows,&lhit,&lwhy),RAD_OK);
+    CHECK_EQ(vision_sidecar_cached_encode(right,kr,{4},&rrows,&rhit,&rwhy),RAD_OK);
+    CHECK(!rhit);
+    CHECK_EQ(lrows[0],0x42c0u);
+    CHECK_EQ(rrows[0],0x4300u);
+
 }
 } // namespace
 
