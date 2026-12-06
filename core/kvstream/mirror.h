@@ -76,6 +76,7 @@ public:
      * copied into the cold store) so the next resolve must promote. */
     int     cold_open(int64_t ram_bytes, const std::string& c_path, const std::string& f_path);
     void    cold_probe(bool on) { cold_probe_ = on; }
+    struct Cold;   /* the window manager behind cold_open/prefetch (mirror.cpp) */
 
     /* Host-side promotion, called by the engine between the selection and the resolve of one
      * layer: `sel_dev`/`nsel_dev` are the device buffers the select kernel wrote. The selection is
@@ -125,7 +126,6 @@ private:
     std::vector<int64_t>  resident_tokens_;   /* by group handle: its pool's depth in tokens */
     int64_t               host_tokens_ = 0;   /* set_host_tokens(); 0 is no budget */
     int64_t               window_blocks_ = 0; /* set_window_blocks(); 0 is the whole space */
-    struct Cold;
     std::shared_ptr<Cold> cold_;
     int64_t               cold_ram_ = 0;
     std::string           cold_c_, cold_f_;

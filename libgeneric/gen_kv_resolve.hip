@@ -1,4 +1,5 @@
 #include "gen_common.h"
+#include "rad_runtime.h"
 // kv_resolve: turn a streamed KV group's selected block ids into the ring slots that hold them,
 // copy a block in from the pinned host mirror when it is absent, and rewrite the selection in place
 // (docs/OPS.md "kv_resolve", docs/KV-STREAMING.md §3.4). `sel` is the only place the sparse path
@@ -666,6 +667,18 @@ extern "C" int gen_rad_kv_resolve(const RadArgs* a, RadStream stream) {
     int32_t* const miss_block = (int32_t*)a->scratch;
     int32_t* const miss_slot = (int32_t*)((char*)a->scratch + nlist * 4);
 
+    /* B04: with a window map, the host wrapper promotes this layer's selection before the kernel
+     * runs; the engine's callback copies it back, fills the missing rows and uploads win. */
+    if (wi) {
+        RadKVColdPromote fn = nullptr;
+        void* cctx = nullptr;
+        if (rad_kv_cold_lookup((const void*)gen_addr(ho), &fn, &cctx) == RAD_OK && fn) {
+            const int prc = fn(cctx, stream, (const int32_t*)gen_addr(se),
+                               (const int32_t*)gen_addr(ns), (int)M, (int)pitch,
+                               (const int32_t*)gen_addr(wi), (int)window_rows);
+            if (prc != RAD_OK) return GEN_NO(prc);
+        }
+    }
     return gen_kv_resolve_emit(gen_addr(se), gen_addr(ns), gen_addr(re), gen_addr(sb),
                                gen_addr(st), gen_addr(ct), gen_addr(ho), gen_addr(ca),
                                (long long)(uintptr_t)miss_block, (long long)(uintptr_t)miss_slot,

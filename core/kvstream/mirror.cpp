@@ -143,6 +143,57 @@ int KVStreamStore::cold_open(int64_t ram_bytes, const std::string& c_path,
     return RAD_OK;
 }
 
+namespace {
+struct ColdReg { const void* host; int64_t bytes; RadKVColdPromote fn; void* ctx; };
+std::mutex g_cold_mu;
+std::vector<ColdReg> g_cold;
+
+int cold_promote_cb(void* ctx, RadStream rs, const int32_t* sel_dev, const int32_t* nsel_dev,
+                    int rows, int pitch, const int32_t* win_dev, int window_rows) {
+    auto* g = static_cast<KVStreamStore::Cold::Group*>(ctx);
+    if (!g || !sel_dev || !nsel_dev || rows <= 0 || pitch <= 0) return RAD_E_INVAL;
+    std::vector<int32_t> sel((size_t)(rows * pitch)), nsel((size_t)rows);
+    std::vector<int32_t> win((size_t)g->blocks);
+    int rc = rad_memcpy_async(sel.data(), sel_dev, rows * pitch * (int64_t)sizeof(int32_t), rs);
+    if (rc == RAD_OK) rc = rad_memcpy_async(nsel.data(), nsel_dev, rows * (int64_t)sizeof(int32_t), rs);
+    if (rc == RAD_OK)
+        rc = rad_memcpy_async(win.data(), win_dev, g->blocks * (int64_t)sizeof(int32_t), rs);
+    if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    if (rc != RAD_OK) return rc;
+    const int64_t layer = (win_dev - g->win_base) / (g->blocks > 0 ? g->blocks : 1);
+    if (layer < 0 || layer >= g->layers) return RAD_E_INVAL;
+    for (int64_t q = 0; q < rows; ++q) {
+        int64_t n = nsel[(size_t)q];
+        if (n < 0) n = 0;
+        if (n > pitch) n = pitch;
+        for (int64_t i = 0; i < n; ++i) {
+            const int64_t b = sel[(size_t)(q * pitch + i)];
+            if (b < 0 || b >= g->blocks) return RAD_E_INVAL;
+            if (win[(size_t)b] >= 0) continue;
+            int32_t row = -1;
+            rc = KVStreamStore::Cold::fetch(g, g->win_base + layer * g->blocks, b, &row);
+            if (rc != RAD_OK) return rc;
+            win[(size_t)b] = row;
+        }
+    }
+    rc = rad_memcpy_async(const_cast<int32_t*>(win_dev), win.data(),
+                          g->blocks * (int64_t)sizeof(int32_t), rs);
+    if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    return rc;
+}
+}  /* namespace */
+
+extern "C" int rad_kv_cold_lookup(const void* host, RadKVColdPromote* fn, void** ctx) {
+    if (!host || !fn || !ctx) return RAD_E_INVAL;
+    std::lock_guard<std::mutex> lk(g_cold_mu);
+    const auto* p = static_cast<const uint8_t*>(host);
+    for (const ColdReg& r : g_cold) {
+        const auto* b = static_cast<const uint8_t*>(r.host);
+        if (p >= b && p < b + r.bytes) { *fn = r.fn; *ctx = r.ctx; return RAD_OK; }
+    }
+    return RAD_E_NOTFOUND;
+}
+
 KVStreamStore* KVStreamStore::find(const RadKVStream* st) {
     if (!st || !st->win) return nullptr;
     std::lock_guard<std::mutex> lk(g_stores_mu);
@@ -367,6 +418,10 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
             if (tiers_ok) {
                 g->wire.ctx = g.get();
                 g->wire.fetch = &Cold::fetch;
+                {
+                    std::lock_guard<std::mutex> lk(g_cold_mu);
+                    g_cold.push_back(ColdReg{m.host, m.host_bytes, &cold_promote_cb, g.get()});
+                }
                 m.cold = &g->wire;
                 cold_->groups.push_back(std::move(g));
             } else {

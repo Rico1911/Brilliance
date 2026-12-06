@@ -1041,9 +1041,6 @@ inline void AttnGatedQ::step(RadCtx* c, const RadBatch* batch, bool own_ar,
         if (by_table) return;                   /* never a streamed group (qsa_use) */
         if (kv_stage_layer(c, kv, kvb, layer)) return;
         if (!res_l.host || res_l.blocks <= 0 || res_l.slots <= 0 || rows <= 0) return;
-        /* A windowed mirror: promote this layer's selection on the host and upload the win
-         * entries before the device resolve runs (no-op on a whole-space mirror). */
-        (void)rad_kv_window_prefetch(c, res_l.st, qsa_sel, qsa_nsel, off, rows, qsa_topk + 1);
         kv_resolve_issue(c, op_resolve, res_l, brow_slice(qsa_sel, off, rows, qsa_topk + 1),
                          brow_slice(qsa_nsel, off, rows, 1), kv, layer, rows);
     };
