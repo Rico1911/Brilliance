@@ -349,16 +349,11 @@ int KVStreamStore::init(const std::vector<KVGroupPlan>& plans, RadStream s) {
         }
     }
     if (cold_ && cold_probe_) {
-        for (auto& up : cold_->groups) {
-            Cold::Group& g = *up;
-            std::lock_guard<std::mutex> lk(g.mu);
-            for (int64_t l = 0; l < g.layers; ++l)
-                for (int64_t b = 0; b < g.blocks; ++b)
-                    g.win_base[l * g.blocks + b] = -1;
-            g.probe_pass = true;
-            g.free_rows = (int64_t)g.row_block.size();
-        }
-        RAD_INFO("kv cold probe: the window starts empty; the resolve promotes from the mirror");
+        /* The window map lives in the KV pool (device memory): a host probe cannot empty it, and
+         * the resolve runs as a device kernel, so it cannot call back into the host either.
+         * Promotion is host-side: read the selection back, copy the block into a window row,
+         * upload the win entry, then re-issue the layer. This hook stays inert until then. */
+        RAD_WARN("BRILLIANCE_KV_COLD_PROBE is not usable yet: the window map is device memory");
     }
     return RAD_OK;
 }
