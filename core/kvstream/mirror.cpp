@@ -16,6 +16,11 @@
 namespace rad {
 
 namespace {
+std::mutex g_stores_mu;
+std::vector<KVStreamStore*> g_stores;
+}  /* namespace */
+
+namespace {
 int64_t ceil_div(int64_t a, int64_t b) { return b > 0 ? (a + b - 1) / b : 0; }
 
 /* Each array starts 8-byte aligned: `ctl`'s counters are read as u64 pairs, and an odd block
@@ -138,6 +143,60 @@ int KVStreamStore::cold_open(int64_t ram_bytes, const std::string& c_path,
     return RAD_OK;
 }
 
+KVStreamStore* KVStreamStore::find(const RadKVStream* st) {
+    if (!st || !st->win) return nullptr;
+    std::lock_guard<std::mutex> lk(g_stores_mu);
+    for (KVStreamStore* s : g_stores)
+        if (s)
+            for (const auto& m : s->maps_)
+                if (m.win == st->win && m.host == st->host) return s;
+    return nullptr;
+}
+
+int KVStreamStore::prefetch(RadStream rs, const RadKVStream* st, const void* sel_dev,
+                            const void* nsel_dev, int64_t rows, int64_t pitch) {
+    if (!cold_ || !st || !st->win || !sel_dev || !nsel_dev || rows <= 0 || pitch <= 0) return 0;
+    Cold::Group* g = nullptr;
+    for (auto& up : cold_->groups)
+        if (up->win_base == st->win) { g = up.get(); break; }
+    if (!g) return RAD_E_NOTFOUND;
+    const int64_t layer = (st->win - g->win_base) / (g->blocks > 0 ? g->blocks : 1);
+    if (layer < 0 || layer >= g->layers) return RAD_E_INVAL;
+
+    /* Bring the selection to the host once: the resolve is a device kernel, so this is the only
+     * place that can drive a promotion. */
+    std::vector<int32_t> sel((size_t)(rows * pitch)), nsel((size_t)rows);
+    int rc = rad_memcpy_async(sel.data(), sel_dev, rows * pitch * (int64_t)sizeof(int32_t), rs);
+    if (rc == RAD_OK)
+        rc = rad_memcpy_async(nsel.data(), nsel_dev, rows * (int64_t)sizeof(int32_t), rs);
+    if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    if (rc != RAD_OK) return rc;
+
+    std::lock_guard<std::mutex> lk(g->mu);
+    int64_t promoted = 0;
+    for (int64_t q = 0; q < rows; ++q) {
+        int64_t n = nsel[(size_t)q];
+        if (n < 0) n = 0;
+        if (n > pitch) n = pitch;
+        for (int64_t i = 0; i < n; ++i) {
+            const int64_t b = sel[(size_t)(q * pitch + i)];
+            if (b < 0 || b >= g->blocks) return RAD_E_INVAL;
+            int32_t row = g->win_base[layer * g->blocks + b];
+            if (row >= 0) continue;
+            int32_t got = -1;
+            rc = Cold::fetch(g, g->win_base + layer * g->blocks, b, &got);
+            if (rc != RAD_OK) return rc;
+            const int32_t up = got;
+            rc = rad_memcpy_async(g->win_base + layer * g->blocks + b, &up,
+                                  (int64_t)sizeof(int32_t), rs);
+            if (rc != RAD_OK) return rc;
+            ++promoted;
+        }
+    }
+    if (promoted > 0) rc = rad_stream_sync(rs);
+    return rc;
+}
+
 
 int64_t kvstream_map_bytes(int64_t blocks, int64_t slots, int64_t layers) {
     return map_layout(blocks, slots, layers).bytes;
@@ -207,6 +266,11 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
     /* B04 test hook: BRILLIANCE_KV_COLD_MIB=<ram MiB>[:C-path[:F-path]] opens a cold window,
      * BRILLIANCE_KV_COLD_PROBE empties it after init so the resolve must promote. */
     if (!cold_) {
+        {
+            std::lock_guard<std::mutex> lk(g_stores_mu);
+            if (std::find(g_stores.begin(), g_stores.end(), this) == g_stores.end())
+                g_stores.push_back(this);
+        }
         if (const char* e = std::getenv("BRILLIANCE_KV_COLD_MIB")) {
             if (*e) {
                 char* end = nullptr;
@@ -359,6 +423,10 @@ int KVStreamStore::init(const std::vector<KVGroupPlan>& plans, RadStream s) {
 }
 
 void KVStreamStore::release(MemAllocator& host_alloc) {
+    {
+        std::lock_guard<std::mutex> lk(g_stores_mu);
+        g_stores.erase(std::remove(g_stores.begin(), g_stores.end(), this), g_stores.end());
+    }
     for (auto& m : maps_) {
         if (!m.host) continue;
         host_alloc.free(m.host, RAD_MEM_HOST_MAPPED);

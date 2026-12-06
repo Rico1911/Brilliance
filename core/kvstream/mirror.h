@@ -77,6 +77,16 @@ public:
     int     cold_open(int64_t ram_bytes, const std::string& c_path, const std::string& f_path);
     void    cold_probe(bool on) { cold_probe_ = on; }
 
+    /* Host-side promotion, called by the engine between the selection and the resolve of one
+     * layer: `sel_dev`/`nsel_dev` are the device buffers the select kernel wrote. The selection is
+     * copied back, every block with no window row is promoted out of the cold tier into a row,
+     * the win entries are uploaded, and the call returns with the layer ready to resolve. */
+    int     prefetch(RadStream s, const RadKVStream* st, const void* sel_dev, const void* nsel_dev,
+                     int64_t rows, int64_t pitch);
+
+    /* The store that owns this stream's window, for the engine's resolve hook. */
+    static KVStreamStore* find(const RadKVStream* st);
+
     void set_map(int32_t group, const Map& m);
     const Map* map(int32_t group) const;
 
