@@ -643,6 +643,71 @@ void draw(T& x, int64_t n_rows, int64_t n, int64_t blk, uint32_t seed) {
 uint32_t bits(float v) { uint32_t u; std::memcpy(&u, &v, 4); return u; }
 }  // namespace kvf
 
+TEST(kv_resolve_window_rejects_a_miss_and_reads_the_window) {
+    const int64_t blocks = 8, slots = 4, pitch = 4, M = 2, bb = 64, wrows = 4;
+    T host(RAD_I8, {wrows, bb});      /* B04: a window of four rows, not `blocks` */
+    T pool(RAD_I8, {slots, bb});
+    T sel(RAD_I32, {M, pitch}), nsel(RAD_I32, {M});
+    T res(RAD_I32, {blocks}), sblk(RAD_I32, {slots}), sst(RAD_I32, {slots, 2});
+    T ctl(RAD_I32, {16}), win(RAD_I32, {blocks});
+    /* Two queries: blocks {0,5} and {7,3}. 5 is not resident at first. */
+    sel.n({0, 5, 0, 0, 7, 3, 0, 0});
+    nsel.n({2, 2});
+    win.n({0, -1, -1, 1, -1, -1, -1, 2});      /* 0 -> row 0, 3 -> row 1, 7 -> row 2 */
+    for (int64_t i = 0; i < blocks; ++i) res.set(i, -1);
+    for (int64_t i = 0; i < slots; ++i) sblk.set(i, -1);
+    for (int64_t i = 0; i < 16; ++i) ctl.set(i, 0);
+    /* Each window row carries its own byte value, so a wrong row is visible. */
+    for (int64_t r = 0; r < wrows; ++r)
+        for (int64_t i = 0; i < bb; ++i) host.mem[(size_t)(r * bb + i)] = (uint8_t)(0xa0 + r);
+
+    A a;
+    a.t(sel).t(nsel).t(res).t(sblk).t(sst).t(ctl).t(host).t(pool).t(win)
+     .i("M", M).i("blocks", blocks).i("slots", slots).i("sel_pitch", pitch).i("block_bytes", bb);
+
+    /* Block 5 is not resident: the call refuses before it changes anything. */
+    CHECK_EQ(run("kv_resolve", a), RAD_E_NOTFOUND);
+    for (int64_t i = 0; i < blocks; ++i) CHECK_EQ(res.iat(i), -1);
+    CHECK_EQ(sel.iat(1), 5);
+    CHECK_EQ(ctl.iat(0), 0);
+    CHECK_EQ(ctl.iat(2), 0);
+
+    /* Promote it into row 3 and retry: both blocks place, the copies read their window rows. */
+    for (int64_t i = 0; i < bb; ++i) host.mem[(size_t)(3 * bb + i)] = 0xb5;
+    win.set(5, 3);
+    CHECK_EQ(run("kv_resolve", a), RAD_OK);
+    const int64_t s5 = res.iat(5), s7 = res.iat(7);
+    CHECK(s5 >= 0 && s5 < slots);
+    CHECK(s7 >= 0 && s7 < slots);
+    CHECK_EQ(sel.iat(0), res.iat(0));
+    CHECK_EQ(sel.iat(1), s5);
+    CHECK_EQ(sel.iat(4), s7);
+    CHECK_EQ(sel.iat(5), res.iat(3));
+    CHECK_EQ((uint8_t)pool.mem[(size_t)(s5 * bb)], 0xb5);          /* block 5, row 3 */
+    CHECK_EQ((uint8_t)pool.mem[(size_t)(s7 * bb)], 0xa0 + 2);      /* block 7, row 2 */
+    CHECK_EQ((uint8_t)pool.mem[(size_t)(res.iat(0) * bb)], 0xa0);  /* block 0, row 0 */
+    /* The resolve rewrites `sel` in place; a second step generates a fresh one. Re-issue the
+     * original selection: every block is resident now, so nothing is placed. */
+    sel.n({0, 5, 0, 0, 7, 3, 0, 0});
+    CHECK_EQ(run("kv_resolve", a), RAD_OK);
+    CHECK_EQ(ctl.iat(2), 0);                                       /* nothing to place */
+
+    /* Without `win`, `host` is the whole id space, as before (identity rows). Fresh maps. */
+    T full(RAD_I8, {blocks, bb});
+    for (int64_t i = 0; i < blocks * bb; ++i) full.mem[(size_t)i] = (uint8_t)(0x10 + i % 8);
+    T res2(RAD_I32, {blocks}), sblk2(RAD_I32, {slots}), sst2(RAD_I32, {slots, 2});
+    T ctl2(RAD_I32, {16});
+    for (int64_t i = 0; i < blocks; ++i) res2.set(i, -1);
+    for (int64_t i = 0; i < slots; ++i) sblk2.set(i, -1);
+    for (int64_t i = 0; i < 16; ++i) ctl2.set(i, 0);
+    sel.n({0, 5, 0, 0, 7, 3, 0, 0});
+    A b;
+    b.t(sel).t(nsel).t(res2).t(sblk2).t(sst2).t(ctl2).t(full).t(pool)
+     .i("M", M).i("blocks", blocks).i("slots", slots).i("sel_pitch", pitch).i("block_bytes", bb);
+    CHECK_EQ(run("kv_resolve", b), RAD_OK);
+    CHECK_EQ((uint8_t)pool.mem[(size_t)(res2.iat(0) * bb)], 0x10);
+}
+
 TEST(fp8_cache_entries_give_the_bf16_caches_bits) {
     /* the packing: every quant_roundtrip block back bit for bit, the padding zero */
     for (int f : { (int)RAD_KVF_E4M3_E4M3_16, (int)RAD_KVF_E4M3_UE8M0_32 }) {

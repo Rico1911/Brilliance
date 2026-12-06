@@ -52,6 +52,13 @@ typedef struct RadKVStream {
     int64_t  slots;
     /* The whole mirror's bytes, every layer. */
     int64_t  host_bytes;
+    /* B04 (ARCH-NVME-KV-TIER.md): the pinned mirror is a WINDOW when `win` is set. `win` is
+     * block -> window slot (-1: not resident), one slice a layer at `win + l * blocks`; `host`
+     * then holds `window_blocks` rows and a selected block outside the window makes the resolve
+     * refuse the call before it changes anything (the host promotes and retries). Null `win` is
+     * the whole-context mirror, exactly as before. */
+    int32_t* win;
+    int64_t  window_blocks;
 } RadKVStream;
 
 typedef struct RadKVGroupBatch {

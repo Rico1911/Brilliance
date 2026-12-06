@@ -139,6 +139,8 @@ AVX_KERNEL(kv_resolve) {
     if (!rad_args_have(a, 8)) return RAD_E_INVAL;
     const RadTensor *sel = &a->t[0], *nsel = &a->t[1], *res = &a->t[2], *sblk = &a->t[3];
     const RadTensor *sst = &a->t[4], *ctl = &a->t[5], *host = &a->t[6], *pool = &a->t[7];
+    /* B04: an optional `win` makes `host` a window of the id space (block -> window slot). */
+    const RadTensor* win = a->n_t > 8 ? &a->t[8] : nullptr;
     const int64_t M = p_int(a, "M", 0), blocks = p_int(a, "blocks", 0);
     const int64_t slots_decl = p_int(a, "slots", 0), pitch = p_int(a, "sel_pitch", 0);
     const int64_t bbytes = p_int(a, "block_bytes", 0);
@@ -162,7 +164,12 @@ AVX_KERNEL(kv_resolve) {
     if (sst->shape[0] < slots || sst->stride[1] != 1 || sst->stride[0] < 2) return RAD_E_STRIDE;
     if (numel(ctl) < kKvCtlInts || ctl->stride[0] != 1) return RAD_E_SHAPE;
     if (host->rank < 2 || pool->rank < 2) return RAD_E_SHAPE;
-    if (host->shape[0] < blocks || pool->shape[0] < slots) return RAD_E_SHAPE;
+    if (pool->shape[0] < slots) return RAD_E_SHAPE;
+    if (!win && host->shape[0] < blocks) return RAD_E_SHAPE;
+    if (win && (win->dtype != RAD_I32 || win->stride[0] != 1 || numel(win) < blocks))
+        return RAD_E_SHAPE;
+    const int64_t host_rows = host->shape[0];
+    const int32_t* const W = win ? (const int32_t*)win->data : nullptr;
 
     /* The mirror's row and the pool's slot are both `block_bytes`, every copy's length. */
     int64_t hdense = 0, pdense = 0;
@@ -182,6 +189,21 @@ AVX_KERNEL(kv_resolve) {
     const int64_t stp = sst->stride[0];
     /* The counters are read and written as u64 inside an i32 block. */
     if (((uintptr_t)C & 7u) != 0) return RAD_E_STRIDE;
+
+    /* A windowed mirror: every selected block must be resident, checked before any mutation so a
+     * miss returns RAD_E_NOTFOUND and the caller can promote and retry the layer. */
+    if (W) {
+        for (int64_t q = 0; q < M; ++q) {
+            const int64_t n = NS[q];
+            for (int64_t i = 0; i < n; ++i) {
+                const int64_t b = SE[q * pitch + i];
+                if (b < 0 || b >= blocks) return RAD_E_INVAL;
+                const int32_t j = W[(size_t)b];
+                if (j < 0) return RAD_E_NOTFOUND;
+                if (j >= host_rows) return RAD_E_INVAL;
+            }
+        }
+    }
 
     /* ---- everything that can refuse, before anything is written; the entry count summed here
      * sizes the counter and the claim list ---- */
@@ -300,9 +322,10 @@ AVX_KERNEL(kv_resolve) {
     /* ---- 6. the copies, one block each, in miss order ---- */
     const uint8_t* const hb = (const uint8_t*)host->data;
     uint8_t* const pb = (uint8_t*)pool->data;
-    for (int64_t k = 0; k < placed; ++k)
-        kv_copy_block(pb + (int64_t)miss_slot[k] * bbytes,
-                      hb + (int64_t)miss_block[k] * bbytes, bbytes);
+    for (int64_t k = 0; k < placed; ++k) {
+        const int64_t row = W ? (int64_t)W[(size_t)miss_block[k]] : (int64_t)miss_block[k];
+        kv_copy_block(pb + (int64_t)miss_slot[k] * bbytes, hb + row * bbytes, bbytes);
+    }
 
     /* ---- 7. the rewrite: every valid entry becomes the slot holding its block ---- */
     for (int64_t q = 0; q < M; ++q) kv_rewrite_row(SE + q * pitch, NS[q], R);
