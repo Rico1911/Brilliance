@@ -79,6 +79,7 @@ struct KVStreamStore::Cold {
         uint64_t clock = 0;
         RadKVCold wire;
         bool probe_pass = false;      /* fetch copies host[block], not the cold tiers */
+        bool probe_pending = false;   /* the first decode pass empties the window */
         int64_t fetched = 0;
         std::mutex mu;
     };
@@ -172,6 +173,13 @@ int cold_promote_cb(void* ctx, RadStream rs, const int32_t* sel_dev, const int32
     if (rc == RAD_OK) rc = rad_memcpy_async(hn, nsel_dev, nsel_b, rs);
     if (rc == RAD_OK) rc = rad_memcpy_async(hw, win_dev, win_b, rs);
     if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    if (rc == RAD_OK && g->probe_pending) {
+        const int64_t lb = g->layers * nb * (int64_t)sizeof(int32_t);
+        rc = rad_memset_async(g->win_base, 0xff, lb, rs);
+        if (rc == RAD_OK) rc = rad_stream_sync(rs);
+        g->probe_pending = false;
+        g->fetched = 0;
+    }
     if (rc == RAD_OK) {
         const int64_t layer = (win_dev - g->win_base) / (nb > 0 ? nb : 1);
         if (layer < 0 || layer >= g->layers) rc = RAD_E_INVAL;
@@ -433,6 +441,8 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
                 g->tiers[(size_t)l] = std::move(t);
             }
             if (tiers_ok) {
+                g->probe_pass = cold_probe_;
+                g->probe_pending = cold_probe_;
                 g->wire.ctx = g.get();
                 g->wire.fetch = &Cold::fetch;
                 {
@@ -484,21 +494,8 @@ int KVStreamStore::init(const std::vector<KVGroupPlan>& plans, RadStream s) {
             return rc;
         }
     }
-    if (cold_ && cold_probe_) {
-        /* Empty the window on the stream: win is device memory, so it is cleared with a memset,
-         * not a host write. probe_pass keeps the block's bytes in its whole-space row, so the
-         * resolve's promotion is a move and the model's values stay exact. */
-        for (auto& up : cold_->groups) {
-            Cold::Group& g = *up;
-            std::lock_guard<std::mutex> lk(g.mu);
-            const int64_t lb = g.layers * g.blocks * (int64_t)sizeof(int32_t);
-            const int rc = rad_memset_async(g.win_base, 0xff, lb, s);
-            if (rc != RAD_OK) return rc;
-            g.probe_pass = true;
-            g.free_rows = (int64_t)g.row_block.size();
-        }
-        RAD_INFO("kv cold probe: the window starts empty; the resolve promotes from the mirror");
-    }
+    /* The probe is armed at alloc and runs on the first decode promotion: emptying the window at
+     * bring-up disturbed the prefill staging path. */
     return RAD_OK;
 }
 
