@@ -692,6 +692,47 @@ TEST(kv_resolve_window_rejects_a_miss_and_reads_the_window) {
     CHECK_EQ(run("kv_resolve", a), RAD_OK);
     CHECK_EQ(ctl.iat(2), 0);                                       /* nothing to place */
 
+    /* A cold-store promotion through the callback: win starts empty, the kernel asks for every
+     * selected block and copies the row the callback filled. */
+    struct ColdCtx {
+        T* host;
+        int64_t bbytes = 0, rows = 0, next = 0;
+        int32_t id[8] = {0};
+    };
+    static auto fetch = [](void* p, int32_t* win, int64_t block, int32_t* out) -> int {
+        ColdCtx* c = static_cast<ColdCtx*>(p);
+        if (!c || c->next >= c->rows) return RAD_E_FULL;
+        const int32_t r = (int32_t)c->next++;
+        for (int64_t i = 0; i < c->bbytes; ++i)
+            c->host->mem[(size_t)(r * c->bbytes + i)] = (uint8_t)(0xd0 + block);
+        win[block] = r;
+        *out = r;
+        return RAD_OK;
+    };
+    ColdCtx cc;
+    cc.host = &host;
+    cc.bbytes = bb;
+    cc.rows = wrows;
+    RadKVCold cold;
+    cold.ctx = &cc;
+    cold.fetch = fetch;
+    T coldt(RAD_I8, {1});
+    coldt.mem[0] = 0;
+    coldt.t.data = &cold;          /* the operand carries the struct pointer, not bytes */
+    for (int64_t b = 0; b < blocks; ++b) win.set(b, -1);
+    for (int64_t i = 0; i < blocks; ++i) res.set(i, -1);
+    for (int64_t i = 0; i < slots; ++i) sblk.set(i, -1);
+    for (int64_t i = 0; i < 16; ++i) ctl.set(i, 0);
+    sel.n({0, 5, 0, 0, 7, 3, 0, 0});
+    A c;
+    c.t(sel).t(nsel).t(res).t(sblk).t(sst).t(ctl).t(host).t(pool).t(win).t(coldt)
+     .i("M", M).i("blocks", blocks).i("slots", slots).i("sel_pitch", pitch).i("block_bytes", bb);
+    CHECK_EQ(run("kv_resolve", c), RAD_OK);
+    CHECK_EQ(cc.next, 4);                                  /* 0, 5, 7 and 3 promoted, in order */
+    CHECK_EQ((uint8_t)pool.mem[(size_t)(res.iat(5) * bb)], 0xd5);
+    CHECK_EQ((uint8_t)pool.mem[(size_t)(res.iat(7) * bb)], 0xd7);
+    CHECK_EQ((uint8_t)pool.mem[(size_t)(res.iat(0) * bb)], 0xd0);
+
     /* Without `win`, `host` is the whole id space, as before (identity rows). Fresh maps. */
     T full(RAD_I8, {blocks, bb});
     for (int64_t i = 0; i < blocks * bb; ++i) full.mem[(size_t)i] = (uint8_t)(0x10 + i % 8);

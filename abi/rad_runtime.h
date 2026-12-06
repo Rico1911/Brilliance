@@ -60,7 +60,17 @@ typedef struct RadKVStream {
     int64_t  blocks;          /* the logical block-id space (res and sel are this long) */
     int32_t* win;
     int64_t  window_blocks;
+    /* A windowed mirror's cold-store promotion: the resolve calls fetch(ctx, block, &row) when
+     * win[block] is -1; the engine copies the block into a window row, sets win[block] and
+     * returns RAD_OK (RAD_E_FULL when no row can be freed). Null on a whole-space mirror. */
+    struct RadKVCold* cold;
 } RadKVStream;
+
+typedef struct RadKVCold {
+    void* ctx;
+    /* win is the layer slice the kernel is using; the engine derives the layer from it. */
+    int (*fetch)(void* ctx, int32_t* win, int64_t block, int32_t* out_row);
+} RadKVCold;
 
 typedef struct RadKVGroupBatch {
     rad_kvgroup group;

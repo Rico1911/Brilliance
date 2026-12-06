@@ -18,6 +18,7 @@
  * `claim[lookups]`, the gathered claim set this form sorts in place of a workgroup.
  */
 #include "avx_common.h"
+#include "rad_runtime.h"
 #include "avx_vec.h"
 
 #include <algorithm>
@@ -141,6 +142,7 @@ AVX_KERNEL(kv_resolve) {
     const RadTensor *sst = &a->t[4], *ctl = &a->t[5], *host = &a->t[6], *pool = &a->t[7];
     /* B04: an optional `win` makes `host` a window of the id space (block -> window slot). */
     const RadTensor* win = a->n_t > 8 ? &a->t[8] : nullptr;
+    const RadKVCold* cold = a->n_t > 9 && a->t[9].data ? (const RadKVCold*)a->t[9].data : nullptr;
     const int64_t M = p_int(a, "M", 0), blocks = p_int(a, "blocks", 0);
     const int64_t slots_decl = p_int(a, "slots", 0), pitch = p_int(a, "sel_pitch", 0);
     const int64_t bbytes = p_int(a, "block_bytes", 0);
@@ -198,8 +200,13 @@ AVX_KERNEL(kv_resolve) {
             for (int64_t i = 0; i < n; ++i) {
                 const int64_t b = SE[q * pitch + i];
                 if (b < 0 || b >= blocks) return RAD_E_INVAL;
-                const int32_t j = W[(size_t)b];
-                if (j < 0) return RAD_E_NOTFOUND;
+                int32_t j = W[(size_t)b];
+                if (j < 0) {
+                    if (!cold || !cold->fetch) return RAD_E_NOTFOUND;
+                    const int rc = cold->fetch(cold->ctx, (int32_t*)W, b, &j);
+                    if (rc != RAD_OK) return rc;
+                    if (j < 0) return RAD_E_STATE;
+                }
                 if (j >= host_rows) return RAD_E_INVAL;
             }
         }

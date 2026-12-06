@@ -78,6 +78,7 @@
  * on which slot every block lands in.
  */
 #include "ref_common.h"
+#include "rad_runtime.h"
 #include "ref_ops.h"
 
 #include <algorithm>
@@ -119,6 +120,7 @@ int ref_kv_resolve(const RadArgs* a, RadStream) {
     const RadTensor *sst = &a->t[4], *ctl = &a->t[5], *host = &a->t[6], *pool = &a->t[7];
     /* B04: an optional `win` makes `host` a window of the id space (block -> window slot). */
     const RadTensor* win = a->n_t > 8 ? &a->t[8] : nullptr;
+    const RadKVCold* cold = a->n_t > 9 && a->t[9].data ? (const RadKVCold*)a->t[9].data : nullptr;
     const int64_t M = p_int(a, "M", 0), blocks = p_int(a, "blocks", 0);
     const int64_t slots_decl = p_int(a, "slots", 0), pitch = p_int(a, "sel_pitch", 0);
     const int64_t bbytes = p_int(a, "block_bytes", 0);
@@ -180,12 +182,15 @@ int ref_kv_resolve(const RadArgs* a, RadStream) {
      * mutation so a miss returns RAD_E_NOTFOUND and the caller can promote and retry the layer. */
     if (W) {
         for (size_t e = 0; e < ent.size(); ++e) {
-            const int32_t j = W[(size_t)ent[e]];
+            int32_t j = W[(size_t)ent[e]];
             if (j < 0) {
-                if (std::getenv("RAD_KVWIN_DEBUG"))
-                    std::fprintf(stderr, "kvwin: block %lld -> %d (window %lld)\\n",
-                                 (long long)ent[e], j, (long long)host_rows);
-                return RAD_E_NOTFOUND;
+                /* A windowed mirror promotes on demand: the engine copies the block into a row,
+                 * sets win[block] and answers with the row. Without the callback the call is
+                 * refused untouched and the caller retries after promoting. */
+                if (!cold || !cold->fetch) return RAD_E_NOTFOUND;
+                const int rc = cold->fetch(cold->ctx, (int32_t*)W, ent[e], &j);
+                if (rc != RAD_OK) return rc;
+                if (j < 0) return RAD_E_STATE;
             }
             if (j >= host_rows) return RAD_E_INVAL;
         }
