@@ -6264,6 +6264,18 @@ int Engine::configure_kv() {
                          : CheckpointStore::staging_bytes_for(
                                slot, CheckpointStore::staging_slots_config());
         }
+        /* B04: what a pinned mirror window may use once the load's other pins and the headroom are
+         * out, and what a bigger mirror would have to keep in the cold store. The windowed resolve
+         * is not in this build yet, so the gate below still refuses an oversized mirror. */
+        const int64_t win = kvstream_window_budget(still, host_headroom_bytes());
+        if (win > 0 && stream_host.sum.host_bytes > win)
+            RAD_INFO("kv streaming (B04): the mirrors want %s pinned; a window may use %s after the "
+                     "other pins, so %s would live in the cold store (pageable RAM, then C:/F:)",
+                     humanb(stream_host.sum.host_bytes).c_str(), humanb(win).c_str(),
+                     humanb(stream_host.sum.host_bytes - win).c_str());
+        else if (win > 0)
+            RAD_INFO("kv streaming (B04): the mirrors want %s pinned of the %s a window may use",
+                     humanb(stream_host.sum.host_bytes).c_str(), humanb(win).c_str());
         RAD_TRY(kvstream_host_gate(stream_host, (int)ranks_.size(), still, host_headroom_bytes()));
     }
     for (auto& r : ranks_) {

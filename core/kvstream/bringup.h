@@ -74,6 +74,18 @@ void kvstream_host_add(KVStreamHostUse* use, const KVManager& kv);
  * it; --host-pool-mib sizes the experts' pool and cannot make room here. */
 int kvstream_host_gate(const KVStreamHostUse& use, int n_ranks, int64_t still, int64_t headroom);
 
+/* B04 (ARCH-NVME-KV-TIER.md): the pinned bytes a mirror WINDOW may use. A negative `pin_limit`
+ * means "no limit" and returns -1 (the machine's RAM is then the limit, and the cold store is the
+ * caller's decision). Otherwise max(pin_limit - pinned_now - still - headroom, 0): everything
+ * already pinned or mapped, everything bring-up will pin after the window, and the caller's
+ * headroom come out first, so the window never eats another allocation's room.
+ * The pure arithmetic is separate so the tests need no device. */
+int64_t kvstream_window_budget_from(int64_t pin_limit, int64_t pinned_now, int64_t still,
+                                    int64_t headroom);
+/* The live form: rad_dev_pin_limit() less a GiB kept for the load's staging windows (the same
+ * reserve amdgpu_pin_cap applies), less what this process holds now, less `still`/`headroom`. */
+int64_t kvstream_window_budget(int64_t still, int64_t headroom);
+
 /* After the carve: fill the maps on a bring-up stream and drain it. */
 int kvstream_fill(KVManager& kv);
 

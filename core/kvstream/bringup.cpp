@@ -142,8 +142,28 @@ void kvstream_host_add(KVStreamHostUse* use, const KVManager& kv) {
     use->max_rank_bytes = std::max(use->max_rank_bytes, c.host_bytes);
 }
 
-int kvstream_host_gate(const KVStreamHostUse& use, int n_ranks, int64_t still, int64_t headroom) {
-    if (use.sum.host_bytes <= 0) return RAD_OK;
+int64_t kvstream_window_budget_from(int64_t pin_limit, int64_t pinned_now, int64_t still,
+                                    int64_t headroom) {
+    if (pin_limit <= 0) return -1;   /* no cap: the machine's memory is the limit */
+    const int64_t used = std::max<int64_t>(pinned_now, 0) + std::max<int64_t>(still, 0) +
+                         std::max<int64_t>(headroom, 0);
+    const int64_t left = pin_limit - used;
+    return left > 0 ? left : 0;
+}
+
+int64_t kvstream_window_budget(int64_t still, int64_t headroom) {
+    /* The GiB amdgpu_pin_cap keeps for the load's staging windows: the window is sized after the
+     * load, so that reserve is not free either. */
+    const int64_t lim = rad_dev_pin_limit();
+    if (lim <= 0) return -1;
+    int64_t pinned = 0, mapped = 0;
+    rad_dev_alloc_totals(RAD_MEM_HOST_PINNED, &pinned, nullptr);
+    rad_dev_alloc_totals(RAD_MEM_HOST_MAPPED, &mapped, nullptr);
+    const int64_t keep = (int64_t)1 << 30;
+    return kvstream_window_budget_from(lim - keep, pinned + mapped, still, headroom);
+}
+
+int kvstream_host_gate(const KVStreamHostUse& use, int n_ranks, int64_t still, int64_t headroom) {    if (use.sum.host_bytes <= 0) return RAD_OK;
     std::string why;
     if (lockable_room(use.sum.host_bytes, still, headroom, false, &why)) return RAD_OK;
     RAD_ERR("kv streaming: the host mirror for %lld streamed KV group(s) needs up to %s of "
