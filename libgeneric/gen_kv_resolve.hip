@@ -145,6 +145,7 @@ __global__ __launch_bounds__(kThreads) void kv_resolve_kernel(
 
     __shared__ int s_epoch, s_lookups, s_nmiss, s_distinct, s_placed, s_overflow, s_claims, s_hits;
     __shared__ int s_free;
+    __shared__ int s_winbad;
     __shared__ int s_cnt[kThreads], s_off[kThreads];
     /* The claim list, `cap` ids of dynamic LDS (kv_claim_cap), in LDS because the sort reads every
      * element from every thread; the placed miss list stays in the row's scratch. The entry cache
@@ -156,6 +157,35 @@ __global__ __launch_bounds__(kThreads) void kv_resolve_kernel(
     __shared__ int s_wc;
 
     const int tid = (int)threadIdx.x;
+
+    /* ---- 0. a windowed mirror's map, checked before the call changes anything ----
+     *
+     * A selected block whose window row is out of range used to be caught in the copy, after the
+     * residency maps had been re-pointed: the call could leave a stale mapping, or copy another
+     * block's KV into the ring. The whole selection is validated here instead; a failure latches
+     * ctl[3] and returns with res, slot_block, slot_state and sel untouched, so the host can
+     * promote and re-issue the layer. */
+    if (win) {
+        if (tid == 0) s_winbad = 0;
+        __syncthreads();
+        int bad = 0;
+        for (int q = tid; q < M && !bad; q += kThreads) {
+            int n = nsel[q];
+            if (n < 0) n = 0;
+            if (n > pitch) n = pitch;
+            for (int i = 0; i < n; ++i) {
+                const int b = sel[(size_t)q * pitch + i];
+                const int row = (b >= 0 && b < blocks) ? win[b] : -1;
+                if (row < 0 || row >= window_rows) { bad = 1; break; }
+            }
+        }
+        if (bad) atomicExch(&s_winbad, 1);
+        __syncthreads();
+        if (s_winbad) {
+            if (tid == 0) ctl[3] = 1;
+            return;
+        }
+    }
 
     /* ---- 1. the epoch ---- */
     if (tid == 0) {
