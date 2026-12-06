@@ -67,6 +67,7 @@ void kvstream_enter(Ctx* c, const RadBatch* b) {
         if (!kb || !kb->has_stage) continue;
         const bool was_stage = kb->depth == 1;
         kv_binding_enter(*kb, kv_pass_view(b->phase, b->n_tok, b->n_seq, b->n_spec));
+        const bool is_stage = kb->depth == 1;
         /* Back on the ring after a staged pass, the residency maps describe bytes the stage has
          * overwritten. A staged pass copies whole layers to the pool at block-id identity (block b
          * at base + b * block_bytes), which overlaps the ring's slots of other layers, and the
@@ -75,10 +76,14 @@ void kvstream_enter(Ctx* c, const RadBatch* b) {
          * live block from the mirror as a request's first pass does. `slots < blocks` holds for
          * every stream with a stage: bringup gives a stream whose ring covers its context no
          * mirror, no resolve and no stage. */
-        if (was_stage && kb->depth == 0) {
+        if (was_stage != is_stage) {
             const RadKVStream* st = b->kv[i].stream;
             const int64_t bb     = st->block_bytes;
-            const int64_t blocks = bb > 0 ? st->host_layer_stride / bb : 0;
+            /* The MAPS are the id space, not the host window: a physical window's layer stride
+             * only counts window rows. A ring->stage switch also resets, so a staged store's
+             * ring write (res) is -1 and touches the stage nowhere. */
+            const int64_t blocks = st->blocks > 0 ? st->blocks
+                                                  : (bb > 0 ? st->host_layer_stride / bb : 0);
             const int64_t layers = st->host_layer_stride > 0
                                        ? st->host_bytes / st->host_layer_stride : 0;
             if (blocks > 0 && layers > 0 && st->slots > 0 && st->slots < blocks) {
@@ -200,11 +205,54 @@ bool stage_src(Ctx* ctx, int group, const RadKVGroupBatch* kvb, int layer, Stage
     const int64_t li = ctx->kv_layer_index(group, layer);
     if (!st->host || st->block_bytes <= 0 || st->host_layer_stride <= 0 || li < 0) return false;
     const uint8_t* row = st->host + li * st->host_layer_stride;
-    /* The stage holds one layer, and the mirror row is one layer of the same layout. */
-    int64_t end = b->bytes;
-    if (end <= 0 || end > st->host_layer_stride) end = st->host_layer_stride;
+    const int64_t bb = st->block_bytes;
     o->src.clear(); o->dst.clear(); o->len.clear();
     o->bytes = 0;
+
+    KVStreamStore* store = KVStreamStore::find(st);
+    if (store && store->cold_window()) {
+        /* The host allocation is the window. Every block the step reads through its tables must
+         * be resident before the copy; then each block is gathered from win[block] into the
+         * stage's identity row. The same driver fixes a prefill after a decode: the resident row
+         * is refreshed by the promotion before it is copied. */
+        std::vector<int32_t> blocks;
+        if (b->stage_runs.empty()) {
+            for (int64_t i = 0; i < st->window_blocks; ++i) blocks.push_back((int32_t)i);
+        } else {
+            for (const KVStageRun& r : b->stage_runs) {
+                const int64_t first = r.off / bb, n = r.bytes / bb;
+                for (int64_t i = 0; i < n; ++i) {
+                    const int64_t id = first + i;
+                    if (id >= 0 && id < st->blocks) blocks.push_back((int32_t)id);
+                }
+            }
+        }
+        if (blocks.empty()) return false;
+        std::vector<int32_t> win;
+        const int prc = store->promote_stage(ctx->cur_stream(), st, li, blocks, &win);
+        if (prc < 0) {
+            rad_step_fail(ctx, "kv streaming: the prefill stage's read set could not be promoted "
+                               "into the window");
+            return false;
+        }
+        for (const int32_t id : blocks) {
+            const int32_t wr = (size_t)id < win.size() ? win[(size_t)id] : -1;
+            if (wr < 0 || wr >= st->window_blocks) {
+                rad_step_fail(ctx, "kv streaming: a stage block has no window row after promotion "
+                                   "(the window is smaller than the prefill's read set)");
+                return false;
+            }
+            o->src.push_back((uint64_t)(uintptr_t)(row + (int64_t)wr * bb));
+            o->dst.push_back((uint64_t)(uintptr_t)((uint8_t*)b->base + (int64_t)id * bb));
+            o->len.push_back((uint64_t)bb);
+            o->bytes += bb;
+        }
+        return o->bytes > 0;
+    }
+
+    /* Whole-space mirror (stock): the ranges copy at identity. */
+    int64_t end = b->bytes;
+    if (end <= 0 || end > st->host_layer_stride) end = st->host_layer_stride;
     bool clamped = false;
     auto add = [&](int64_t off, int64_t n) {
         if (off >= end) { clamped = true; return; }

@@ -123,7 +123,9 @@ int kvstream_apply(std::vector<KVGroupPlan>& plans, const KVStreamStore& st,
          * refuse here. RAD_E_INVAL, since RAD_E_STATE reads as "called in the wrong phase". */
         if (p.streamed()) {
             const KVStreamStore::Map* m = st.map(p.index);
-            const int64_t need = p.n_blocks * p.bytes_per_block;
+            /* A cold window's mirror is the window, not the id space: the tier holds the rest. */
+            const int64_t rows = m && m->cold && m->window_blocks > 0 ? m->window_blocks : p.n_blocks;
+            const int64_t need = rows * p.bytes_per_block;
             if (!m || !m->host || !m->res || m->host_bytes < need) {
                 RAD_ERR("KV group '%s' streams (%lld of its %lld blocks resident) but has no host "
                         "mirror of %s and residency map to hold the rest: an engine bug",

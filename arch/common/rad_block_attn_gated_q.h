@@ -807,7 +807,7 @@ inline void AttnGatedQ::store_cache(RadCtx* c, const RadKVGroupBatch* kvb,
      * host[win[block]]. A staged prefill keeps the identity store, so the whole-space mirror
      * stays the history the window manager adopts from. */
     int wr = 0;
-    if (L.win && !staged) {
+    if (L.win) {
         if (std::strcmp(g.kv_dtype, "i8") != 0) {
             rad_step_fail(c, "kv streaming: a windowed mirror needs the i8 store (the only "
                              "kv_store_streamed row that addresses host[win[block]])");

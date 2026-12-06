@@ -84,10 +84,6 @@ struct KVStreamStore::Cold {
         /* The blocks of the promotion pass in flight: an eviction may not take them, because the
          * caller has not consumed them yet. Cleared when the pass ends. */
         std::vector<uint8_t> protect;
-        /* Blocks a windowed store has written since the last staged pass; their whole-space
-         * identity row is stale and cannot serve as the byte reference. */
-        std::vector<uint8_t> written;
-        int64_t max_block = -1;
         uint64_t clock = 0;                  /* monotonic; per-layer order is what matters */
         int64_t demoted = 0, fresh = 0, adopted = 0, tier_gets = 0;  /* tier movement */
         RadKVCold wire;
@@ -200,43 +196,14 @@ struct KVStreamStore::Cold {
             uint8_t* dst = g->host + layer * g->host_layer_stride + row * g->row_bytes;
             int rc = t->get(block, dst);
             if (rc == RAD_E_NOTFOUND) {
-                /* The window never held it. Rows past the window are untouched whole-space rows
-                 * (a staged prefill wrote them), so adopt those bytes; anything else is a block
-                 * whose first store is this step. */
-                if (block >= (int64_t)rows.row_block.size()) {
-                    std::memcpy(dst, g->host + layer * g->host_layer_stride +
-                                         block * g->row_bytes, (size_t)g->row_bytes);
-                    ++g->adopted;
-                } else {
-                    std::memset(dst, 0, (size_t)g->row_bytes);
-                    ++g->fresh;
-                }
+                /* The window never held it: a block whose first store is this step. There is no
+                 * whole-space identity row any more; the host allocation is the window. */
+                std::memset(dst, 0, (size_t)g->row_bytes);
+                ++g->fresh;
             } else if (rc != RAD_OK) {
                 return rc;
             } else {
                 ++g->tier_gets;
-                /* BRILLIANCE_KV_COLD_VERIFY: a restored block that no windowed store has touched
-                 * must be byte-identical to its whole-space identity row (the staged prefill's
-                 * copy). The first mismatch names the block, the row and the first byte. */
-                static const bool verify_bytes =
-                    std::getenv("BRILLIANCE_KV_COLD_VERIFY") != nullptr;
-                if (verify_bytes && block >= (int64_t)rows.row_block.size() &&
-                    (size_t)block < g->written.size() && !g->written[(size_t)block]) {
-                    const uint8_t* ref = g->host + layer * g->host_layer_stride +
-                                         block * g->row_bytes;
-                    if (std::memcmp(dst, ref, (size_t)g->row_bytes) != 0) {
-                        size_t off = 0;
-                        while (off < (size_t)g->row_bytes && dst[off] == ref[off]) ++off;
-                        RAD_ERR("kv cold: restoration divergence: layer %lld block %lld row %lld "
-                                "first byte %zu written %d max %lld was %02x%02x%02x%02x now "
-                                "%02x%02x%02x%02x", (long long)layer, (long long)block,
-                                (long long)row, off,
-                                (int)((size_t)block < g->written.size() ? g->written[(size_t)block] : 9),
-                                (long long)g->max_block, ref[0], ref[1], ref[2], ref[3], dst[0],
-                                dst[1], dst[2], dst[3]);
-                        return RAD_E_STATE;
-                    }
-                }
             }
         } else {
             /* The probe validates the map path without a cold copy, so it must not move bytes
@@ -402,8 +369,6 @@ int KVStreamStore::promote_write(RadStream rs, const RadKVStream* st, int64_t la
         if (slot < 0) continue;
         const int64_t b = slot / block_size;
         if (b >= g->blocks) continue;
-        if (b > g->max_block) g->max_block = b;
-        if ((size_t)b < g->written.size()) g->written[(size_t)b] = 1;
         protect.push_back((int32_t)b);
     }
     std::sort(protect.begin(), protect.end());
@@ -432,6 +397,46 @@ int KVStreamStore::promote_write(RadStream rs, const RadKVStream* st, int64_t la
                  (long long)g->demoted);
     /* 1, not the promotion count: the caller's store must pass `win` even when every block was
      * already resident. */
+    return rc == RAD_OK ? 1 : rc;
+}
+
+int KVStreamStore::promote_stage(RadStream rs, const RadKVStream* st, int64_t layer,
+                                 const std::vector<int32_t>& blocks,
+                                 std::vector<int32_t>* win_host) {
+    if (!cold_ || !st || !st->win || blocks.empty() || !win_host) return 0;
+    Cold::Group* g = nullptr;
+    for (auto& up : cold_->groups)
+        if (up->win_base == st->win) { g = up.get(); break; }
+    if (!g) return RAD_E_NOTFOUND;
+    if (layer < 0 || layer >= g->layers) return RAD_E_INVAL;
+    const int64_t win_b = g->blocks * (int64_t)sizeof(int32_t);
+    auto* hw = static_cast<int32_t*>(rad_dev_alloc(win_b, RAD_MEM_HOST_PINNED));
+    if (!hw) return RAD_E_NOMEM;
+    int rc = rad_memcpy_async(hw, g->win_base + layer * g->blocks, win_b, rs);
+    if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    std::vector<int32_t> protect(blocks);
+    std::sort(protect.begin(), protect.end());
+    protect.erase(std::unique(protect.begin(), protect.end()), protect.end());
+    if (rc == RAD_OK) Cold::set_protect(g, protect, 1);
+    int64_t promoted = 0;
+    for (size_t i = 0; rc == RAD_OK && i < protect.size(); ++i) {
+        const int64_t b = protect[i];
+        if (b < 0 || b >= g->blocks) { rc = RAD_E_INVAL; break; }
+        if (hw[(size_t)b] >= 0) continue;
+        int32_t row = -1;
+        rc = Cold::fetch_layer(g, layer, hw, b, &row);
+        if (rc == RAD_OK) ++promoted;
+    }
+    if (!protect.empty()) Cold::set_protect(g, protect, 0);
+    if (rc == RAD_OK)
+        rc = rad_memcpy_async(g->win_base + layer * g->blocks, hw, win_b, rs);
+    if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    if (rc == RAD_OK) win_host->assign(hw, hw + g->blocks);
+    rad_dev_free(hw, RAD_MEM_HOST_PINNED);
+    if (rc == RAD_OK && promoted > 0)
+        RAD_INFO("kv cold: %lld stage promotions in layer %lld (gets %lld, fresh %lld, "
+                 "demoted %lld)", (long long)promoted, (long long)layer, (long long)g->tier_gets,
+                 (long long)g->fresh, (long long)g->demoted);
     return rc == RAD_OK ? 1 : rc;
 }
 
@@ -491,11 +496,22 @@ KVStreamCost KVStreamStore::cost(const std::vector<KVGroupPlan>& plans, int64_t 
         const int64_t blocks = context_blocks(p, max_ctx, max_seqs);
         const int64_t slots  = std::min(resident_blocks(p), blocks);
         if (blocks <= 0 || slots <= 0) continue;
-        c.host_bytes += blocks * p.bytes_per_block;
+        const int64_t wtok = window_tokens_env();
+        const int64_t wb = wtok > 0 && p.block_size > 0 ? wtok / p.block_size : 0;
+        const int64_t rows = wb > 0 && wb < blocks ? wb : blocks;
+        c.host_bytes += rows * p.bytes_per_block;
         c.map_bytes  += kvstream_map_bytes(blocks, slots, p.n_layers);
         ++c.groups;
     }
     return c;
+}
+
+int64_t KVStreamStore::window_tokens_env() {
+    if (const char* e = std::getenv("BRILLIANCE_KV_WINDOW_TOKENS")) {
+        const long long v = std::strtoll(e, nullptr, 10);
+        if (v > 0) return (int64_t)v;
+    }
+    return 0;
 }
 
 int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx, int64_t max_seqs,
@@ -528,23 +544,24 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
     }
 
     /* B04: BRILLIANCE_KV_WINDOW_TOKENS shrinks the window below the whole id space. In blocks,
-     * per group, because a block's token count is the group's. */
-    int64_t window_tokens = 0;
-    if (const char* e = std::getenv("BRILLIANCE_KV_WINDOW_TOKENS")) {
-        const long long v = std::strtoll(e, nullptr, 10);
-        if (v > 0) window_tokens = (int64_t)v;
-    }
+     * per group, because a block's token count is the group's. The HOST ALLOCATION is the window,
+     * not the id space: `win` is the only way to a row. */
+    const int64_t window_tokens = window_tokens_env();
     for (const auto& p : plans) {
         if (!windowed(p.index) || p.zero || p.kind != RAD_KV_FULL) continue;
         const int64_t blocks = context_blocks(p, max_ctx, max_seqs);
         const int64_t slots  = std::min(resident_blocks(p), blocks);
         if (blocks <= 0 || slots <= 0) continue;
 
+        const int64_t wb = window_tokens > 0 && p.block_size > 0 ? window_tokens / p.block_size : 0;
+        const int64_t window_blocks = wb > 0 && wb < blocks ? wb : blocks;
         Map m;
         m.slots             = slots;
         m.block_bytes       = p.layer_bytes_per_block();
-        m.host_layer_stride = blocks * m.block_bytes;
-        m.host_bytes        = blocks * p.bytes_per_block;
+        m.blocks            = blocks;
+        m.window_blocks     = window_blocks;
+        m.host_layer_stride = window_blocks * m.block_bytes;
+        m.host_bytes        = window_blocks * p.bytes_per_block;
         m.host = static_cast<uint8_t*>(host_alloc.alloc(m.host_bytes, RAD_MEM_HOST_MAPPED));
         if (!m.host) {
             RAD_ERR("KV group '%s': the host mirror of %s (%lld blocks of %s) could not be "
@@ -577,16 +594,10 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
         m.slot_state = reinterpret_cast<int32_t*>(at + lay.slot_state);
         m.win        = reinterpret_cast<int32_t*>(at + lay.win);
         m.ctl        = reinterpret_cast<int32_t*>(at + lay.ctl);
-        /* B04: the logical id space and the pinned window are separate. Until the window manager
-         * shrinks the window, every block is resident and `win` is the identity. */
-        m.blocks        = blocks;
-        const int64_t wb = window_tokens > 0 && p.block_size > 0 ? window_tokens / p.block_size : 0;
-        m.window_blocks = wb > 0 && wb < blocks ? wb : blocks;
         if (m.window_blocks < blocks)
-            RAD_INFO("kv cold: '%s' window %lld of %lld blocks (%lld tokens of the id space)",
+            RAD_INFO("kv cold: '%s' window %lld of %lld blocks (%lld tokens of the id space), host %s",
                      p.name.c_str(), (long long)m.window_blocks, (long long)blocks,
-                     (long long)window_tokens);
-        m.host_bytes    = blocks * p.bytes_per_block;
+                     (long long)window_tokens, humanb(m.host_bytes).c_str());
         host_alloc_  = &host_alloc;
         set_map(p.index, m);
         if (cold_) {
@@ -614,7 +625,6 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
             g->clock = (uint64_t)m.window_blocks;
             g->refs.assign((size_t)blocks, 0);
             g->protect.assign((size_t)blocks, 0);
-            g->written.assign((size_t)blocks, 0);
             g->tiers.resize((size_t)layers);
             bool tiers_ok = true;
             for (int64_t l = 0; l < layers && tiers_ok; ++l) {

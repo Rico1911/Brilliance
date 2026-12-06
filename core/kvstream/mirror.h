@@ -93,6 +93,11 @@ public:
      * skipped, as the store skips it). */
     int     promote_write(RadStream s, const RadKVStream* st, int64_t layer,
                           const void* slot_dev, int64_t n_tok, int64_t block_size);
+    /* The prefill stage's read set (host block ids): make every block resident, and return the
+     * layer's host window map so stage_src can gather each block from win[block]. */
+    int     promote_stage(RadStream s, const RadKVStream* st, int64_t layer,
+                          const std::vector<int32_t>& blocks, std::vector<int32_t>* win_host);
+    static int64_t window_tokens_env();
 
     /* The store that owns this stream's window, for the engine's resolve hook. */
     static KVStreamStore* find(const RadKVStream* st);
