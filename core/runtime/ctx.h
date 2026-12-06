@@ -214,6 +214,13 @@ int kvpromote_run(Ctx* c, const RadKVStream* st, int64_t layer, rad_buf sel, rad
 /* The write promotion's host step (kvstream/stage.cpp), declared here for Ctx::tape_kv_write. */
 int kvwrite_run(Ctx* c, const RadKVStream* st, int64_t layer, const void* slot_dev, int64_t n_tok,
                 int64_t block_size);
+/* The cold stage's read-set gather (kvstream/stage.cpp): the selection rows, or the step's block
+ * table, promoted through the window and copied into the stage at block-id identity. */
+int kvstage_sel_run(Ctx* c, int group, const RadKVStream* st, int64_t layer, rad_buf sel,
+                    rad_buf nsel, int64_t off, int64_t rows, int64_t pitch);
+int kvstage_dense_run(Ctx* c, int group, const RadKVStream* st, int64_t layer, const void* table,
+                      const void* used, int64_t n_seq, int64_t pitch, int64_t block_size,
+                      int64_t blocks);
 
 struct CtxDesc {
     Program*        program     = nullptr;
@@ -327,6 +334,31 @@ public:
         rec_->kvw.push_back(TapeKvWrite{st, layer, slot, n_tok, block_size});
         return tape_host(step, [&] {
             return kvwrite_run(this, st, layer, slot, n_tok, block_size);
+        });
+    }
+    /* A cold stage's read set while recording: the same host-step contract as the window
+     * promotion, because a replay submits the attention without re-entering the arch step. */
+    int tape_kv_stage_sel(const RadKVStream* st, int group, int64_t layer, rad_buf sel,
+                          rad_buf nsel, int64_t off, int64_t rows, int64_t pitch) {
+        TapeStep step;
+        step.kind = kTapeKvStageSel;
+        step.a = (int32_t)rec_->kvss.size();
+        rec_->kvss.push_back(TapeKvStageSel{st, (int32_t)group, layer, sel, nsel, off, rows, pitch});
+        return tape_host(step, [&] {
+            return kvstage_sel_run(this, group, st, layer, sel, nsel, off, rows, pitch);
+        });
+    }
+    int tape_kv_stage_dense(const RadKVStream* st, int group, int64_t layer, const void* table,
+                            const void* used, int64_t n_seq, int64_t pitch, int64_t block_size,
+                            int64_t blocks) {
+        TapeStep step;
+        step.kind = kTapeKvStageDense;
+        step.a = (int32_t)rec_->kvsd.size();
+        rec_->kvsd.push_back(TapeKvStageDense{st, (int32_t)group, layer, table, used, n_seq, pitch,
+                                              block_size, blocks});
+        return tape_host(step, [&] {
+            return kvstage_dense_run(this, group, st, layer, table, used, n_seq, pitch,
+                                     block_size, blocks);
         });
     }
     /* This rank's device ordinal, for the calls that name a card rather than a stream. */
@@ -680,7 +712,8 @@ private:
                               kTapeXp = 4, kTapeXpMark = 5, kTapeXpStep = 6,
                               kTapeKvStage = 7, kTapeKvStageAfter = 8,
                               kTapeCtTable = 9,     /* the CPU tail's early refresh (cputail.cpp) */
-                              kTapeKvPromote = 10, kTapeKvWrite = 11 };
+                              kTapeKvPromote = 10, kTapeKvWrite = 11,
+                              kTapeKvStageSel = 12, kTapeKvStageDense = 13 };
     /* One window promotion: the arch's call, kept whole so a play runs it on the same buffers
      * with the same rows. The handles stay valid (the arena is declared once); the device
      * pointers behind them are re-resolved at every play. */
@@ -698,6 +731,24 @@ private:
         int64_t            layer = -1;
         const void*        slot = nullptr;
         int64_t            n_tok = 0, block_size = 0;
+    };
+    /* A cold stage's gather: the selection rows (block ids in, ids out) or the step's table.
+     * The operands stay valid for the tape's life (the arena is declared once); a replay re-reads
+     * them after the replayed advance produced them. */
+    struct TapeKvStageSel {
+        const RadKVStream* st = nullptr;
+        int32_t            group = -1;
+        int64_t            layer = -1;
+        rad_buf            sel = 0, nsel = 0;
+        int64_t            off = 0, rows = 0, pitch = 0;
+    };
+    struct TapeKvStageDense {
+        const RadKVStream* st = nullptr;
+        int32_t            group = -1;
+        int64_t            layer = -1;
+        const void*        table = nullptr;
+        const void*        used = nullptr;
+        int64_t            n_seq = 0, pitch = 0, block_size = 0, blocks = 0;
     };
     struct TapeXp {
         RadPrefetchNext next{};
@@ -731,6 +782,8 @@ private:
         std::vector<TapeXp> xp;
         std::vector<TapeKvPromote> kvp;
         std::vector<TapeKvWrite> kvw;
+        std::vector<TapeKvStageSel> kvss;
+        std::vector<TapeKvStageDense> kvsd;
         /* What the recording added to the Ctx's counters, and the bookkeeping it ended on. */
         int64_t  issues = 0, ar_calls = 0, ar_bytes = 0, stream_waits = 0, host_syncs = 0;
         LinkTraffic traffic;      /* what the recording added to the kernel library's count */

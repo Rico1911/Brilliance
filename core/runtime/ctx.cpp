@@ -1574,6 +1574,26 @@ int Ctx::play_pass(PassTape& t) {
             lane_ = l0;
             break;
         }
+        case kTapeKvStageSel: {
+            rc = flush_play();
+            if (rc < 0) break;
+            const TapeKvStageSel& p = t.kvss[(size_t)st.a];
+            lane_ = st.lane;
+            rc = kvstage_sel_run(this, p.group, p.st, p.layer, p.sel, p.nsel, p.off, p.rows,
+                                 p.pitch);
+            lane_ = l0;
+            break;
+        }
+        case kTapeKvStageDense: {
+            rc = flush_play();
+            if (rc < 0) break;
+            const TapeKvStageDense& p = t.kvsd[(size_t)st.a];
+            lane_ = st.lane;
+            rc = kvstage_dense_run(this, p.group, p.st, p.layer, p.table, p.used, p.n_seq, p.pitch,
+                                   p.block_size, p.blocks);
+            lane_ = l0;
+            break;
+        }
         }
         if (rc < 0) {
             if (step_status_ >= 0) step_status_ = rc;

@@ -1039,8 +1039,8 @@ inline void AttnGatedQ::step(RadCtx* c, const RadBatch* batch, bool own_ar,
      * n_seq x (1 + n_spec), on a context under qsa_exact_to. A ring that covers the context keeps
      * the dense path, where ids and slots coincide. */
     const RadKVStream* st = kvb ? kvb->stream : nullptr;
-    const int64_t st_blocks =
-        (st && st->block_bytes > 0) ? st->host_layer_stride / st->block_bytes : 0;
+    /* The id space, not the host stride: a physical window makes host_layer_stride the window. */
+    const int64_t st_blocks = st ? st->blocks : 0;
     const bool ring_addressed = st && st->slots > 0 && st_blocks > 0 && st->slots < st_blocks;
     const bool ring_bound = ring_addressed && !kv_stage_layer(c, kv, kvb, layer);
     const bool    sparse = qsa_sel && qsa_sequ &&
@@ -1068,7 +1068,20 @@ inline void AttnGatedQ::step(RadCtx* c, const RadBatch* batch, bool own_ar,
     const KVStreamLayer res_l = op_resolve ? kv_stream_layer(c, kv, layer, kvb) : KVStreamLayer{};
     auto resolve_sel = [&](int64_t off, int64_t rows) -> bool {
         if (by_table) return true;              /* never a streamed group (qsa_use) */
-        if (kv_stage_layer(c, kv, kvb, layer)) return true;
+        if (kv_stage_layer(c, kv, kvb, layer)) {
+            /* The stage reads at block-id identity, so the selection stays ids. A cold host
+             * window cannot hold the step's whole table, so gather only this launch's selection
+             * from the window into the stage (batched through the window). A whole-space mirror
+             * returns 0 here: the pass's stage copy already covers the layer. */
+            const int grc = rad_kv_stage_prefetch(c, kvb, layer, qsa_sel, qsa_nsel, off, rows,
+                                                  qsa_topk + 1);
+            if (grc < 0) {
+                rad_step_fail(c, "kv streaming: the prefill stage's selection could not be "
+                                 "gathered into the stage");
+                return false;
+            }
+            return true;
+        }
         if (!res_l.host || res_l.blocks <= 0 || res_l.slots <= 0 || rows <= 0) return true;
         /* A windowed mirror: promote this launch's selection on the host and upload this layer's
          * win entries before the device resolve runs. A host step on the pass's tape, so a replay
@@ -1151,7 +1164,17 @@ inline void AttnGatedQ::step(RadCtx* c, const RadBatch* batch, bool own_ar,
         if (ring_bound) {
             rad_step_fail(c, "kv streaming: a pass on the streamed group's ring has no selection "
                              "to resolve, so its block ids are not pool addresses");
+            return;
         } else if (kvb && kvb->stream) {
+            /* A dense step has no selection to resolve, so its whole table is the read set.
+             * A cold window gathers the table into the stage in window-sized batches; a
+             * whole-space mirror returns 0 and the pass's stage copy already covers it. */
+            const int drc = rad_kv_stage_dense(c, kvb, layer);
+            if (drc < 0) {
+                rad_step_fail(c, "kv streaming: the prefill stage's table could not be gathered "
+                                 "into the stage");
+                return;
+            }
             (void)kv_stage_layer(c, kv, kvb, layer);
         }
         /* A mixed step issues its attention once per band, as the GDN blocks do: one launch at

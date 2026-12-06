@@ -433,7 +433,8 @@ int KVStreamStore::promote_stage(RadStream rs, const RadKVStream* st, int64_t la
     if (rc == RAD_OK) rc = rad_stream_sync(rs);
     if (rc == RAD_OK) win_host->assign(hw, hw + g->blocks);
     rad_dev_free(hw, RAD_MEM_HOST_PINNED);
-    if (rc == RAD_OK && promoted > 0)
+    static const bool trace = std::getenv("RADIANCE_KV_STAGE_TRACE") != nullptr;
+    if (rc == RAD_OK && promoted > 0 && trace)
         RAD_INFO("kv cold: %lld stage promotions in layer %lld (gets %lld, fresh %lld, "
                  "demoted %lld)", (long long)promoted, (long long)layer, (long long)g->tier_gets,
                  (long long)g->fresh, (long long)g->demoted);

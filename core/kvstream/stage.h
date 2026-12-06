@@ -115,4 +115,15 @@ int kvpromote_run(Ctx* c, const RadKVStream* st, int64_t layer, rad_buf sel, rad
 int kvwrite_run(Ctx* c, const RadKVStream* st, int64_t layer, const void* slot_dev, int64_t n_tok,
                 int64_t block_size);
 
+/* A staged pass on a cold window fills its stage per attention launch, not whole: the selection
+ * rows (kvstage_sel_run) or the step's block table (kvstage_dense_run) are gathered from the
+ * window into the stage at block-id identity, promoted in batches no larger than half the window.
+ * Both are host steps, re-run by a recorded pass (Ctx::tape_kv_stage_sel / _dense). 0 for a
+ * whole-space mirror or a non-stage view, 1 when gathered, <0 on failure. */
+int kvstage_sel_run(Ctx* c, int group, const RadKVStream* st, int64_t layer, rad_buf sel,
+                    rad_buf nsel, int64_t off, int64_t rows, int64_t pitch);
+int kvstage_dense_run(Ctx* c, int group, const RadKVStream* st, int64_t layer, const void* table,
+                      const void* used, int64_t n_seq, int64_t pitch, int64_t block_size,
+                      int64_t blocks);
+
 }  /* namespace rad */

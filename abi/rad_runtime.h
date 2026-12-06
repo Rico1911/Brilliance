@@ -1047,6 +1047,18 @@ int             rad_kv_window_prefetch(RadCtx* c, const RadKVStream* st, int64_t
  * the group has no window. */
 int             rad_kv_window_write(RadCtx* c, const RadKVStream* st, int64_t layer,
                                     const void* slot, int64_t n_tok, int64_t block_size);
+/* B04: a staged pass on a cold window gathers one launch's read set from the window into the
+ * stage at block-id identity. `rad_kv_stage_prefetch` reads the selection rows [off, off + rows)
+ * (`pitch` wide); `rad_kv_stage_dense` reads the step's block table (`seqused` per sequence). The
+ * blocks are promoted in batches no larger than half the window, copied host -> stage, and the
+ * stream is synced between batches so the next promotion may reuse their rows. A host step on the
+ * pass's tape (Ctx::tape_kv_stage_sel / _dense), so a replay gathers again. Returns 0 for a
+ * whole-space mirror or a non-stage view, 1 when gathered, <0 on failure (fail the step: the
+ * attention must not read an ungathered stage). */
+int             rad_kv_stage_prefetch(RadCtx* c, const RadKVGroupBatch* kvb, int layer,
+                                       rad_buf sel, rad_buf nsel, int64_t off, int64_t rows,
+                                       int64_t pitch);
+int             rad_kv_stage_dense(RadCtx* c, const RadKVGroupBatch* kvb, int layer);
 /* Whether `st`'s group has a cold window open. A fused store that writes the whole-space identity
  * row must not be used then; the caller falls back to the windowed kv_store_streamed. */
 int             rad_kv_window_active(RadCtx* c, const RadKVStream* st);

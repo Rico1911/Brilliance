@@ -77,6 +77,9 @@ void kvstream_enter(Ctx* c, const RadBatch* b) {
          * every stream with a stage: bringup gives a stream whose ring covers its context no
          * mirror, no resolve and no stage. */
         if (was_stage != is_stage) {
+            if (trace_stage())
+                RAD_INFO("kv streaming: group %d maps reset (%s -> %s)", (int)b->kv[i].group,
+                         was_stage ? "stage" : "ring", is_stage ? "stage" : "ring");
             const RadKVStream* st = b->kv[i].stream;
             const int64_t bb     = st->block_bytes;
             /* The MAPS are the id space, not the host window: a physical window's layer stride
@@ -209,46 +212,11 @@ bool stage_src(Ctx* ctx, int group, const RadKVGroupBatch* kvb, int layer, Stage
     o->src.clear(); o->dst.clear(); o->len.clear();
     o->bytes = 0;
 
+    /* A cold window's host allocation is only the window: a whole-row copy would read past it.
+     * The pass gathers its read set per attention launch (kvstage_sel_run / kvstage_dense_run),
+     * so this whole-row path is only for a whole-space mirror. */
     KVStreamStore* store = KVStreamStore::find(st);
-    if (store && store->cold_window()) {
-        /* The host allocation is the window. Every block the step reads through its tables must
-         * be resident before the copy; then each block is gathered from win[block] into the
-         * stage's identity row. The same driver fixes a prefill after a decode: the resident row
-         * is refreshed by the promotion before it is copied. */
-        std::vector<int32_t> blocks;
-        if (b->stage_runs.empty()) {
-            for (int64_t i = 0; i < st->window_blocks; ++i) blocks.push_back((int32_t)i);
-        } else {
-            for (const KVStageRun& r : b->stage_runs) {
-                const int64_t first = r.off / bb, n = r.bytes / bb;
-                for (int64_t i = 0; i < n; ++i) {
-                    const int64_t id = first + i;
-                    if (id >= 0 && id < st->blocks) blocks.push_back((int32_t)id);
-                }
-            }
-        }
-        if (blocks.empty()) return false;
-        std::vector<int32_t> win;
-        const int prc = store->promote_stage(ctx->cur_stream(), st, li, blocks, &win);
-        if (prc < 0) {
-            rad_step_fail(ctx, "kv streaming: the prefill stage's read set could not be promoted "
-                               "into the window");
-            return false;
-        }
-        for (const int32_t id : blocks) {
-            const int32_t wr = (size_t)id < win.size() ? win[(size_t)id] : -1;
-            if (wr < 0 || wr >= st->window_blocks) {
-                rad_step_fail(ctx, "kv streaming: a stage block has no window row after promotion "
-                                   "(the window is smaller than the prefill's read set)");
-                return false;
-            }
-            o->src.push_back((uint64_t)(uintptr_t)(row + (int64_t)wr * bb));
-            o->dst.push_back((uint64_t)(uintptr_t)((uint8_t*)b->base + (int64_t)id * bb));
-            o->len.push_back((uint64_t)bb);
-            o->bytes += bb;
-        }
-        return o->bytes > 0;
-    }
+    if (store && store->cold_window()) return false;
 
     /* Whole-space mirror (stock): the ranges copy at identity. */
     int64_t end = b->bytes;
@@ -367,6 +335,85 @@ void count_stage(Ctx* c, int layer, int64_t bytes) {
         RAD_INFO("kv streaming: stage layer %d (%lld bytes)", layer, (long long)bytes);
 }
 
+/* A reusable pinned-host read buffer for the selection and the block table. */
+struct PinnedInts {
+    int32_t* p = nullptr;
+    int64_t  n = 0;
+    ~PinnedInts() { if (p) rad_dev_free(p, RAD_MEM_HOST_PINNED); }
+    int32_t* get(int64_t need) {
+        if (need <= 0) return nullptr;
+        if (need <= n) return p;
+        if (p) { rad_dev_free(p, RAD_MEM_HOST_PINNED); p = nullptr; n = 0; }
+        p = static_cast<int32_t*>(rad_dev_alloc(need * 4, RAD_MEM_HOST_PINNED));
+        if (p) n = need;
+        return p;
+    }
+};
+thread_local PinnedInts g_read_host, g_used_host;
+thread_local std::vector<int32_t> g_gather_seen;
+thread_local int32_t g_gather_epoch = 0;
+
+/* Promote `blocks` through the layer's window in batches no larger than half the window, and
+ * copy each block from its window row into the stage at block-id identity. The sync between
+ * batches is the ordering: the next promotion may take these rows for other blocks, so their
+ * bytes must have landed first. */
+int gather_blocks(Ctx* c, int group, const RadKVStream* st, int64_t layer,
+                  const std::vector<int32_t>& in) {
+    if (!c || !st || !st->win || in.empty()) return 0;
+    const KVPoolBinding* kb = c->kv_binding(group);
+    if (!kb || !kb->has_stage || kb->depth != 1) return 0;
+    KVStreamStore* store = KVStreamStore::find(st);
+    if (!store || !store->cold_window()) return 0;
+    const int64_t li = c->kv_layer_index(group, (int)layer);
+    if (li < 0) return RAD_E_INVAL;
+    const int64_t bb = st->block_bytes;
+    const int64_t wb = st->window_blocks > 0 ? st->window_blocks : st->blocks;
+    if (bb <= 0 || wb <= 0 || st->host_layer_stride <= 0 || !kb->base) return RAD_E_STATE;
+    int64_t cap = wb / 2;
+    if (cap < 1) cap = 1;
+
+    std::vector<int32_t> blocks;
+    blocks.reserve(in.size());
+    for (const int32_t b : in) {
+        if (b < 0) continue;
+        if (b >= st->blocks) return RAD_E_INVAL;
+        blocks.push_back(b);
+    }
+    if (blocks.empty()) return 0;
+    std::sort(blocks.begin(), blocks.end());
+    blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
+
+    const RadStream rs = c->cur_stream();
+    std::vector<int32_t> win;
+    std::vector<RadCopySeg> segs;
+    int64_t moved = 0;
+    for (size_t i = 0; i < blocks.size(); i += (size_t)cap) {
+        const size_t n = std::min<size_t>((size_t)cap, blocks.size() - i);
+        std::vector<int32_t> batch(blocks.begin() + (ptrdiff_t)i,
+                                   blocks.begin() + (ptrdiff_t)(i + n));
+        const int prc = store->promote_stage(rs, st, li, batch, &win);
+        if (prc < 0) return prc;
+        segs.clear();
+        segs.reserve(n);
+        for (const int32_t b : batch) {
+            const int32_t wr = (size_t)b < win.size() ? win[(size_t)b] : -1;
+            if (wr < 0 || wr >= wb) return RAD_E_STATE;
+            segs.push_back(RadCopySeg{
+                st->host + li * st->host_layer_stride + (int64_t)wr * bb,
+                static_cast<uint8_t*>(kb->base) + (int64_t)b * bb, bb});
+        }
+        /* One DMA list per batch; the fallback (no DMA queue) copies segment by segment. */
+        if (rad_memcpy_list_async(segs.data(), (int)segs.size(), 0, rs) < 0) {
+            for (const RadCopySeg& g : segs)
+                if (rad_memcpy_async(g.dst, g.src, g.bytes, rs) < 0) return RAD_E_STATE;
+        }
+        if (rad_stream_sync(rs) < 0) return RAD_E_STATE;
+        moved += (int64_t)n * bb;
+    }
+    count_stage(c, (int)layer, moved);
+    return 1;
+}
+
 /* While recording, a host tape step that re-runs the arm and the submit at every play. */
 int stage_issue_host(Ctx* c, int group, int layer, bool after) {
     if (c->recording())
@@ -383,6 +430,12 @@ static int kvstage_wait(Ctx* c, int group, const RadKVGroupBatch* kvb, int layer
     if (!c || !kvb || !kvb->stream) return 0;
     const KVPoolBinding* b = c->kv_binding(group);
     if (!b || !b->has_stage || b->depth != 1) return 0;
+    /* A cold window has no whole table to copy before the store: the stage is filled with this
+     * launch's selection after qsa_select (rad_kv_stage_prefetch). 1 keeps the store's
+     * stage-identity write, which puts this step's own tokens in the stage. */
+    if (KVStreamStore* store = KVStreamStore::find(kvb->stream);
+        store && store->cold_window())
+        return 1;
     if (layer == g_last_layer) return 1;
     return stage_issue_host(c, group, layer, false);
 }
@@ -394,6 +447,16 @@ static int kvstage_next(Ctx* c, int group, int layer) {
     if (!c) return 0;
     const KVPoolBinding* b = c->kv_binding(group);
     if (!b || !b->has_stage || b->depth != 1) return 0;
+    const RadBatch* btc = c->batch();
+    const RadKVGroupBatch* kvb = nullptr;
+    if (btc)
+        for (int i = 0; i < btc->n_kv_groups; ++i)
+            if ((int)btc->kv[i].group == group) { kvb = &btc->kv[i]; break; }
+    if (kvb && kvb->stream) {
+        if (KVStreamStore* store = KVStreamStore::find(kvb->stream);
+            store && store->cold_window())
+            return 0;
+    }
     return stage_issue_host(c, group, layer, true);
 }
 
@@ -407,6 +470,9 @@ int kvstage_run(Ctx* c, int group, int layer, bool after) {
     if (!kvb || !kvb->stream) return 0;
     const KVPoolBinding* kb = c->kv_binding(group);
     if (!kb || !kb->has_stage || kb->depth != 1) return 0;
+    if (KVStreamStore* store = KVStreamStore::find(kvb->stream);
+        store && store->cold_window())
+        return after ? 0 : 1;
 
     if (!after) {
         /* Make `layer`'s row whole. A pipelined list was handed over at the layer before; its
@@ -495,7 +561,129 @@ int kvstage_run(Ctx* c, int group, int layer, bool after) {
     return 0;
 }
 
+int kvstage_sel_run(Ctx* c, int group, const RadKVStream* st, int64_t layer, rad_buf sel,
+                    rad_buf nsel, int64_t off, int64_t rows, int64_t pitch) {
+    if (!c || !st || !st->win || rows <= 0 || pitch <= 0 || off < 0) return 0;
+    KVStreamStore* store = KVStreamStore::find(st);
+    if (!store || !store->cold_window()) return 0;
+    void* sp = c->buf_ptr(sel);
+    void* np = c->buf_ptr(nsel);
+    if (!sp || !np) return RAD_E_STATE;
+    const int64_t entries = rows * pitch;
+    int32_t* h = g_read_host.get(entries);
+    int32_t* hn = g_used_host.get(rows);
+    if (!h || !hn) return RAD_E_NOMEM;
+    const RadStream rs = c->cur_stream();
+    if (rad_memcpy_async(h, static_cast<int32_t*>(sp) + off * pitch, entries * 4, rs) < 0)
+        return RAD_E_STATE;
+    if (rad_memcpy_async(hn, static_cast<int32_t*>(np) + off, rows * 4, rs) < 0)
+        return RAD_E_STATE;
+    if (rad_stream_sync(rs) < 0) return RAD_E_STATE;
+
+    if ((size_t)st->blocks > g_gather_seen.size())
+        g_gather_seen.assign((size_t)st->blocks, 0);
+    if (++g_gather_epoch <= 0) {
+        std::fill(g_gather_seen.begin(), g_gather_seen.end(), 0);
+        g_gather_epoch = 1;
+    }
+    std::vector<int32_t> blocks;
+    for (int64_t q = 0; q < rows; ++q) {
+        int64_t n = hn[q];
+        if (n < 0) n = 0;
+        if (n > pitch) n = pitch;
+        const int32_t* row = h + q * pitch;
+        for (int64_t i = 0; i < n; ++i) {
+            const int32_t b = row[i];
+            if (b < 0) continue;
+            if (b >= st->blocks) return RAD_E_INVAL;
+            if (g_gather_seen[(size_t)b] == g_gather_epoch) continue;
+            g_gather_seen[(size_t)b] = g_gather_epoch;
+            blocks.push_back(b);
+        }
+    }
+    return gather_blocks(c, group, st, layer, blocks);
+}
+
+int kvstage_dense_run(Ctx* c, int group, const RadKVStream* st, int64_t layer, const void* table,
+                      const void* used, int64_t n_seq, int64_t pitch, int64_t block_size,
+                      int64_t blocks) {
+    if (!c || !st || !st->win || !table || !used || n_seq <= 0 || pitch <= 0 || block_size <= 0)
+        return 0;
+    KVStreamStore* store = KVStreamStore::find(st);
+    if (!store || !store->cold_window()) return 0;
+    const RadStream rs = c->cur_stream();
+    int32_t* hu = g_used_host.get(n_seq);
+    if (!hu) return RAD_E_NOMEM;
+    if (rad_memcpy_async(hu, used, n_seq * 4, rs) < 0) return RAD_E_STATE;
+    if (rad_stream_sync(rs) < 0) return RAD_E_STATE;
+    int64_t most = 0;
+    for (int64_t q = 0; q < n_seq; ++q) {
+        int64_t n = hu[q];
+        if (n < 0) n = 0;
+        const int64_t nb = (n + block_size - 1) / block_size;
+        if (nb > most) most = nb;
+    }
+    if (most > pitch) most = pitch;
+    if (most <= 0) return 0;
+    int32_t* h = g_read_host.get(n_seq * most);
+    if (!h) return RAD_E_NOMEM;
+    for (int64_t q = 0; q < n_seq; ++q) {
+        int64_t n = hu[q];
+        if (n < 0) n = 0;
+        int64_t nb = (n + block_size - 1) / block_size;
+        if (nb > most) nb = most;
+        if (nb > 0 &&
+            rad_memcpy_async(h + q * most,
+                             static_cast<const int32_t*>(table) + q * pitch, nb * 4, rs) < 0)
+            return RAD_E_STATE;
+    }
+    if (rad_stream_sync(rs) < 0) return RAD_E_STATE;
+    std::vector<int32_t> list;
+    for (int64_t q = 0; q < n_seq; ++q) {
+        int64_t n = hu[q];
+        if (n < 0) n = 0;
+        int64_t nb = (n + block_size - 1) / block_size;
+        if (nb > most) nb = most;
+        for (int64_t i = 0; i < nb; ++i) {
+            const int32_t b = h[q * most + i];
+            if (b >= 0) list.push_back(b);
+        }
+    }
+    (void)blocks;
+    return gather_blocks(c, group, st, layer, list);
+}
+
 }  /* namespace rad */
+
+extern "C" int rad_kv_stage_prefetch(RadCtx* c, const RadKVGroupBatch* kvb, int layer,
+                                     rad_buf sel, rad_buf nsel, int64_t off, int64_t rows,
+                                     int64_t pitch) {
+    using namespace rad;
+    if (!c || !kvb || !kvb->stream || !kvb->stream->win || rows <= 0 || pitch <= 0) return 0;
+    Ctx* cc = static_cast<Ctx*>(c);
+    /* A host step on the pass's tape: a replay submits the attention without re-entering the
+     * arch step, so the gather must run where the recording made it. */
+    if (cc->recording())
+        return cc->tape_kv_stage_sel(kvb->stream, (int)kvb->group, layer, sel, nsel, off, rows,
+                                     pitch);
+    return kvstage_sel_run(cc, (int)kvb->group, kvb->stream, layer, sel, nsel, off, rows, pitch);
+}
+
+extern "C" int rad_kv_stage_dense(RadCtx* c, const RadKVGroupBatch* kvb, int layer) {
+    using namespace rad;
+    if (!c || !kvb || !kvb->stream || !kvb->stream->win || !kvb->block_table || !kvb->seqused)
+        return 0;
+    const RadBatch* b = static_cast<Ctx*>(c)->batch();
+    if (!b || b->n_seq <= 0 || kvb->block_table_pitch <= 0 || kvb->block_size <= 0) return 0;
+    Ctx* cc = static_cast<Ctx*>(c);
+    if (cc->recording())
+        return cc->tape_kv_stage_dense(kvb->stream, (int)kvb->group, layer, kvb->block_table,
+                                       kvb->seqused, b->n_seq, kvb->block_table_pitch,
+                                       kvb->block_size, kvb->stream->blocks);
+    return kvstage_dense_run(cc, (int)kvb->group, kvb->stream, layer, kvb->block_table,
+                             kvb->seqused, b->n_seq, kvb->block_table_pitch, kvb->block_size,
+                             kvb->stream->blocks);
+}
 
 extern "C" int rad_kv_stage_layer(RadCtx* c, rad_kvgroup group, const RadKVGroupBatch* kvb,
                                   int layer) {
