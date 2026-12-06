@@ -463,6 +463,15 @@ extern "C" int rad_kv_window_prefetch(RadCtx* c, const RadKVStream* st, rad_buf 
     KVStreamStore* store = KVStreamStore::find(st);
     if (!store) return 0;
     Ctx* cc = static_cast<Ctx*>(c);
+    /* The handle comes from the arch's builder: a zero or all-ones handle is not a buffer and
+     * resolving it faults inside rad_buf_ptr. Report it once instead of crashing. */
+    if (sel == 0 || sel == 0xFFFFFFFFu || nsel == 0 || nsel == 0xFFFFFFFFu) {
+        static std::atomic<bool> once{false};
+        if (!once.exchange(true))
+            RAD_ERR("kv window prefetch: selection handle %u/%u is not a buffer",
+                    (unsigned)sel, (unsigned)nsel);
+        return 0;
+    }
     void* sp = cc->buf_ptr(sel);
     void* np = cc->buf_ptr(nsel);
     if (!sp || !np) return RAD_E_STATE;
