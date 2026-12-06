@@ -299,20 +299,24 @@ int vision_sidecar_encode(const std::vector<uint8_t>& img, int64_t n_embd, int64
     if (rc != RAD_OK) { std::remove(img_path.c_str()); return rc; }
     FILE* f = std::fopen(sve_path.c_str(), "rb");
     if (!f) { *why = "the worker wrote no .sve"; std::remove(img_path.c_str()); return RAD_E_IO; }
-    char magic[8] = {};
-    int32_t h = 0, w = 0, dim = 0;
-    const bool head_ok = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, "SVE1", 4) == 0 &&
-                         std::fread(&h, 4, 1, f) == 1 && std::fread(&w, 4, 1, f) == 1 &&
-                         std::fread(&dim, 4, 1, f) == 1;
-    if (!head_ok || h <= 0 || w <= 0 || dim <= 0 || (int64_t)dim != n_embd) {
+    /* The record is int32 {0x31455653 'SVE1', n_tokens, nx, ny, n_embd} then float32 rows, row i
+     * at x = i % nx, y = i / nx. nx is the column count, ny the row count: the engine's item is
+     * rows_h x rows_w, so nx -> gw and ny -> gh. (Reading the pair as h/w was invisible on square
+     * pictures and transposed every other one; V9, 1024x768, caught it.) */
+    int32_t magic = 0, n_tok = 0, nx = 0, ny = 0, dim = 0;
+    const bool head_ok = std::fread(&magic, 4, 1, f) == 1 && magic == 0x31455653 &&
+                         std::fread(&n_tok, 4, 1, f) == 1 && std::fread(&nx, 4, 1, f) == 1 &&
+                         std::fread(&ny, 4, 1, f) == 1 && std::fread(&dim, 4, 1, f) == 1;
+    if (!head_ok || nx <= 0 || ny <= 0 || dim <= 0 || n_tok != nx * ny ||
+        (int64_t)dim != n_embd) {
         std::fclose(f);
         std::remove(img_path.c_str());
-        *why = "the .sve header does not fit (h/w/dim " + std::to_string(h) + "/" +
-               std::to_string(w) + "/" + std::to_string(dim) + ", want dim " +
-               std::to_string((long long)n_embd) + ")";
+        *why = "the .sve header does not fit (n/nx/ny/dim " + std::to_string(n_tok) + "/" +
+               std::to_string(nx) + "/" + std::to_string(ny) + "/" + std::to_string(dim) +
+               ", want dim " + std::to_string((long long)n_embd) + ")";
         return RAD_E_FORMAT;
     }
-    const int64_t n = (int64_t)h * (int64_t)w;
+    const int64_t n = (int64_t)n_tok;
     std::vector<float> tmp_rows((size_t)(n * n_embd));
     const size_t got = std::fread(tmp_rows.data(), sizeof(float), tmp_rows.size(), f);
     std::fclose(f);
@@ -325,8 +329,8 @@ int vision_sidecar_encode(const std::vector<uint8_t>& img, int64_t n_embd, int64
     }
     rows->resize((size_t)(n * n_embd));
     for (size_t i = 0; i < tmp_rows.size(); ++i) (*rows)[i] = f32_to_bf16(tmp_rows[i]);
-    *gh = h;
-    *gw = w;
+    *gh = ny;
+    *gw = nx;
     return RAD_OK;
 }
 
