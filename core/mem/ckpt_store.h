@@ -171,6 +171,10 @@ private:
         int     active_restores = 0;   /* active acquire_restore()..finish_restore() holders */
         bool    doomed          = false;
         bool    write_failed    = false;
+        /* A staged save is being built (begin_save .. commit_save/abort_save): the slot's bytes
+         * are being written into a staging buffer, so it must neither be freed nor reaped nor
+         * staged twice (upstream PR #879). */
+        bool    save_building   = false;
     };
 
     struct EvPool {
