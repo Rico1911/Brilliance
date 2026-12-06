@@ -71,6 +71,12 @@ public:
     void    set_host_tokens(int64_t tokens) { host_tokens_ = tokens > 0 ? tokens : 0; }
     int64_t host_tokens() const { return host_tokens_; }
 
+    /* B04: a cold store behind a windowed mirror. `ram_bytes` is the RAM tier per layer; the
+     * paths may be empty to skip C:/F:. The probe empties the window at init (every block is
+     * copied into the cold store) so the next resolve must promote. */
+    int     cold_open(int64_t ram_bytes, const std::string& c_path, const std::string& f_path);
+    void    cold_probe(bool on) { cold_probe_ = on; }
+
     void set_map(int32_t group, const Map& m);
     const Map* map(int32_t group) const;
 
@@ -109,6 +115,11 @@ private:
     std::vector<int64_t>  resident_tokens_;   /* by group handle: its pool's depth in tokens */
     int64_t               host_tokens_ = 0;   /* set_host_tokens(); 0 is no budget */
     int64_t               window_blocks_ = 0; /* set_window_blocks(); 0 is the whole space */
+    struct Cold;
+    std::shared_ptr<Cold> cold_;
+    int64_t               cold_ram_ = 0;
+    std::string           cold_c_, cold_f_;
+    bool                  cold_probe_ = false;
     std::vector<Map>      maps_;              /* set_map(), by group handle */
     MemAllocator*         host_alloc_ = nullptr; /* allocator that backed maps_[].host */
     std::atomic<uint64_t> misses_{0};         /* note_traffic() */

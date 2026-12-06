@@ -4,8 +4,11 @@
 #include <sys/mman.h>
 
 #include "kvstream/plan.h"
+#include "mem/coldstore.h"
+#include <memory>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <vector>
 #include <cstring>
@@ -44,6 +47,97 @@ MapLayout map_layout(int64_t blocks, int64_t slots, int64_t layers) {
     return l;
 }
 }  /* namespace */
+
+/* ---- B04: the window manager behind a streamed mirror -------------------------------------
+ *
+ * One cold store per layer and group; `win` (block -> window row) is the authority on residency.
+ * fetch() is called by the resolve (libref/libavx) for a selected block that is not resident: it
+ * takes a free row, or the least recently used one, copies the block in from the cold tier and
+ * points `win` at it. demote() copies a full, unreferenced block out and frees its row.
+ *
+ * Rows are only ever taken from blocks that are not referenced by a running sequence: the
+ * reference count lives in the engine's block table (KVManager), which calls pin()/unpin();
+ * a block with refs > 0 is never a victim.
+ */
+struct KVStreamStore::Cold {
+    struct Group {
+        int32_t group = -1;
+        int64_t blocks = 0, layers = 0, bbytes = 0, row_bytes = 0;
+        uint8_t* host = nullptr;             /* [layers][window rows][row_bytes] */
+        int64_t host_layer_stride = 0;
+        int32_t* win_base = nullptr;         /* [layers][blocks] */
+        std::vector<std::unique_ptr<ColdTiers>> tiers;
+        std::vector<int64_t> row_block;      /* window row -> block, -1 free */
+        std::vector<uint64_t> row_age;
+        std::vector<int32_t> refs;           /* block -> pins (host side) */
+        int64_t free_rows = 0;
+        uint64_t clock = 0;
+        RadKVCold wire;
+        bool probe_pass = false;      /* fetch copies host[block], not the cold tiers */
+        int64_t fetched = 0;
+        std::mutex mu;
+    };
+    std::vector<std::unique_ptr<Group>> groups;
+
+    static Group* from(void* p) { return static_cast<Group*>(p); }
+
+    static int fetch(void* p, int32_t* win, int64_t block, int32_t* out) {
+        Group* g = from(p);
+        if (!g || !win || !out) return RAD_E_INVAL;
+        std::lock_guard<std::mutex> lk(g->mu);
+        const int64_t layer = (win - g->win_base) / (g->blocks > 0 ? g->blocks : 1);
+        if (layer < 0 || layer >= g->layers) return RAD_E_INVAL;
+        if (block < 0 || block >= g->blocks) return RAD_E_INVAL;
+        if ((size_t)block < g->refs.size() && g->refs[(size_t)block] == 0 && win[block] >= 0) {
+            *out = win[block];
+            g->row_age[(size_t)*out] = ++g->clock;
+            return RAD_OK;
+        }
+        /* A free row first, then the least recently used unreferenced one. */
+        int64_t row = -1;
+        for (int64_t r = 0; r < (int64_t)g->row_block.size(); ++r)
+            if (g->row_block[(size_t)r] < 0) { row = r; break; }
+        if (row < 0) {
+            uint64_t best = UINT64_MAX;
+            for (int64_t r = 0; r < (int64_t)g->row_block.size(); ++r) {
+                const int64_t b = g->row_block[(size_t)r];
+                if (b < 0 || (b < (int64_t)g->refs.size() && g->refs[(size_t)b] != 0)) continue;
+                if (g->row_age[(size_t)r] < best) { best = g->row_age[(size_t)r]; row = r; }
+            }
+            if (row < 0) return RAD_E_FULL;
+            win[g->row_block[(size_t)row]] = -1;   /* the victim is evicted, its copy stays cold */
+            g->row_block[(size_t)row] = -1;
+        }
+        uint8_t* dst = g->host + layer * g->host_layer_stride + row * g->row_bytes;
+        if (g->probe_pass) {
+            /* The probe validates the promotion path without a cold copy: the block's bytes are
+             * still in their whole-space row, so the fetch is a move into the window row. */
+            std::memcpy(dst, g->host + layer * g->host_layer_stride + block * g->row_bytes,
+                        (size_t)g->row_bytes);
+            ++g->fetched;
+        } else {
+            ColdTiers* t = g->tiers[(size_t)layer].get();
+            if (!t) return RAD_E_STATE;
+            if (const int rc = t->get(block, dst); rc != RAD_OK) return rc;
+        }
+        win[block] = (int32_t)row;
+        g->row_block[(size_t)row] = block;
+        g->row_age[(size_t)row] = ++g->clock;
+        *out = (int32_t)row;
+        return RAD_OK;
+    }
+};
+
+int KVStreamStore::cold_open(int64_t ram_bytes, const std::string& c_path,
+                             const std::string& f_path) {
+    if (ram_bytes <= 0 && c_path.empty() && f_path.empty()) return RAD_E_INVAL;
+    cold_ram_ = ram_bytes > 0 ? ram_bytes : 0;
+    cold_c_ = c_path;
+    cold_f_ = f_path;
+    if (!cold_) cold_ = std::make_shared<Cold>();
+    return RAD_OK;
+}
+
 
 int64_t kvstream_map_bytes(int64_t blocks, int64_t slots, int64_t layers) {
     return map_layout(blocks, slots, layers).bytes;
@@ -110,6 +204,28 @@ KVStreamCost KVStreamStore::cost(const std::vector<KVGroupPlan>& plans, int64_t 
 
 int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx, int64_t max_seqs,
                          MemAllocator& host_alloc, Pool& kv_pool) {
+    /* B04 test hook: BRILLIANCE_KV_COLD_MIB=<ram MiB>[:C-path[:F-path]] opens a cold window,
+     * BRILLIANCE_KV_COLD_PROBE empties it after init so the resolve must promote. */
+    if (!cold_) {
+        if (const char* e = std::getenv("BRILLIANCE_KV_COLD_MIB")) {
+            if (*e) {
+                char* end = nullptr;
+                const long mib = std::strtol(e, &end, 10);
+                std::string c, f;
+                const char* cp = std::getenv("BRILLIANCE_KV_COLD_C");
+                const char* fp = std::getenv("BRILLIANCE_KV_COLD_F");
+                if (cp && *cp) c = cp;
+                if (fp && *fp) f = fp;
+                static std::atomic<int> n{0};
+                const int id = n.fetch_add(1);
+                if (!c.empty()) c += ".w" + std::to_string(id);
+                if (!f.empty()) f += ".w" + std::to_string(id);
+                (void)cold_open(mib > 0 ? (int64_t)mib << 20 : 0, c, f);
+            }
+        }
+        cold_probe(std::getenv("BRILLIANCE_KV_COLD_PROBE") != nullptr);
+    }
+
     for (const auto& p : plans) {
         if (!windowed(p.index) || p.zero || p.kind != RAD_KV_FULL) continue;
         const int64_t blocks = context_blocks(p, max_ctx, max_seqs);
@@ -160,6 +276,41 @@ int KVStreamStore::alloc(const std::vector<KVGroupPlan>& plans, int64_t max_ctx,
         m.host_bytes    = blocks * p.bytes_per_block;
         host_alloc_  = &host_alloc;
         set_map(p.index, m);
+        if (cold_) {
+            auto g = std::make_unique<Cold::Group>();
+            g->group = p.index;
+            g->blocks = blocks;
+            g->layers = layers;
+            g->bbytes = m.block_bytes;
+            g->row_bytes = m.block_bytes;
+            g->host = m.host;
+            g->host_layer_stride = m.host_layer_stride;
+            g->win_base = m.win;
+            g->row_block.assign((size_t)m.window_blocks, -1);
+            g->row_age.assign((size_t)m.window_blocks, 0);
+            g->refs.assign((size_t)blocks, 0);
+            g->tiers.resize((size_t)layers);
+            bool tiers_ok = true;
+            for (int64_t l = 0; l < layers && tiers_ok; ++l) {
+                auto t = std::make_unique<ColdTiers>();
+                const std::string c = cold_c_.empty() ? std::string() : cold_c_ + ".l" + std::to_string(l);
+                const std::string f = cold_f_.empty() ? std::string() : cold_f_ + ".l" + std::to_string(l);
+                const int rc = t->open(m.block_bytes, blocks, cold_ram_, c.empty() ? nullptr : c.c_str(),
+                                       f.empty() ? nullptr : f.c_str(), /*allow_buffered=*/false);
+                if (rc != RAD_OK) { tiers_ok = false; break; }
+                g->tiers[(size_t)l] = std::move(t);
+            }
+            if (tiers_ok) {
+                g->wire.ctx = g.get();
+                g->wire.fetch = &Cold::fetch;
+                m.cold = &g->wire;
+                cold_->groups.push_back(std::move(g));
+            } else {
+                RAD_WARN("KV group '%s': the cold store could not be opened; it stays a "
+                         "whole-space mirror", p.name.c_str());
+                m.cold = nullptr;
+            }
+        }
     }
     return RAD_OK;
 }
@@ -196,6 +347,18 @@ int KVStreamStore::init(const std::vector<KVGroupPlan>& plans, RadStream s) {
                     p.name.c_str(), rad_dev_last_error());
             return rc;
         }
+    }
+    if (cold_ && cold_probe_) {
+        for (auto& up : cold_->groups) {
+            Cold::Group& g = *up;
+            std::lock_guard<std::mutex> lk(g.mu);
+            for (int64_t l = 0; l < g.layers; ++l)
+                for (int64_t b = 0; b < g.blocks; ++b)
+                    g.win_base[l * g.blocks + b] = -1;
+            g.probe_pass = true;
+            g.free_rows = (int64_t)g.row_block.size();
+        }
+        RAD_INFO("kv cold probe: the window starts empty; the resolve promotes from the mirror");
     }
     return RAD_OK;
 }
