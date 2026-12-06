@@ -38,6 +38,14 @@ class CheckpointStore {
 public:
     static constexpr int kDefaultStagingSlots = 2;
 
+    /* Brilliance research switch BRILLIANCE_CKPT_STAGING=<n> (1..8): the depth of the disk-backed
+     * store's pinned staging ring, default kDefaultStagingSlots. A deeper ring lets a long prefill
+     * commit its snapshots instead of dropping them under staging backpressure (the log's
+     * "disk checkpoint staging ring busy ... checkpoint not committed"), which is what a
+     * prefix-cache-save across a restart needs. Read once per process; the memory planner charges
+     * the same depth. */
+    static int staging_slots_config();
+
     struct SaveHandle {
         int32_t buf_idx = -1;
         int32_t slot    = -1;

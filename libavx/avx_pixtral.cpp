@@ -3,6 +3,8 @@
 #include "avx_vec.h"
 #include "avx_common.h"
 
+#include <algorithm>
+
 #include "rad_yarn.h"
 
 using namespace avx;

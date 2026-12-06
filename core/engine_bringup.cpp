@@ -2871,7 +2871,8 @@ int Engine::plan() {
         const int64_t ck_store =
             !cfg_.prefix_cache || ck_slot <= 0 || ck_n == 0 ? 0
             : !cfg_.checkpoint_dir.empty()
-                ? std::min(CheckpointStore::staging_bytes_for(ck_slot), ck_cap)
+                ? std::min(CheckpointStore::staging_bytes_for(
+                               ck_slot, CheckpointStore::staging_slots_config()), ck_cap)
             : ck_n > ck_cap / ck_slot ? ck_cap : ck_slot * ck_n;
         /* A prefill end's handoff pool is pinned in configure_kv too: its blocks, and a snapshot
          * for each parcel it may have out (docs/DISAGG.md). */
@@ -6076,15 +6077,16 @@ int Engine::size_checkpoint_store(int64_t slot, const char* what, const std::str
     };
     int64_t room = room_with(margin, &limit);
     if (!cfg_.checkpoint_dir.empty()) {
-        /* Disk-backed checkpoint store: only the 2-slot pinned staging ring counts against
-         * lockable_bytes / amdgpu_pin_cap; the N slots themselves live in the sparse backing file
-         * on disk. */
-        const int64_t stage_bytes = CheckpointStore::staging_bytes_for(slot);
+        /* Disk-backed checkpoint store: only the pinned staging ring (2 slots by default,
+         * BRILLIANCE_CKPT_STAGING) counts against lockable_bytes / amdgpu_pin_cap; the N slots
+         * themselves live in the sparse backing file on disk. */
+        const int64_t stage_bytes =
+            CheckpointStore::staging_bytes_for(slot, CheckpointStore::staging_slots_config());
         if (const int64_t keep = host_reserve_for_floor(stage_bytes, room, margin); keep < margin) {
             const int64_t wider = room_with(keep, &limit);
             gave_way = fmt("; the host reserve gave back %s of its %s for the %d-slot staging ring, "
                            "holding %s", humanb(margin - keep).c_str(), humanb(asked).c_str(),
-                           CheckpointStore::kDefaultStagingSlots, humanb(keep).c_str());
+                           CheckpointStore::staging_slots_config(), humanb(keep).c_str());
             room = wider;
         }
         if (room < stage_bytes) {
@@ -6248,7 +6250,8 @@ int Engine::configure_kv() {
             for (auto& r : ranks_) slot += r->kv.checkpoint_bytes();
             still += cfg_.checkpoint_dir.empty()
                          ? slot * cfg_.checkpoint_slots
-                         : CheckpointStore::staging_bytes_for(slot);
+                         : CheckpointStore::staging_bytes_for(
+                               slot, CheckpointStore::staging_slots_config());
         }
         RAD_TRY(kvstream_host_gate(stream_host, (int)ranks_.size(), still, host_headroom_bytes()));
     }
@@ -6355,7 +6358,8 @@ int Engine::configure_kv() {
             if (!cfg_.checkpoint_dir.empty()) {
                 const int64_t stride = align_up(slot, DirectFile::alignment());
                 const bool sized = n <= INT64_MAX / stride;
-                const int64_t stage_bytes = CheckpointStore::staging_bytes_for(slot);
+                const int64_t stage_bytes =
+                    CheckpointStore::staging_bytes_for(slot, CheckpointStore::staging_slots_config());
                 auto refuse_disk = [&](const std::string& reason, int err = RAD_E_NOMEM) {
                     RAD_ERR("checkpoint slots: %lld %s snapshot(s)%s of %s in %s (%s on disk, "
                             "%s pinned staging): %s", (long long)n, what,
@@ -6374,7 +6378,7 @@ int Engine::configure_kv() {
                     return refuse_disk("staging ring does not fit in pinned host memory: " + why);
                 const bool force_buffered = cfg_.checkpoint_io == "buffered";
                 const int drc = ck_store_.open_disk(cfg_.checkpoint_dir.c_str(), slot, n,
-                                                    CheckpointStore::kDefaultStagingSlots,
+                                                    CheckpointStore::staging_slots_config(),
                                                     /*allow_buffered=*/true, force_buffered);
                 if (drc != RAD_OK)
                     return refuse_disk(std::string("could not open disk checkpoint store: ") +

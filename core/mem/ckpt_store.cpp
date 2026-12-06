@@ -9,6 +9,7 @@
 #include <climits>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -81,6 +82,19 @@ void sweep_stale_ckpt_files(const char* dir) {
 }  /* namespace */
 
 CheckpointStore::~CheckpointStore() { close(); }
+
+int CheckpointStore::staging_slots_config() {
+    static const int n = [] {
+        int v = kDefaultStagingSlots;
+        if (const char* e = std::getenv("BRILLIANCE_CKPT_STAGING")) {
+            char* end = nullptr;
+            const long x = std::strtol(e, &end, 10);
+            if (end && end != e && !*end && x >= 1 && x <= 8) v = (int)x;
+        }
+        return v;
+    }();
+    return n;
+}
 
 int64_t CheckpointStore::staging_bytes_for(int64_t slot_bytes, int staging_slots) {
     if (slot_bytes <= 0 || staging_slots <= 0) return 0;

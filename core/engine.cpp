@@ -671,7 +671,7 @@ int Engine::repin_host_spare(std::string* why) {
     const int rc = cfg_.checkpoint_dir.empty()
                        ? ck_store_.open(ck_slot_, ck_cap_)
                        : ck_store_.open_disk(cfg_.checkpoint_dir.c_str(), ck_slot_, ck_slots_,
-                                             CheckpointStore::kDefaultStagingSlots,
+                                             CheckpointStore::staging_slots_config(),
                                              /*allow_buffered=*/true, force_buffered);
     if (rc != RAD_OK) {
         *why = cfg_.checkpoint_dir.empty()
