@@ -21,6 +21,10 @@ namespace mm {
 /* True when BRILLIANCE_VISION_SIDECAR and BRILLIANCE_VISION_MMPROJ name existing files. */
 bool vision_sidecar_enabled();
 
+/* Asks a running encode to give up (engine shutdown): the pump's thread joins promptly instead
+ * of waiting out an image's deadline. The worker is restarted on the next picture. */
+void vision_sidecar_abort();
+
 /* One line for the startup report: the worker and the pass limit, or why it is off. */
 std::string vision_sidecar_status();
 

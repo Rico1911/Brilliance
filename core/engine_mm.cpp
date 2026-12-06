@@ -101,45 +101,28 @@ int Engine::run_encodes() {
     }
 
     /* External vision encoder (BRILLIANCE_VISION_SIDECAR): the program declares the media path but
-     * no tower, so every picture that arrived as bytes is encoded here, before the scheduler needs
-     * its rows. A failure is reported and fails the run -- silently falling back to a tower this
-     * program does not have would corrupt the prompt. Audio and already-decoded frames (a video
-     * keyframe) stay on the native path, which needs a tower this program has none of. */
+     * no tower. Pictures are handed to the pump, which encodes them on its own thread: the step
+     * loop keeps serving text meanwhile, the scheduler holds each picture's request back until its
+     * item is marked encoded (Scheduler::media_ready), and a worker failure fails that request
+     * alone. Audio and already-decoded frames (a video keyframe) stay on the native path, which
+     * needs a tower this program has none of. */
     if (mm::vision_sidecar_enabled()) {
-        for (auto& ip : items) {
-            mm::Item& it = *ip;
-            if (it.encoded || it.src.empty() || it.kind == mm::Kind::Audio) continue;
-            std::vector<uint16_t> rows;
-            int32_t gh = 0, gw = 0;
-            std::string why;
-            const int64_t n_embd = prog.meta.n_embd;
+        std::vector<std::shared_ptr<mm::Item>> ext;
+        for (auto& ip : items)
+            if (!ip->encoded && !ip->src.empty() && ip->kind != mm::Kind::Audio) ext.push_back(ip);
+        if (!ext.empty()) {
             const int64_t merge = prog.encoder.merge > 0 ? prog.encoder.merge : 4;
             const int64_t tok_cap = prog.encoder.max_patches > 0
                                         ? prog.encoder.max_patches / merge
                                         : 16384;
-            const int rc = mm::vision_sidecar_encode(it.src, n_embd, tok_cap, &rows, &gh, &gw, &why);
-            if (rc != RAD_OK) {
-                RAD_ERR("external vision encoder: %s", why.c_str());
+            vis_pump_start();
+            if (const int rc = vis_pump_push(std::move(ext), prog.meta.n_embd, tok_cap); rc < 0)
                 return rc;
-            }
-            const int64_t n_rows = it.row_at(it.n_seg);
-            if ((int64_t)gh * (int64_t)gw != n_rows || gh != it.rows_h || gw != it.rows_w) {
-                RAD_ERR("external vision encoder: the worker's %dx%d grid does not match this "
-                        "item's %dx%d (%lld rows)", gh, gw, it.rows_h, it.rows_w,
-                        (long long)n_rows);
-                return RAD_E_FORMAT;
-            }
-            /* The item's `expand` is family-specific (Qwen-VL adds the image-start/end tokens
-             * around the rows), so the invariant is the grid: rows_h x rows_w == the worker's
-             * h x w, checked above. `embd` is exactly the encoder's rows. */
-            it.embd = std::move(rows);
-            it.encoded = true;
-            it.pixels.clear();
-            it.pixels.shrink_to_fit();
-            it.src.clear();
-            it.src.shrink_to_fit();
-            RAD_DEBUG("external vision encoder: %dx%d rows for item %016llx", gh, gw,
-                      (unsigned long long)it.key_lo);
+            /* The pump owns the encode now; the step loop returns to texting while the worker runs
+             * and admission keeps each picture's request back until its item is marked encoded
+             * (Scheduler::media_ready). Nothing here may fall through to the native passes: this
+             * program has no tower to run them. */
+            return RAD_OK;
         }
     }
 
@@ -385,6 +368,125 @@ int Engine::run_encodes() {
                           std::chrono::steady_clock::now() - t0).count();
     RAD_DEBUG("encoder: %zu item(s) encoded in %.1f ms", items.size(), ms);
     return RAD_OK;
+}
+
+/* ---- the external vision encoder's pump (see Engine::VisionPump in engine.h) -------------------
+ *
+ * One thread and one worker process per engine. A picture is pushed here by run_encodes and encoded
+ * off the step path: the scheduler holds its request back (Scheduler::media_ready) until the item
+ * is marked encoded, and every other request keeps stepping. The rows are installed exactly where a
+ * native pass would put them, and a failure fails only the request whose media it was. */
+struct Engine::VisionPump {
+    Engine* e = nullptr;
+    std::mutex mu;
+    std::condition_variable cv, done_cv;
+    std::deque<std::shared_ptr<mm::Item>> q;
+    std::atomic<int64_t> inflight{0};
+    bool stop = false;
+    int64_t n_embd = 0, tok_cap = 0;
+    std::thread thr;
+
+    explicit VisionPump(Engine* en) : e(en) {}
+
+    void push(std::vector<std::shared_ptr<mm::Item>> items, int64_t embd, int64_t cap) {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            n_embd = embd;
+            tok_cap = cap;
+            for (auto& it : items) {
+                q.push_back(std::move(it));
+                inflight.fetch_add(1, std::memory_order_acq_rel);
+            }
+        }
+        cv.notify_all();
+    }
+
+    void loop() {
+        for (;;) {
+            std::shared_ptr<mm::Item> it;
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                cv.wait(lk, [&] { return stop || !q.empty(); });
+                if (q.empty()) {
+                    if (stop) return;
+                    continue;
+                }
+                it = std::move(q.front());
+                q.pop_front();
+            }
+            mm::Item& x = *it;
+            int64_t done_patches = 0;
+            if (!x.encoded && !x.src.empty()) {
+                std::vector<uint16_t> rows;
+                int32_t gh = 0, gw = 0;
+                std::string why;
+                const int rc = mm::vision_sidecar_encode(x.src, n_embd, tok_cap, &rows, &gh, &gw,
+                                                         &why);
+                if (rc == RAD_OK) {
+                    const int64_t n_rows = x.row_at(x.n_seg);
+                    if ((int64_t)gh * (int64_t)gw == n_rows && gh == x.rows_h && gw == x.rows_w) {
+                        x.embd = std::move(rows);
+                        x.pixels.clear();
+                        x.pixels.shrink_to_fit();
+                        x.src.clear();
+                        x.src.shrink_to_fit();
+                        /* The flag goes last and under the scheduler's lock: a step admitting
+                         * this request now finds every row in place. */
+                        e->sched_.media_encoded(&x);
+                        done_patches = (int64_t)gh * (int64_t)gw;
+                        RAD_DEBUG("external vision encoder: %dx%d rows for item %016llx", gh, gw,
+                                  (unsigned long long)x.key_lo);
+                    } else {
+                        RAD_ERR("external vision encoder: the worker's %dx%d grid does not match "
+                                "the item's %dx%d (%lld rows)", gh, gw, x.rows_h, x.rows_w,
+                                (long long)n_rows);
+                        e->sched_.fail_media(&x, "the external vision encoder's grid does not "
+                                                 "match this picture");
+                    }
+                } else {
+                    RAD_ERR("external vision encoder: %s", why.c_str());
+                    e->sched_.fail_media(&x, why.c_str());
+                }
+            }
+            /* The run take_encodes began ends when its last item does, whichever way it ended. */
+            e->sched_.encodes_one_done(done_patches);
+            if (inflight.fetch_sub(1, std::memory_order_acq_rel) == 1) done_cv.notify_all();
+        }
+    }
+
+    void drain() {
+        std::unique_lock<std::mutex> lk(mu);
+        done_cv.wait(lk, [&] { return inflight.load(std::memory_order_acquire) == 0; });
+    }
+};
+
+void Engine::vis_pump_start() {
+    if (!vis_pump_) vis_pump_ = std::make_shared<VisionPump>(this);
+    if (!vis_pump_->thr.joinable())
+        vis_pump_->thr = std::thread([p = vis_pump_.get()] { p->loop(); });
+}
+
+int Engine::vis_pump_push(std::vector<std::shared_ptr<mm::Item>> items, int64_t n_embd,
+                          int64_t tok_cap) {
+    if (!vis_pump_) return RAD_E_STATE;
+    vis_pump_->push(std::move(items), n_embd, tok_cap);
+    return RAD_OK;
+}
+
+void Engine::vis_pump_stop() {
+    if (!vis_pump_) return;
+    if (vis_pump_->thr.joinable()) {
+        {
+            std::lock_guard<std::mutex> lk(vis_pump_->mu);
+            vis_pump_->stop = true;
+        }
+        vis_pump_->cv.notify_all();
+        /* A real encode may be running (a 4096 px pass takes ~40 s); the destructor must not wait
+         * it out. The abort makes the worker call fail within a poll and the thread joins. */
+        mm::vision_sidecar_abort();
+        vis_pump_->thr.join();
+    }
+    vis_pump_.reset();
 }
 
 }  /* namespace rad */

@@ -286,6 +286,14 @@ public:
      * group's resolve latched overflow, so their selection tables no longer address the pool
      * (docs/KV-STREAMING.md §3.4). */
     int      fail_prefilling(const char* why);
+    /* Fails the one request whose media holds `item`, with `why` for the client: an external
+     * vision encoder could not produce its rows (core/mm/sidecar.h). Every other request keeps
+     * running; RAD_E_NOTFOUND when no queued or running request names the item (already cancelled). */
+    int      fail_media(const mm::Item* item, const char* why);
+    /* The external encoder finished `item`: its rows are installed, so admission may take the
+     * request. Under mu_, which media_ready() reads `encoded` under, so no step ever admits a
+     * picture whose rows are still being written. */
+    void     media_encoded(mm::Item* item);
     /* Whether the request is still admitted and Running, read under the lock. */
     bool     running(uint64_t id) const;
     /* What the step just committed left for `seq`, copied by commit under the lock. False when
@@ -433,6 +441,9 @@ public:
     /* The end of the run take_encodes began: its items and patches are added to the counters
      * with the time since it began (SchedMetrics::encode_items). */
     void     encodes_done(int64_t items, int64_t patches);
+    /* One item of such a run finished on the pump thread: its patches are added and the run ends
+     * when its last item does. Encodes run off the step path now, so the batch is not one call. */
+    void     encodes_one_done(int64_t patches);
     /* An encoder pass over whole segments; see BatchBuilder::build_encoder. */
     const RadBatch* build_encoder(const std::vector<BatchBuilder::EncoderPart>& parts, int step,
                                   const RadEncoderDecl& enc) {

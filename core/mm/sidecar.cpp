@@ -1,12 +1,20 @@
-/* sidecar.cpp -- the external vision encoder (see sidecar.h). Windows: CreateProcessW with the
- * command file as stdin and a log file as stdout/stderr, so no shell quoting is involved. */
+/* sidecar.cpp -- the external vision encoder (see sidecar.h).
+ *
+ * Windows: one worker process kept alive for the engine's lifetime (start + warmup once), spoken to
+ * through two pipes: `ENC <image> <out.sve>` in, one `OK|ERR ...` line out. The image is the
+ * request's own bytes written to the temp directory; the worker writes the SVE1 result there.
+ * A worker that died or that misses its deadline is restarted on the next picture; a restart that
+ * fails is reported to the caller (the engine decides what to do with the request).
+ */
 #include "mm/sidecar.h"
 
 #include "rad_internal.h"
 
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -19,9 +27,14 @@ namespace mm {
 
 namespace {
 
+/* Set by vision_sidecar_abort(): a shutdown must not wait out an encode's whole deadline (the
+ * worker may be in a multi-second pass). read_line checks it on every poll and fails the encode,
+ * so the pump's thread joins promptly and the destructor does not hang. */
+std::atomic<bool> g_abort{false};
+
 struct Cfg {
     std::string exe, mmproj;
-    int64_t max_tokens = 16384;
+    int64_t max_tokens = 16384;   /* a hint for the report; the encode passes the caller's limit */
     int     gpu = 1;
     int     timeout_s = 600;
     bool    ok = false;
@@ -68,16 +81,6 @@ uint16_t f32_to_bf16(float f) {
     return (uint16_t)(u >> 16);
 }
 
-#if defined(_WIN32)
-std::wstring widen(const std::string& s) {
-    if (s.empty()) return std::wstring();
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
-    std::wstring w((size_t)n, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), w.data(), n);
-    return w;
-}
-#endif
-
 const char* extension_of(const std::vector<uint8_t>& b) {
     if (b.size() > 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return ".png";
     if (b.size() > 3 && b[0] == 0xFF && b[1] == 0xD8) return ".jpg";
@@ -87,72 +90,174 @@ const char* extension_of(const std::vector<uint8_t>& b) {
     return ".img";
 }
 
-int run_worker(const std::string& img_path, const std::string& sve_path, const std::string& dir,
-               int64_t max_tokens, std::string* why) {
 #if defined(_WIN32)
-    const std::string cmd_path = dir + "\\enc.txt";
-    const std::string log_path = dir + "\\worker.log";
-    {
-        FILE* f = std::fopen(cmd_path.c_str(), "wb");
-        if (!f) { *why = "cannot write the command file"; return RAD_E_IO; }
-        std::fprintf(f, "ENC %s %s\nQUIT\n", img_path.c_str(), sve_path.c_str());
-        std::fclose(f);
+std::wstring widen(const std::string& s) {
+    if (s.empty()) return std::wstring();
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), w.data(), n);
+    return w;
+}
+
+/* The persistent worker: one process, two pipes, one lock. Every call restarts it if it is not
+ * running (a crash, a timeout) so a dead worker costs one picture, not the server. */
+struct Worker {
+    std::mutex mu;
+    HANDLE in_w = nullptr;    /* parent writes the commands here */
+    HANDLE out_r = nullptr;   /* parent reads the answers here */
+    HANDLE proc = nullptr;
+    std::string pending;      /* bytes read but not yet a line */
+    bool started = false;
+    int64_t running_tokens = 0;   /* the --max-tokens this process was started with */
+    std::string why;
+
+    ~Worker() { stop(); }
+
+    void stop() {
+        if (in_w) {
+            DWORD wrote = 0;
+            (void)WriteFile(in_w, "QUIT\n", 5, &wrote, nullptr);
+        }
+        if (proc) {
+            if (WaitForSingleObject(proc, 5000) != WAIT_OBJECT_0) TerminateProcess(proc, 0);
+            CloseHandle(proc);
+            proc = nullptr;
+        }
+        if (in_w) { CloseHandle(in_w); in_w = nullptr; }
+        if (out_r) { CloseHandle(out_r); out_r = nullptr; }
+        pending.clear();
+        started = false;
     }
-    SECURITY_ATTRIBUTES sa{ sizeof sa, nullptr, TRUE };
-    HANDLE hin = CreateFileW(widen(cmd_path).c_str(), GENERIC_READ, FILE_SHARE_READ, &sa,
-                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    HANDLE hout = CreateFileW(widen(log_path).c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (hin == INVALID_HANDLE_VALUE || hout == INVALID_HANDLE_VALUE) {
-        if (hin != INVALID_HANDLE_VALUE) CloseHandle(hin);
-        if (hout != INVALID_HANDLE_VALUE) CloseHandle(hout);
-        *why = "cannot open the worker's stdin/stdout files";
-        return RAD_E_IO;
-    }
-    std::wstring cmd = L"\"" + widen(cfg().exe) + L"\" --mmproj \"" + widen(cfg().mmproj) +
-                       L"\" --model x" + (cfg().gpu ? L" --gpu" : L"") + L" --max-tokens " +
-                       std::to_wstring((long long)max_tokens);
-    std::vector<wchar_t> mutable_cmd(cmd.begin(), cmd.end());
-    mutable_cmd.push_back(L'\0');
-    STARTUPINFOW si{};
-    si.cb = sizeof si;
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = hin;
-    si.hStdOutput = hout;
-    si.hStdError = hout;
-    PROCESS_INFORMATION pi{};
-    const BOOL started = CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE,
+
+    bool start(int64_t max_tokens) {
+        stop();
+        SECURITY_ATTRIBUTES sa{ sizeof sa, nullptr, TRUE };
+        HANDLE in_r = nullptr, out_w = nullptr;
+        if (!CreatePipe(&in_r, &in_w, &sa, 1 << 16) || !CreatePipe(&out_r, &out_w, &sa, 1 << 16)) {
+            why = "CreatePipe failed";
+            stop();
+            return false;
+        }
+        /* The child inherits its ends; the parent's copies of those must not. */
+        SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+        std::wstring cmd = L"\"" + widen(cfg().exe) + L"\" --mmproj \"" + widen(cfg().mmproj) +
+                           L"\" --model x" + (cfg().gpu ? L" --gpu" : L"") + L" --max-tokens " +
+                           std::to_wstring((long long)(max_tokens > 0 ? max_tokens : cfg().max_tokens));
+        std::vector<wchar_t> mut(cmd.begin(), cmd.end());
+        mut.push_back(L'\0');
+        STARTUPINFOW si{};
+        si.cb = sizeof si;
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = in_r;
+        si.hStdOutput = out_w;
+        si.hStdError = out_w;
+        PROCESS_INFORMATION pi{};
+        const BOOL okp = CreateProcessW(nullptr, mut.data(), nullptr, nullptr, TRUE,
                                         CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(hin);
-    CloseHandle(hout);
-    if (!started) {
-        *why = "CreateProcessW failed for the sidecar";
+        CloseHandle(in_r);
+        CloseHandle(out_w);
+        if (!okp) {
+            why = "CreateProcessW failed for the sidecar";
+            stop();
+            return false;
+        }
+        CloseHandle(pi.hThread);
+        proc = pi.hProcess;
+        /* The reader prints `READY <dim> <tower>` once the tower is loaded and warmed up; anything
+         * before it is its own banner (it names the tower and the device), which is not an error. */
+        std::string line;
+        bool ready = false;
+        for (int i = 0; i < 64 && !ready; ++i) {
+            if (!read_line(&line, 120000)) {
+                why = "the sidecar did not become ready: " + why;
+                stop();
+                return false;
+            }
+            ready = line.compare(0, 5, "READY") == 0;
+        }
+        if (!ready) {
+            why = "the sidecar never printed READY";
+            stop();
+            return false;
+        }
+        started = true;
+        running_tokens = max_tokens > 0 ? max_tokens : cfg().max_tokens;
+        g_abort.store(false, std::memory_order_release);
+        return true;
+    }
+
+    /* One line from the worker, waiting up to `timeout_ms`; a dead worker reads as a failure. */
+    bool read_line(std::string* out, int timeout_ms) {
+        const DWORD deadline = GetTickCount() + (DWORD)timeout_ms;
+        for (;;) {
+            if (g_abort.load(std::memory_order_acquire)) { why = "aborted at shutdown"; return false; }
+            const size_t nl = pending.find('\n');
+            if (nl != std::string::npos) {
+                *out = pending.substr(0, nl);
+                if (!out->empty() && (*out)[out->size() - 1] == '\r') out->pop_back();
+                pending.erase(0, nl + 1);
+                return true;
+            }
+            DWORD avail = 0;
+            if (!PeekNamedPipe(out_r, nullptr, 0, nullptr, &avail, nullptr)) {
+                why = "the sidecar's output pipe closed";
+                return false;
+            }
+            if (avail == 0) {
+                if (GetTickCount() > deadline) { why = "the sidecar timed out"; return false; }
+                Sleep(1);
+                continue;
+            }
+            char buf[4096];
+            DWORD got = 0;
+            if (!ReadFile(out_r, buf, (DWORD)std::min<size_t>(sizeof buf, avail), &got, nullptr) || !got) {
+                why = "the sidecar's output could not be read";
+                return false;
+            }
+            pending.append(buf, got);
+        }
+    }
+
+    /* Sends one ENC and waits for its OK; restarts the worker once if it was not running. */
+    int encode(const std::string& img, const std::string& sve, int64_t max_tokens, std::string* err) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (started && max_tokens > 0 && running_tokens != max_tokens) stop();
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (!started && !start(max_tokens)) { *err = why; continue; }
+            std::string cmd = "ENC " + img + " " + sve + "\n";
+            DWORD wrote = 0;
+            if (!WriteFile(in_w, cmd.data(), (DWORD)cmd.size(), &wrote, nullptr) || wrote != cmd.size()) {
+                why = "the sidecar's input pipe closed";
+                stop();
+                continue;
+            }
+            std::string line;
+            if (!read_line(&line, cfg().timeout_s * 1000)) {
+                *err = why;
+                stop();
+                continue;
+            }
+            if (line.compare(0, 2, "OK") == 0) return RAD_OK;
+            /* An ERR line is the worker's own refusal of this picture: do not restart it. */
+            *err = "the sidecar refused the picture: " + line;
+            return RAD_E_FORMAT;
+        }
+        *err = why;
         return RAD_E_IO;
     }
-    const DWORD waited = WaitForSingleObject(pi.hProcess, (DWORD)cfg().timeout_s * 1000u);
-    DWORD code = 0;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    if (waited != WAIT_OBJECT_0) {
-        *why = "the sidecar timed out";
-        return RAD_E_CANCELLED;
-    }
-    if (code != 0) {
-        *why = "the sidecar exited with " + std::to_string((long long)code);
-        return RAD_E_STATE;
-    }
-    return RAD_OK;
-#else
-    (void)img_path; (void)sve_path; (void)dir;
-    *why = "the external vision encoder is Windows-only in this checkout";
-    return RAD_E_UNSUPPORTED;
-#endif
+};
+
+Worker& worker() {
+    static Worker w;
+    return w;
 }
 
 }  // namespace
 
 bool vision_sidecar_enabled() { return cfg().ok; }
+
+void vision_sidecar_abort() { g_abort.store(true, std::memory_order_release); }
 
 int64_t vision_sidecar_max_tokens() { return cfg().max_tokens; }
 
@@ -170,7 +275,6 @@ int vision_sidecar_encode(const std::vector<uint8_t>& img, int64_t n_embd, int64
     if (!c.ok) { *why = c.why; return RAD_E_UNSUPPORTED; }
     if (img.empty()) { *why = "the item carries no image bytes"; return RAD_E_INVAL; }
 
-#if defined(_WIN32)
     wchar_t tmp[MAX_PATH];
     DWORD tmpn = GetTempPathW(MAX_PATH, tmp);
     if (tmpn == 0 || tmpn >= MAX_PATH) { *why = "no temp directory"; return RAD_E_IO; }
@@ -191,11 +295,8 @@ int vision_sidecar_encode(const std::vector<uint8_t>& img, int64_t n_embd, int64
         if (wrote != img.size()) { *why = "short write of the image"; return RAD_E_IO; }
     }
     std::remove(sve_path.c_str());
-    const int rc = run_worker(img_path, sve_path, base, max_tokens, why);
-    if (rc != RAD_OK) {
-        std::remove(img_path.c_str());
-        return rc;
-    }
+    const int rc = worker().encode(img_path, sve_path, max_tokens, why);
+    if (rc != RAD_OK) { std::remove(img_path.c_str()); return rc; }
     FILE* f = std::fopen(sve_path.c_str(), "rb");
     if (!f) { *why = "the worker wrote no .sve"; std::remove(img_path.c_str()); return RAD_E_IO; }
     char magic[8] = {};
@@ -227,11 +328,21 @@ int vision_sidecar_encode(const std::vector<uint8_t>& img, int64_t n_embd, int64
     *gh = h;
     *gw = w;
     return RAD_OK;
-#else
+}
+
+#else  /* not Windows */
+
+bool vision_sidecar_enabled() { return false; }
+void vision_sidecar_abort() {}
+int64_t vision_sidecar_max_tokens() { return 0; }
+std::string vision_sidecar_status() { return "external vision encoder off (Windows only)"; }
+int vision_sidecar_encode(const std::vector<uint8_t>&, int64_t, int64_t, std::vector<uint16_t>*,
+                          int32_t*, int32_t*, std::string* why) {
     *why = "the external vision encoder is Windows-only in this checkout";
     return RAD_E_UNSUPPORTED;
-#endif
 }
+
+#endif
 
 }  /* namespace mm */
 }  /* namespace rad */

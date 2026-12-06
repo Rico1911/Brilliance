@@ -896,6 +896,7 @@ void Engine::drain_p2p_snaps() {
 
 Engine::~Engine() {
     export_pump_stop();
+    vis_pump_stop();
     if (p2p_stream_sink_) p2p_stream_sink_->close();
     {
         std::lock_guard<std::mutex> lk(p2p_peers_mu_);
