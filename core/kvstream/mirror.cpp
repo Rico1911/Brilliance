@@ -151,34 +151,51 @@ std::vector<ColdReg> g_cold;
 int cold_promote_cb(void* ctx, RadStream rs, const int32_t* sel_dev, const int32_t* nsel_dev,
                     int rows, int pitch, const int32_t* win_dev, int window_rows) {
     auto* g = static_cast<KVStreamStore::Cold::Group*>(ctx);
-    if (!g || !sel_dev || !nsel_dev || rows <= 0 || pitch <= 0) return RAD_E_INVAL;
-    std::vector<int32_t> sel((size_t)(rows * pitch)), nsel((size_t)rows);
-    std::vector<int32_t> win((size_t)g->blocks);
-    int rc = rad_memcpy_async(sel.data(), sel_dev, rows * pitch * (int64_t)sizeof(int32_t), rs);
-    if (rc == RAD_OK) rc = rad_memcpy_async(nsel.data(), nsel_dev, rows * (int64_t)sizeof(int32_t), rs);
-    if (rc == RAD_OK)
-        rc = rad_memcpy_async(win.data(), win_dev, g->blocks * (int64_t)sizeof(int32_t), rs);
-    if (rc == RAD_OK) rc = rad_stream_sync(rs);
-    if (rc != RAD_OK) return rc;
-    const int64_t layer = (win_dev - g->win_base) / (g->blocks > 0 ? g->blocks : 1);
-    if (layer < 0 || layer >= g->layers) return RAD_E_INVAL;
-    for (int64_t q = 0; q < rows; ++q) {
-        int64_t n = nsel[(size_t)q];
-        if (n < 0) n = 0;
-        if (n > pitch) n = pitch;
-        for (int64_t i = 0; i < n; ++i) {
-            const int64_t b = sel[(size_t)(q * pitch + i)];
-            if (b < 0 || b >= g->blocks) return RAD_E_INVAL;
-            if (win[(size_t)b] >= 0) continue;
-            int32_t row = -1;
-            rc = KVStreamStore::Cold::fetch(g, g->win_base + layer * g->blocks, b, &row);
-            if (rc != RAD_OK) return rc;
-            win[(size_t)b] = row;
-        }
+    if (!g || !sel_dev || !nsel_dev || !win_dev || rows <= 0 || pitch <= 0) return RAD_E_INVAL;
+    const int64_t nb = g->blocks;
+    if (nb <= 0 || window_rows <= 0) return RAD_E_INVAL;
+    const int64_t sel_b = rows * pitch * (int64_t)sizeof(int32_t);
+    const int64_t nsel_b = rows * (int64_t)sizeof(int32_t);
+    const int64_t win_b = nb * (int64_t)sizeof(int32_t);
+    /* The backend copies in and out of pinned host memory: a pageable vector may not be a valid
+     * transfer target (and the direction cannot be inferred from it). */
+    auto* hs = static_cast<int32_t*>(rad_dev_alloc(sel_b, RAD_MEM_HOST_PINNED));
+    auto* hn = static_cast<int32_t*>(rad_dev_alloc(nsel_b, RAD_MEM_HOST_PINNED));
+    auto* hw = static_cast<int32_t*>(rad_dev_alloc(win_b, RAD_MEM_HOST_PINNED));
+    if (!hs || !hn || !hw) {
+        if (hs) rad_dev_free(hs, RAD_MEM_HOST_PINNED);
+        if (hn) rad_dev_free(hn, RAD_MEM_HOST_PINNED);
+        if (hw) rad_dev_free(hw, RAD_MEM_HOST_PINNED);
+        return RAD_E_NOMEM;
     }
-    rc = rad_memcpy_async(const_cast<int32_t*>(win_dev), win.data(),
-                          g->blocks * (int64_t)sizeof(int32_t), rs);
+    int rc = rad_memcpy_async(hs, sel_dev, sel_b, rs);
+    if (rc == RAD_OK) rc = rad_memcpy_async(hn, nsel_dev, nsel_b, rs);
+    if (rc == RAD_OK) rc = rad_memcpy_async(hw, win_dev, win_b, rs);
     if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    if (rc == RAD_OK) {
+        const int64_t layer = (win_dev - g->win_base) / (nb > 0 ? nb : 1);
+        if (layer < 0 || layer >= g->layers) rc = RAD_E_INVAL;
+        else
+            for (int64_t q = 0; q < rows && rc == RAD_OK; ++q) {
+                int64_t n = hn[q];
+                if (n < 0) n = 0;
+                if (n > pitch) n = pitch;
+                for (int64_t i = 0; i < n; ++i) {
+                    const int64_t b = hs[q * pitch + i];
+                    if (b < 0 || b >= nb) { rc = RAD_E_INVAL; break; }
+                    if (hw[b] >= 0) continue;
+                    int32_t row = -1;
+                    rc = KVStreamStore::Cold::fetch(g, g->win_base + layer * nb, b, &row);
+                    if (rc != RAD_OK) break;
+                    hw[b] = row;
+                }
+            }
+    }
+    if (rc == RAD_OK) rc = rad_memcpy_async(const_cast<int32_t*>(win_dev), hw, win_b, rs);
+    if (rc == RAD_OK) rc = rad_stream_sync(rs);
+    rad_dev_free(hs, RAD_MEM_HOST_PINNED);
+    rad_dev_free(hn, RAD_MEM_HOST_PINNED);
+    rad_dev_free(hw, RAD_MEM_HOST_PINNED);
     return rc;
 }
 }  /* namespace */
