@@ -75,6 +75,9 @@ public:
      * paths may be empty to skip C:/F:. The probe empties the window at init (every block is
      * copied into the cold store) so the next resolve must promote. */
     int     cold_open(int64_t ram_bytes, const std::string& c_path, const std::string& f_path);
+    /* Whether a cold window is open. Without one the arch must not record a promotion step at
+     * all: the whole-space mirror is the stock path, byte for byte. */
+    bool    cold_window() const { return cold_ != nullptr; }
     void    cold_probe(bool on) { cold_probe_ = on; }
     struct Cold;   /* the window manager behind cold_open/prefetch (mirror.cpp) */
 

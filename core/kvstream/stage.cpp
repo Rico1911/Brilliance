@@ -471,7 +471,7 @@ int kvpromote_run(Ctx* c, const RadKVStream* st, int64_t layer, rad_buf sel, rad
         return 0;
     }
     KVStreamStore* store = KVStreamStore::find(st);
-    if (!store) return 0;
+    if (!store || !store->cold_window()) return 0;
     void* sp = c->buf_ptr(sel);
     void* np = c->buf_ptr(nsel);
     if (!sp || !np) return RAD_E_STATE;
