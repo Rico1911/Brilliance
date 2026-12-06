@@ -8983,7 +8983,7 @@ static bool all_bytes(const void* p, int64_t n, unsigned char v) {
 }
 
 TEST(a_saved_prefix_cache_loads_back_into_a_fresh_one) {
-    const std::string path = "/tmp/rad_pcs_test_" + std::to_string(::getpid());
+    const std::string path = radtest::tmp_path("rad_pcs_test_" + std::to_string(::getpid()));
     TierFixture x;
     CHECK_OK(x.build(/*with_linear=*/true, /*ckpt_slots=*/8));
     const auto a = tok_run(32000, 320);
@@ -8998,7 +8998,7 @@ TEST(a_saved_prefix_cache_loads_back_into_a_fresh_one) {
         std::memset(x.f.ck.at(s), 0xcd, (size_t)x.f.ck.slot_bytes());
 
     PrefixCache::FileStats st;
-    CHECK_OK(x.f.pc.save(path, "id-1", x.f.ck.mem_arena(), &st));
+    CHECK_OK(x.f.pc.save(path, "id-1", &x.f.ck, &st));
     CHECK_EQ(st.entries, 20ll);
     CHECK_EQ(st.snapshots, 1ll);
     CHECK_EQ(st.sessions, 1ll);
@@ -9006,7 +9006,7 @@ TEST(a_saved_prefix_cache_loads_back_into_a_fresh_one) {
 
     TierFixture y;
     CHECK_OK(y.build(/*with_linear=*/true, /*ckpt_slots=*/8));
-    CHECK_OK(y.f.pc.load(path, "id-1", y.f.ck.mem_arena(), &st));
+    CHECK_OK(y.f.pc.load(path, "id-1", &y.f.ck, &st));
     CHECK(::access(path.c_str(), F_OK) != 0);         /* used once */
     CHECK_EQ(st.entries, 20ll);
     CHECK_EQ(st.snapshots, 1ll);
@@ -9028,16 +9028,16 @@ TEST(a_saved_prefix_cache_loads_back_into_a_fresh_one) {
     CHECK_EQ(y.f.pc.sweep_dead(), 0);                  /* sound: nothing to give up */
 
     /* Another identity: removed, nothing loaded. */
-    CHECK_OK(x.f.pc.save(path, "id-1", x.f.ck.mem_arena(), &st));
+    CHECK_OK(x.f.pc.save(path, "id-1", &x.f.ck, &st));
     TierFixture z;
     CHECK_OK(z.build(/*with_linear=*/true, /*ckpt_slots=*/8));
-    CHECK_EQ(z.f.pc.load(path, "id-2", z.f.ck.mem_arena(), &st), RAD_E_FORMAT);
+    CHECK_EQ(z.f.pc.load(path, "id-2", &z.f.ck, &st), RAD_E_FORMAT);
     CHECK(::access(path.c_str(), F_OK) != 0);
     CHECK_EQ(z.f.pc.size(), 0ll);
 
     /* One byte flipped near the end (the session row's chain): the checksum refuses the whole
      * file, including the entries and snapshot already read. */
-    CHECK_OK(x.f.pc.save(path, "id-1", x.f.ck.mem_arena(), &st));
+    CHECK_OK(x.f.pc.save(path, "id-1", &x.f.ck, &st));
     FILE* f = std::fopen(path.c_str(), "r+b");
     REQUIRE(f != nullptr);
     std::fseek(f, -100, SEEK_END);
@@ -9045,12 +9045,12 @@ TEST(a_saved_prefix_cache_loads_back_into_a_fresh_one) {
     std::fseek(f, -100, SEEK_END);
     std::fputc(c ^ 1, f);
     std::fclose(f);
-    CHECK_EQ(z.f.pc.load(path, "id-1", z.f.ck.mem_arena(), &st), RAD_E_FORMAT);
+    CHECK_EQ(z.f.pc.load(path, "id-1", &z.f.ck, &st), RAD_E_FORMAT);
     CHECK_EQ(z.f.pc.size(), 0ll);
     CHECK_EQ(z.t.arena().used_slots(), 0ll);
     CHECK_EQ(z.f.ck.used_slots(), 0ll);
     CHECK_EQ(z.t.sessions().size(), 0u);
-    CHECK_EQ(z.f.pc.load(path, "id-1", z.f.ck.mem_arena(), &st), RAD_E_NOTFOUND);
+    CHECK_EQ(z.f.pc.load(path, "id-1", &z.f.ck, &st), RAD_E_NOTFOUND);
 }
 
 TEST(sweep_dead_gives_up_a_conversation_its_lost_end_left_unusable) {
