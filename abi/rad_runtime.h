@@ -1030,6 +1030,12 @@ int             rad_kv_layer_index(RadCtx* c, rad_kvgroup group, int layer);
 int             rad_kv_stage_layer(RadCtx* c, rad_kvgroup group, const RadKVGroupBatch* kvb,
                                    int layer);
 int             rad_kv_stage_next(RadCtx* c, rad_kvgroup group, int layer);
+/* B04: between a layer's qsa_select and its kv_resolve, with a windowed mirror. The selection's
+ * first `rows` rows (from `off`) are copied back, every block without a window row is promoted out
+ * of the cold tier, the win entries are uploaded and the stream is synced; the resolve then finds
+ * every selected block resident. Returns 0 when the group has no window (the stock path). */
+int             rad_kv_window_prefetch(RadCtx* c, const RadKVStream* st, rad_buf sel,
+                                       rad_buf nsel, int64_t off, int64_t rows, int64_t pitch);
 int             rad_rank(RadCtx* c);
 /* The instance's slot, rad_build_slot() of the declare that built it: what a plugin indexes its
  * per-instance state by. */

@@ -3,6 +3,7 @@
 
 #include "device/device.h"
 #include "kvstream/bind.h"
+#include "kvstream/mirror.h"
 #include "runtime/wtab.h"
 
 #include <algorithm>
@@ -52,6 +53,7 @@ static void kvstage_begin_pass() {
     g_last_layer = -1;
     g_pass = PassStage();
 }
+
 
 void kvstream_enter(Ctx* c, const RadBatch* b) {
     kvstage_begin_pass();
@@ -452,6 +454,21 @@ extern "C" int rad_kv_stage_layer(RadCtx* c, rad_kvgroup group, const RadKVGroup
     using namespace rad;
     if (!c || !kvb || !kvb->stream) return 0;
     return kvstage_wait(static_cast<Ctx*>(c), group, kvb, layer);
+}
+
+extern "C" int rad_kv_window_prefetch(RadCtx* c, const RadKVStream* st, rad_buf sel,
+                                       rad_buf nsel, int64_t off, int64_t rows, int64_t pitch) {
+    using namespace rad;
+    if (!c || !st || !st->win || !sel || !nsel || rows <= 0 || pitch <= 0 || off < 0) return 0;
+    KVStreamStore* store = KVStreamStore::find(st);
+    if (!store) return 0;
+    Ctx* cc = static_cast<Ctx*>(c);
+    void* sp = cc->buf_ptr(sel);
+    void* np = cc->buf_ptr(nsel);
+    if (!sp || !np) return RAD_E_STATE;
+    auto* s32 = static_cast<int32_t*>(sp) + off * pitch;
+    auto* n32 = static_cast<int32_t*>(np) + off;
+    return store->prefetch(cc->stream(), st, s32, n32, rows, pitch);
 }
 
 extern "C" int rad_kv_stage_next(RadCtx* c, rad_kvgroup group, int layer) {
