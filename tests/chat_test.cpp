@@ -1692,6 +1692,40 @@ TEST(a_schema_nested_past_the_limit_is_refused_before_it_is_rendered) {
     CHECK_EQ(t.apply(msgs, tools, ChatOptions{}, &q), RAD_E_INVAL);
 }
 
+/* UP-13C (Radiance #925): the response schema is read under a value budget and a size cap, as
+ * the grammar builder reads it, so a shallow schema of millions of values is refused before the
+ * template converts it, not converted whole first. */
+TEST(a_response_schema_past_the_value_budget_or_size_cap_is_refused_before_it_is_rendered) {
+    ChatTemplate t;
+    CHECK_OK(t.load(ChatTemplate::chatml_source(), "", ""));
+    json msgs = json::array();
+    msgs.push_back({{"role", "user"}, {"content", "hi"}});
+
+    std::string wide = R"({"enum":[)";
+    for (int i = 0; i < (1 << 20) + 16; ++i) { if (i) wide += ','; wide += '0'; }
+    wide += "]}";
+    ChatOptions opt;
+    opt.json_schema = wide;
+    ChatPrompt p;
+    CHECK_EQ(t.apply(msgs, json(), opt, &p), RAD_E_INVAL);
+    CHECK(p.error.find("values") != std::string::npos);
+
+    std::string big = R"({"description":")";
+    big.append((size_t)17 << 20, 'x');
+    big += "\"}";
+    ChatOptions o2;
+    o2.json_schema = big;
+    ChatPrompt q;
+    CHECK_EQ(t.apply(msgs, json(), o2, &q), RAD_E_INVAL);
+    CHECK(q.error.find("maximum size") != std::string::npos);
+
+    /* An ordinary schema still renders. */
+    ChatOptions o3;
+    o3.json_schema = R"({"type":"object","properties":{"a":{"type":"integer"}}})";
+    ChatPrompt r;
+    CHECK_OK(t.apply(msgs, json(), o3, &r));
+}
+
 /* DeepSeek-V4.1's chat template builds each message as dict(message, key=value); without the
  * builtin the template compiled but could not render, so every chat request was refused. */
 TEST(dict_builds_a_mapping_as_python_does) {
