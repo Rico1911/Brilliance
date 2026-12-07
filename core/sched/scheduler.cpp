@@ -1093,7 +1093,7 @@ bool Scheduler::publish_prefix(SchedReq& s) {
                  * so callers opting into a shared-head checkpoint can still resume there. */
                 const int64_t prompt_done =
                     std::min<int64_t>(s.req->n_computed, (int64_t)s.req->prompt.size());
-                n_pub = geo_.grid_floor(prompt_done);
+                n_pub = grid_floor_for(prompt_done, (int64_t)s.req->prompt.size());
                 if (s.req->checkpoint_at > 0 && geo_.quantum > 0) {
                     const int64_t keep = s.req->checkpoint_at / geo_.quantum * geo_.quantum;
                     if (keep <= prompt_done && keep > n_pub) n_pub = keep;
@@ -1782,11 +1782,13 @@ int64_t Scheduler::plan_chunk(int64_t n_computed, int64_t n_target, int64_t budg
             want = far - n_computed;
         else if (n_computed + want > next && n_computed + want < n_target)
             want = (n_computed + want) / I * I - n_computed;
-        const int64_t tail = tail_checkpoint(n_target);
+        const int64_t plen = r ? (int64_t)r->prompt.size() : -1;
+        const int64_t tail = tail_checkpoint(n_target, false, plen);
         if (tail > n_computed && n_computed + want >= tail) {
             want = tail - n_computed;
             if (checkpoint_pos) *checkpoint_pos = tail;
-        } else if (periodic && (n_computed + want) % I == 0 && geo_.on_grid(n_computed + want)) {
+        } else if (periodic && (n_computed + want) % I == 0 &&
+                   grid_floor_for(n_computed + want, plen) == n_computed + want) {
             if (checkpoint_pos) *checkpoint_pos = n_computed + want;
         }
         /* A request's own checkpoint (Request::checkpoint_at), wherever it falls, as nearest
@@ -1988,7 +1990,24 @@ int64_t Scheduler::bidi_fit(const Request& r, int64_t n_computed, int64_t n_targ
  * interval over the interval checkpoint below it, which pays for the extra step; a window
  * snapshot follows its own rule (below). A snapshot taken inside the last chunk (`in_step`)
  * costs no step, only its copy, and is taken wherever it lies past the interval below it. */
-int64_t Scheduler::tail_checkpoint(int64_t target, bool in_step) const {
+/* Brilliance research switch BRILLIANCE_SPAN_GRID=1 (RF-06, off by default): the exact resume grid
+ * per prompt. With --prefill-span the grid is the span's (the interval, then every span of
+ * intervals), but a prompt shorter than --prefill-span-min never spans: an idle cold prefill of it
+ * chunks at the interval from 0 (every non-spanned step is planned at shared_tok, one interval).
+ * Its snapshots and hits may then sit on that finer grid and stay exact, so a short agent turn
+ * keeps the reuse it has without a span. `plen` < 0 (unknown) keeps the span grid. */
+int64_t Scheduler::grid_floor_for(int64_t pos, int64_t plen) const {
+    static const bool per_prompt = [] {
+        const char* v = std::getenv("BRILLIANCE_SPAN_GRID");
+        return v && v[0] == '1' && !v[1];
+    }();
+    if (per_prompt && geo_.exact && geo_.grid_origin > 0 && span_min_ > 0 && plen >= 0 &&
+        plen < span_min_ && geo_.checkpoint_interval > 0 && pos > 0)
+        return pos / geo_.checkpoint_interval * geo_.checkpoint_interval;
+    return geo_.grid_floor(pos);
+}
+
+int64_t Scheduler::tail_checkpoint(int64_t target, bool in_step, int64_t plen) const {
     const int64_t I = geo_.checkpoint_interval, Q = geo_.quantum;
     if (I <= 0 || Q <= 0) return -1;
     if (geo_.exact) {
@@ -1998,7 +2017,7 @@ int64_t Scheduler::tail_checkpoint(int64_t target, bool in_step) const {
          * point under the end less a block. From the first interval on, as nearest's linear-state
          * rule (a window's lower floor, kWindowSnapshotMin, is nearest's only). */
         const int64_t margin = geo_.window_ckpt ? std::max<int64_t>(Q, 16) : 1;
-        const int64_t t = geo_.grid_floor(target - margin);
+        const int64_t t = grid_floor_for(target - margin, plen);
         if (geo_.window_ckpt) return t >= I ? t : -1;
         return t > I ? t : -1;
     }
@@ -2538,7 +2557,7 @@ int Scheduler::admit_one(SchedReq& s, int64_t budget, int64_t reserve,
          * own Request::checkpoint_at); a hit at a block (no snapshot needed) steps back to it. */
         if (geo_.exact && reuse > 0 &&
             !(geo_.checkpoints() && h.checkpoint_slot >= 0 && reuse == h.n_linear_tokens)) {
-            const int32_t g = (int32_t)geo_.grid_floor(reuse);
+            const int32_t g = (int32_t)grid_floor_for(reuse, (int64_t)r.prompt.size());
             if (g < reuse)
                 RAD_DEBUG("admit %llu: prefix hit of %lld tokens resumes at %lld, on the "
                           "%lld-token chunk grid (--prefix-resume exact)", (unsigned long long)r.id,
@@ -2880,7 +2899,7 @@ bool Scheduler::preempted_can_prefill(const SchedReq& s) const {
         const CacheHit h = pc_->lookup(r, nullptr, capped ? &cap : nullptr, &s.chain);
         int64_t hit = h.n_attn_tokens;
         if (geo_.checkpoints() && h.n_linear_tokens < hit) hit = h.n_linear_tokens;
-        if (geo_.exact && hit > 0) hit = geo_.grid_floor(hit);
+        if (geo_.exact && hit > 0) hit = grid_floor_for(hit, (int64_t)r.prompt.size());
         const int64_t last = target - 1;
         if (hit > last) hit = last;
         if (hit < 0) hit = 0;
@@ -3168,6 +3187,15 @@ const RadBatch* Scheduler::step(int* status) {
                 const SchedReq& s0 = *reqs_[(size_t)span_slot];
                 lone = std::max<int64_t>((int64_t)s0.req->prompt.size(), s0.seq_len()) >= span_min_;
             }
+            /* Brilliance research switch BRILLIANCE_SPAN_SOLO=1 (RF-06, off by default): span only
+             * a prefill that is truly alone -- the one running request, nothing waiting. Prompts
+             * prefilling side by side then keep the plain shared steps (round robin) instead of
+             * being taken one at a time, which at 8 x 122k lowered the aggregate prefill. */
+            static const bool span_solo = [] {
+                const char* v = std::getenv("BRILLIANCE_SPAN_SOLO");
+                return v && v[0] == '1' && !v[1];
+            }();
+            if (lone && span_solo && (running_.size() != 1 || !waiting_.empty())) lone = false;
             if (!lone) span_slot = -1;
         } else if (running_.empty() && waiting_.size() == 1) {
             const SchedReq& w = *reqs_[(size_t)waiting_[0]];

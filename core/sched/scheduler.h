@@ -688,7 +688,9 @@ public:
     /* plan_chunk's tail-checkpoint rule for each --prefix-resume mode (see the definition).
      * `in_step`: the snapshot is taken inside the last chunk (set_ckpt_inside), which it does not
      * split, so nearest's quarter-interval floor does not apply. */
-    int64_t tail_checkpoint(int64_t target, bool in_step = false) const;
+    int64_t tail_checkpoint(int64_t target, bool in_step = false, int64_t plen = -1) const;
+    /* The exact resume grid's floor for a prompt of `plen` tokens (BRILLIANCE_SPAN_GRID, RF-06). */
+    int64_t grid_floor_for(int64_t pos, int64_t plen) const;
     /* The least recompute a snapshot at a shared head (CacheHit::branch_at) must save each later
      * request for the chunk split that takes it. */
     static constexpr int64_t kSharedHeadMin = 256;
