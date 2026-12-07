@@ -9,6 +9,7 @@
  * which makes fusion a selection rather than a compiler pass (spec §2.3).
  */
 #include "rad_build.h"
+#include "build/alias_span.h"
 #include "kvstream/bringup.h"
 #include "lora/lora.h"
 #include "../device/device.h"
@@ -314,7 +315,9 @@ rad_weight Builder::weight_alias(rad_weight base, const char* name, const RadWei
             return err(RAD_E_SHAPE, "weight '%s': trailing extent %u mismatches base '%s'",
                        n.c_str(), k, bw.name.c_str());
     int64_t numel = decl_numel(d->rank, d->shape);
-    if (numel == 0 || row_off < 0 || row_off + d->shape[0] > bw.decl.shape[0])
+    /* The comparison is written so the sum cannot wrap: `row_off + shape[0]` overflows int64 for a
+     * row offset near the top (upstream PR #917). */
+    if (numel == 0 || row_off < 0 || row_off > bw.decl.shape[0] - d->shape[0])
         return err(RAD_E_SHAPE, "weight '%s': row span [%lld, +%lld) outside base '%s' (%lld rows)",
                    n.c_str(), (long long)row_off, (long long)d->shape[0], bw.name.c_str(),
                    (long long)bw.decl.shape[0]);
@@ -2721,8 +2724,13 @@ void Builder::finish_layouts() {
                 w.name.c_str(), base.name.c_str());
             continue;
         }
-        w.alias_byte_off = w.alias_row_off * (base.stored_bytes / b0);
-        if (w.alias_byte_off + w.stored_bytes > base.stored_bytes) {
+        if (w.alias_row_off < 0 || w.alias_row_off > b0) {
+            err(RAD_E_SHAPE, "weight '%s' alias row offset %lld exceeds base '%s' (%lld rows)",
+                w.name.c_str(), (long long)w.alias_row_off, base.name.c_str(), (long long)b0);
+            continue;
+        }
+        if (!alias_byte_span(b0, base.stored_bytes, w.alias_row_off, w.stored_bytes,
+                             &w.alias_byte_off)) {
             err(RAD_E_SHAPE, "weight '%s' alias byte span [%lld, +%lld) exceeds base '%s' (%lld)",
                 w.name.c_str(), (long long)w.alias_byte_off, (long long)w.stored_bytes,
                 base.name.c_str(), (long long)base.stored_bytes);
