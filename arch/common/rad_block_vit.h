@@ -182,6 +182,37 @@ inline int VisionTower::declare(RadBuilder* b, const RadModelMeta* m, const RadB
     const int64_t R = P / mm;
     const int ACC = RAD_ACCESS_PER_REQUEST;
 
+    /* External encoder (Brilliance: RadBuildCtx::encoder_external): declare the encoder's shape --
+     * modalities, patch width, merge, pass size and an output buffer -- and nothing else. No tower
+     * weights, no tower ops, so neither the 852 MiB of weights nor the encoder pass's arena level
+     * is part of the plan; the engine fills each item's rows from its worker. A tower with
+     * deepstack taps cannot be served this way (the taps are rows only the tower computes). */
+    if (ctx->encoder_external) {
+        /* A sizing declare only sizes the tower's activation levels; with no tower there is
+         * nothing to size, and the real declare states the encoder. */
+        if (ctx->shape_probe) { on = false; return RAD_OK; }
+        if (n_ds > 0) {
+            std::fprintf(stderr, "radiance: an external vision encoder cannot serve this tower's "
+                                 "deepstack taps (%s); use the native tower\n", ds);
+            return RAD_E_UNSUPPORTED;
+        }
+        RadEncoderDecl e{};
+        e.name        = "vision";
+        e.modalities  = RAD_MM_IMAGE | RAD_MM_VIDEO;
+        e.patch_dim   = patch_dim;
+        e.merge       = mm;
+        e.max_patches = P;
+        e.n_embd      = n_embd;
+        e.out = decl_b(b, nm.f("v.out"), RAD_BF16, { R, n_embd });
+        if (!e.out) return RAD_E_INVAL;
+        RAD_ARCH_TRY(rad_declare_encoder(b, &e));
+        rad_note(b, "external vision encoder: the %lld x %lld tower is not declared (no weights, no "
+                    "encoder pass); %lld patches a pass, %lld rows of %lld come from the sidecar",
+                 (long long)depth, (long long)width, (long long)P, (long long)R, (long long)n_embd);
+        on = false;
+        return RAD_OK;
+    }
+
     /* ---- weights, replicated. Model-level groups for the stem and merger; one group per block
      * from `first_group` on (past every language layer), so a tower block is its own movement
      * unit. */

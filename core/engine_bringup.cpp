@@ -32,6 +32,7 @@
 #include "kvstream/bringup.h"
 #include "kvstream/plan.h"
 #include "mm/media.h"
+#include "mm/sidecar.h"
 #include "runtime/arena.h"
 #include "runtime/kvbind.h"
 #include "runtime/xprefetch.h"
@@ -1487,6 +1488,12 @@ RadBuildCtx Engine::build_ctx(int rank, int64_t max_tok) const {
     bc.scope      = "";
     bc.max_enc_patches = cfg_.mm_max_patches > 0 ? cfg_.mm_max_patches : 0;
     bc.max_audio_frames = cfg_.mm_audio_frames > 0 ? cfg_.mm_audio_frames : 0;
+    /* Brilliance: an external vision encoder (BRILLIANCE_VISION_SIDECAR) declares the media path
+     * but no tower, so the tower weights stay out of the host pool and the encoder arena out of the
+     * plan; the engine fills the rows from its worker (core/mm/sidecar.cpp). */
+    bc.encoder_external = mm::vision_sidecar_enabled() ? 1 : 0;
+    if (bc.encoder_external)
+        RAD_INFO("%s", mm::vision_sidecar_status().c_str());
     /* A row at every token of the step plus the sampler's one row per sequence before them
      * (core/kld.h); KL mode has no speculation. */
     bc.max_out_rows = cfg_.kld() ? max_tok + cfg_.max_seqs : 0;

@@ -80,6 +80,7 @@ class ExpertMemoryOps;
 struct VramFacts;   /* mem/vram_budget.h */
 struct VocabWindow; /* sample/sampler.h */
 struct WeightFootprint;   /* place/planner.h */
+namespace mm { struct Item; }   /* mm/processor.h: a picture or clip on its way to the encoder */
 
 struct EngineMemoryTestAccess;
 
@@ -398,6 +399,16 @@ private:
     std::atomic<int64_t>              export_inflight_{0};
     bool                              export_stop_ = false;
     std::thread                       export_thread_;
+    /* ---- Brilliance: the external vision encoder's pump (core/mm/sidecar.h; defined in
+     * engine_mm.cpp). Pictures wait here while the step loop keeps serving text; the pump encodes
+     * one at a time and marks each item encoded, or fails its own request. Null unless
+     * BRILLIANCE_VISION_SIDECAR is configured and a picture arrived. */
+    struct VisionPump;
+    std::shared_ptr<VisionPump>       vis_pump_;
+    void vis_pump_start();
+    void vis_pump_stop();
+    int  vis_pump_push(std::vector<std::shared_ptr<mm::Item>> items, int64_t n_embd,
+                       int64_t tok_cap);
     void export_pump_start();
     void export_pump_stop();
     void drain_export_pump();

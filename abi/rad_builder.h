@@ -356,6 +356,16 @@ typedef struct RadBuildCtx {
     int64_t  kv_host_tokens;
     int      trunk_shard;   /* --shard-trunk resolved: shard replicated FFN across ranks */
     int      attn_shard;    /* --shard-attn resolved: shard attention heads across attn_world */
+
+    /* ---- appended in ABI 49 (Brilliance: an external vision encoder) */
+    /* 1 when the deployment encodes pictures outside this process (BRILLIANCE_VISION_SIDECAR):
+     * the plugin declares the media path -- the scatter of encoder rows over the token
+     * embeddings -- but no vision tower, no tower weights and no encoder arena. The engine fills
+     * each item's rows from the worker before the scheduler needs them. 0 (the zero-initialised
+     * default) is the native tower, exactly as before.
+     *
+     * Trailing and zero-defaulted, so a plugin built against the older struct is unchanged. */
+    int      encoder_external;
 } RadBuildCtx;
 
 /* The most instances (engine ranks) one process holds at once; every slot is below it. */

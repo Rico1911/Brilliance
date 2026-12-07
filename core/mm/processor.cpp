@@ -3032,7 +3032,12 @@ int Processor::image(const uint8_t* bytes, size_t n, int32_t image_tokens,
     }
     if (cfg_.family == Family::Gemma4)
         return image_gemma4(f, image_tokens ? image_tokens : cfg_.image_soft_tokens, out, why);
-    return image_from(f, out, why, mode);
+    const int rc = image_from(f, out, why, mode);
+    /* Keep the request's own bytes for an external vision encoder (sidecar.h): the worker does
+     * its own decode and preprocessing, so it must see the picture the client sent, not our
+     * patch form. A few hundred KB to a few MB, freed with the item after it is encoded. */
+    if (rc == RAD_OK && out && *out) (*out)->src.assign(bytes, bytes + n);
+    return rc;
 }
 
 namespace {

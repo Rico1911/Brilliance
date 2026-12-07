@@ -1238,6 +1238,50 @@ void Scheduler::reserve_ckpt(StepEntry& e, const Request& r, int64_t pos, int32_
                   (unsigned long long)r.id, (long long)pos, (long long)r.history_end);
 }
 
+void Scheduler::media_encoded(mm::Item* item) {
+    if (!item) return;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        item->encoded = true;
+    }
+    /* An idle engine sleeps between admissions; the rows are new work. */
+    wake();
+}
+
+/* The request whose media holds `item`, failed on its own: an external vision encoder refused the
+ * picture or could not be restarted. The item is still unencoded, so media_ready() would hold the
+ * request for ever; this closes it with the worker's reason and leaves every other request alone. */
+int Scheduler::fail_media(const mm::Item* item, const char* why) {
+    bool hit = false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (auto& up : reqs_) {
+            if (!up) continue;
+            SchedReq& s = *up;
+            if (!s.req || !s.req->media) continue;
+            bool mine = false;
+            for (const mm::Placed& p : s.req->media->items)
+                if (p.item.get() == item) { mine = true; break; }
+            if (!mine) continue;
+            if (s.req->state != ReqState::Running && s.req->state != ReqState::Preempted &&
+                s.req->state != ReqState::Waiting)
+                return RAD_E_NOTFOUND;
+            /* The sink keeps this pointer past the call, as fail_prefilling's does. */
+            stream_why_ = why ? why : "the external vision encoder failed";
+            const bool in_flight = in_step(s) || block_holds(s.req->id) || s.export_copy;
+            close_request(s, ReqState::Failed, "media_encode", in_flight, /*publish=*/false,
+                          RAD_E_IO, stream_why_.c_str());
+            hit = true;
+            break;
+        }
+    }
+    if (!hit) return RAD_E_NOTFOUND;
+    /* publish_held takes mu_ itself, so it must not run under the lock above. */
+    publish_held();
+    wake();
+    return RAD_OK;
+}
+
 int Scheduler::fail_prefilling(const char* why) {
     std::lock_guard<std::mutex> lk(mu_);
     /* The sink keeps this pointer past the call (Sink::why_). */
@@ -3876,8 +3920,10 @@ void Scheduler::take_encodes(std::vector<std::shared_ptr<mm::Item>>* out) {
         out->clear();
         out->swap(enc_want_);
         if (out->empty()) return;
-        enc_active_ = (int64_t)out->size();
-        enc_started_ns_ = mono_ns();
+        /* A second batch may be taken while the previous one still encodes (the external pump):
+         * the run then spans both, and only its last finished item ends it. */
+        if (enc_active_ == 0) enc_started_ns_ = mono_ns();
+        enc_active_ += (int64_t)out->size();
     }
     publish_held();
 }
@@ -3896,8 +3942,26 @@ void Scheduler::encodes_done(int64_t items, int64_t patches) {
     publish_held();
 }
 
-/* ------------------------------------------------------------------ the step's head depth */
-void Scheduler::draft_cycle() {
+/* One item of a run take_encodes began finished on the pump thread (the external vision
+ * encoder): its patches are added and the run ends when its last item does. The native path still
+ * reports a whole batch through encodes_done. */
+void Scheduler::encodes_one_done(int64_t patches) {
+    std::lock_guard<std::mutex> pk(pub_mu_);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!enc_started_ns_) return;
+        m_.encode_items += 1;
+        m_.encode_patches += patches;
+        if (enc_active_ > 0) --enc_active_;
+        if (enc_active_ == 0) {
+            m_.encode_ns += mono_ns() - enc_started_ns_;
+            enc_started_ns_ = 0;
+        }
+    }
+    publish_held();
+}
+
+/* ------------------------------------------------------------------ the step's head depth */void Scheduler::draft_cycle() {
     if (!draft_.adaptive()) return;
     /* The rows the opening step will decode: every running sequence past its prompt. Those that
      * may speculate choose D through their estimates; the rest emit one token each, which still
