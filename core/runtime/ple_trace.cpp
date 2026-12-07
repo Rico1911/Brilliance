@@ -57,10 +57,36 @@ bool ple_trace_requested(std::string* dir) {
     return true;
 }
 
+bool coll_trace_requested(std::string* dir) {
+    const char* v = std::getenv("BRILLIANCE_COLL_TRACE");
+    if (!v || !*v || !std::strcmp(v, "0") || !std::strcmp(v, "off") || !std::strcmp(v, "OFF"))
+        return false;
+    if (dir) *dir = v;
+    return true;
+}
+
 std::unique_ptr<PleTrace> PleTrace::open(int rank, int device) {
     std::string dir;
     if (!ple_trace_requested(&dir)) return nullptr;
+    return open_as(rank, device, dir, "ple-trace", "ple trace");
+}
+
+std::unique_ptr<PleTrace> PleTrace::open_coll(int rank, int device) {
+    std::string dir;
+    if (!coll_trace_requested(&dir)) return nullptr;
+    std::unique_ptr<PleTrace> t = open_as(rank, device, dir, "coll-trace", "coll trace");
+    if (t) {
+        const std::string sp = dir + "/coll-names-p" + std::to_string(PLE_GETPID()) + "-r" +
+                               std::to_string(rank) + ".txt";
+        t->side_ = std::fopen(sp.c_str(), "w");
+    }
+    return t;
+}
+
+std::unique_ptr<PleTrace> PleTrace::open_as(int rank, int device, const std::string& dir,
+                                            const char* stem, const char* what) {
     std::unique_ptr<PleTrace> t(new PleTrace());
+    t->what_ = what;
     t->rank_ = rank;
     t->device_ = device;
     t->timing_ = env_int("BRILLIANCE_PLE_TRACE_TIMING", 1, 0, 1) != 0;
@@ -69,10 +95,10 @@ std::unique_ptr<PleTrace> PleTrace::open(int rank, int device) {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     const uint32_t pid = PLE_GETPID();
-    t->path_ = dir + "/ple-trace-p" + std::to_string(pid) + "-r" + std::to_string(rank) + ".bin";
+    t->path_ = dir + "/" + stem + "-p" + std::to_string(pid) + "-r" + std::to_string(rank) + ".bin";
     t->f_ = std::fopen(t->path_.c_str(), "wb");
     if (!t->f_) {
-        RAD_WARN("ple trace: rank %d cannot open %s; the trace is off for this rank", rank,
+        RAD_WARN("%s: rank %d cannot open %s; the trace is off for this rank", what, rank,
                  t->path_.c_str());
         return nullptr;
     }
@@ -80,8 +106,8 @@ std::unique_ptr<PleTrace> PleTrace::open(int rank, int device) {
 
     t->ring_mem_ = (uint8_t*)rad_dev_alloc(mib << 20, RAD_MEM_HOST_PINNED);
     if (!t->ring_mem_) {
-        RAD_WARN("ple trace: rank %d could not pin a %lld MiB staging ring; the trace is off for "
-                 "this rank", rank, (long long)mib);
+        RAD_WARN("%s: rank %d could not pin a %lld MiB staging ring; the trace is off for "
+                 "this rank", what, rank, (long long)mib);
         std::fclose(t->f_);
         t->f_ = nullptr;
         return nullptr;
@@ -99,9 +125,9 @@ std::unique_ptr<PleTrace> PleTrace::open(int rank, int device) {
     std::fflush(t->f_);
 
     t->writer_ = std::thread([p = t.get()] { p->writer_main(); });
-    RAD_INFO("ple trace: ON (BRILLIANCE_PLE_TRACE) rank %d -> %s; %lld MiB pinned staging, gather "
+    RAD_INFO("%s: ON rank %d -> %s; %lld MiB pinned staging, launch "
              "timing %s. A traced run is a measurement, not a speed reference.",
-             rank, t->path_.c_str(), (long long)mib, t->timing_ ? "on" : "off");
+             what, rank, t->path_.c_str(), (long long)mib, t->timing_ ? "on" : "off");
     return t;
 }
 
@@ -272,6 +298,92 @@ void PleTrace::after(RadStream s, const RadTensor& ids, int64_t m_rows, const Ra
     push(std::move(p));
 }
 
+#if defined(_WIN32) && defined(RAD_HAVE_HIP) && RAD_HAVE_HIP
+#define PLE_STAMP 1
+extern "C" int brl_hip_stamp(void* dst, void* stream);   /* win/device/hip_copy.hip */
+#else
+#define PLE_STAMP 0
+#endif
+
+void PleTrace::coll_before(RadStream s) {
+    if (closed_ || !timing_) return;
+#if PLE_STAMP
+    /* An unconsumed stamp (the launch failed): stamp it again. */
+    if (stamp_off_ < 0 && !reserve(16, s, &stamp_off_, &stamp_pad_)) {
+        stamp_off_ = -1;
+        return;
+    }
+    if (brl_hip_stamp(ring_mem_ + stamp_off_, s) < 0) (void)0;   /* coll() records it as dropped */
+#else
+    before(s);
+#endif
+}
+
+void PleTrace::coll(RadStream s, const PleTraceMeta& meta, uint64_t op_index, uint32_t kernel_id,
+                    int64_t bytes, int64_t numel, bool host, double host_ms) {
+    if (closed_) return;
+    Pending p;
+#if PLE_STAMP
+    if (!host) {
+        RadTensor none{};
+        const int64_t off = stamp_off_, pad = stamp_pad_;
+        stamp_off_ = -1;
+        stamp_pad_ = 0;
+        uint32_t flags = 0;
+        if (off >= 0 && brl_hip_stamp(ring_mem_ + off + 8, s) == 0) flags |= kPleFlagStamped;
+        else if (timing_) flags |= kPleFlagDropped;
+        fill(&p.rec, none, numel, meta, flags);
+        p.rec.kind = kPleKindColl;
+        p.rec.table_ptr = op_index;
+        p.rec.row_bytes = (uint32_t)bytes;
+        p.rec.n_vocab = kernel_id;
+        if (off >= 0) {
+            p.off = off;
+            p.pad = pad;
+            p.bytes = 16;
+            p.rec.n_ids = 4;
+        }
+        p.ev_done = take_event();
+        if (p.ev_done && rad_event_record(p.ev_done, s) < 0) {
+            Pending q;
+            q.ev_done = p.ev_done;
+            give_events(q);
+            p.ev_done = nullptr;
+        }
+        if (!p.ev_done && p.off >= 0) rad_stream_sync(s);   /* error path of a diagnostic only */
+        push(std::move(p));
+        return;
+    }
+#endif
+    RadTensor none{};
+    fill(&p.rec, none, numel, meta, host ? kPleFlagHostGather : 0u);
+    p.rec.kind = kPleKindColl;
+    p.rec.table_ptr = op_index;
+    p.rec.row_bytes = (uint32_t)bytes;
+    p.rec.n_vocab = kernel_id;
+    if (host) {
+        p.rec.gather_ms = (float)host_ms;
+        push(std::move(p));
+        return;
+    }
+    p.ev_a = pending_a_;
+    pending_a_ = nullptr;
+    if (p.ev_a) {
+        p.ev_b = take_event();
+        if (p.ev_b && rad_event_record(p.ev_b, s) < 0) give_events(p);
+    }
+    if (p.ev_a && p.ev_b) p.rec.flags |= kPleFlagTimed;
+    p.ev_done = take_event();
+    if (p.ev_done && rad_event_record(p.ev_done, s) < 0) {
+        Pending q;
+        q.ev_done = p.ev_done;
+        give_events(q);
+        p.ev_done = nullptr;
+        rad_stream_sync(s);   /* error path of a diagnostic only */
+    }
+    push(std::move(p));
+}
+
 void PleTrace::host(const RadTensor& ids, int64_t m_rows, const RadTensor& table,
                     const PleTraceMeta& meta, double host_ms) {
     if (closed_) return;
@@ -366,14 +478,18 @@ void PleTrace::close() {
         std::fclose(f_);
         f_ = nullptr;
     }
+    if (side_) {
+        std::fclose(side_);
+        side_ = nullptr;
+    }
     for (RadEvent e : free_events_) rad_event_destroy(e);
     free_events_.clear();
     if (ring_mem_) {
         rad_dev_free(ring_mem_, RAD_MEM_HOST_PINNED);
         ring_mem_ = nullptr;
     }
-    RAD_INFO("ple trace: rank %d closed %s: %lld records, %lld row ids, %lld dropped, %s written, "
-             "%.1f ms waited for staging", rank_, path_.c_str(), (long long)n_records_,
+    RAD_INFO("%s: rank %d closed %s: %lld records, %lld row ids, %lld dropped, %s written, "
+             "%.1f ms waited for staging", what_, rank_, path_.c_str(), (long long)n_records_,
              (long long)n_ids_, (long long)n_dropped_, humanb(n_bytes_).c_str(), wait_ms_);
 }
 

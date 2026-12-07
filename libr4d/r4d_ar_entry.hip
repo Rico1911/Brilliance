@@ -3648,10 +3648,16 @@ extern "C" int r4d_win_mailbox_default(long long group, int spill, long long n_v
     for (int world : { 2, 4 }) {
         /* The distinct readbacks over this rank count's instances, slots and flags. */
         std::map<unsigned, int> got_sc, got_fl;
+        /* Brilliance, Task 04: each instance's slot capacity (its op's bound, build()), so the log
+         * says what the first allocation's line (mailbox2_alloc, once a kind) does not. */
+        std::map<long long, int> cap_sc;
+        long long pinned_sc = 0;
         int n = 0, n_sec = 0;
         for (const CacheSlot& s : g_cache) {
             if (!s.in || s.key.group != group || s.key.world != world || !s.key.host) continue;
             ++n;
+            ++cap_sc[s.in->slot_bytes];
+            pinned_sc += (long long)(world == 2 ? 2 : 2 * world) * s.in->slot_bytes;
             if (s.in->sec) ++n_sec;
             for (int k = 0; k < 2; ++k) {
                 unsigned f = 0;
@@ -3687,12 +3693,19 @@ extern "C" int r4d_win_mailbox_default(long long group, int spill, long long n_v
         if (env < 0) reason = "the default at two and four ranks";
         else reason = std::string("BRILLIANCE_MAILBOX_MEM=") + kMbMemName[env] +
                       " overrides the default noncoherent-slots";
+        std::string caps;
+        for (auto it = cap_sc.rbegin(); it != cap_sc.rend(); ++it) {
+            char cb[48];
+            std::snprintf(cb, sizeof cb, "%s%lld x%d", caps.empty() ? "" : ", ", it->first, it->second);
+            caps += cb;
+        }
         std::fprintf(stderr, "I mailbox: %s-rank host mailboxes %s (%s; %s)%s [%d instance(s)%s: slots %s; "
-                     "flags %s]\n", world == 2 ? "two" : "four", mode, reason.c_str(), why.c_str(),
+                     "flags %s; slot bytes %s; %lld slot bytes pinned]\n", world == 2 ? "two" : "four",
+                     mode, reason.c_str(), why.c_str(),
                      env < 0 ? "; set BRILLIANCE_MAILBOX_MEM to override" : "", n,
                      n_sec ? (n_sec == n ? ", in named sections (hipHostRegister flags)"
                                          : ", some in named sections (hipHostRegister flags)") : "",
-                     list(got_sc).c_str(), list(got_fl).c_str());
+                     list(got_sc).c_str(), list(got_fl).c_str(), caps.c_str(), pinned_sc);
     }
     std::fflush(stderr);
     return named;
@@ -3841,7 +3854,26 @@ struct ArCall {
 /* Block count. PCIe saturates with very few blocks and more only help the local reduce, so the
  * count scales with the message and then stops: 1400 sixteen-byte words per block, floor 4,
  * ceiling max_nb. A tuned `nblocks` overrides it. */
+/* Brilliance, Task 04 (opt-in, BRILLIANCE_AR_NB_RULE=1; default off = the rule above, unchanged):
+ * on 2x R9700 the host-mailbox exchange is bound by the shared host path (~14 GB/s a card, write
+ * and read together, task04-bw-probe), which saturates with 4-8 blocks; past that, more blocks add
+ * flag round trips and push-check work without bytes. Measured with the production one-shot row
+ * (task03-xa-bench, 3 reps): 4 blocks to 512 KiB, 8 above. The kernels and every handshake, push
+ * check, resend and fault path are unchanged; only the grid. */
+static bool nb_rule_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("BRILLIANCE_AR_NB_RULE");
+        return v && v[0] == '1' && v[1] == 0;
+    }();
+    return on;
+}
 static int nb_for(long long words16, int max_nb) {
+    if (nb_rule_on()) {
+        long long nb = words16 <= 32768 ? 4 : 8;   /* 32768 words = 512 KiB */
+        if (nb > max_nb) nb = max_nb;
+        if (nb > words16) nb = words16 > 0 ? words16 : 1;
+        return (int)nb;
+    }
     long long nb = words16 / 1400;
     if (nb < 4) nb = 4;
     if (nb > max_nb) nb = max_nb;

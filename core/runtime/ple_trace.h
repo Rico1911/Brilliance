@@ -51,11 +51,27 @@ struct PleTraceMeta {
 
 /* Whether BRILLIANCE_PLE_TRACE asks for a trace, and the directory (read once a process). */
 bool ple_trace_requested(std::string* dir);
+/* Whether BRILLIANCE_COLL_TRACE asks for a collective trace, and the directory (Task 04). */
+bool coll_trace_requested(std::string* dir);
 
 class PleTrace {
 public:
     /* Null unless ple_trace_requested(). Called on the rank's thread with its device current. */
     static std::unique_ptr<PleTrace> open(int rank, int device);
+    /* The collective trace (BRILLIANCE_COLL_TRACE): the same file format and machinery, records of
+     * kPleKindColl only, file coll-trace-p<pid>-r<rank>.bin, and a sidecar coll-names-p<pid>-r<rank>.txt
+     * naming the collective ops and the kernel rows (sidecar()). */
+    static std::unique_ptr<PleTrace> open_coll(int rank, int device);
+    /* Immediately before a collective's device launch on `s`: the start stamp (Windows) or the
+     * timing event (elsewhere). */
+    void coll_before(RadStream s);
+    /* A collective launch, after it was issued on `s` (device) or ran (host, `host_ms`). */
+    void coll(RadStream s, const PleTraceMeta& meta, uint64_t op_index, uint32_t kernel_id,
+              int64_t bytes, int64_t numel, bool host, double host_ms);
+    /* The sidecar's stream (null for a PLE trace); lines are written by Ctx. */
+    std::FILE* sidecar() const { return side_; }
+    /* Whether launches are timed (BRILLIANCE_PLE_TRACE_TIMING, default on). */
+    bool timing() const { return timing_; }
     ~PleTrace();
 
     PleTrace(const PleTrace&) = delete;
@@ -91,15 +107,20 @@ private:
                   const PleTraceMeta& meta, uint32_t flags);
     void     push(Pending&& p);
     void     writer_main();
+    static std::unique_ptr<PleTrace> open_as(int rank, int device, const std::string& dir,
+                                             const char* stem, const char* what);
 
     int         rank_ = 0, device_ = 0;
     bool        timing_ = true;
     std::FILE*  f_ = nullptr;
+    std::FILE*  side_ = nullptr;           /* collective trace's name table */
+    const char* what_ = "ple trace";
     std::string path_;
     uint8_t*    ring_mem_ = nullptr;       /* pinned host staging */
     PleRing     ring_;
     uint64_t    seq_ = 0;
     RadEvent    pending_a_ = nullptr;      /* before()'s event, consumed by after() */
+    int64_t     stamp_off_ = -1, stamp_pad_ = 0;   /* coll_before()'s staging, consumed by coll() */
 
     std::mutex              mu_;
     std::condition_variable cv_work_, cv_space_;

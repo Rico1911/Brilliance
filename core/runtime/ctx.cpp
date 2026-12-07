@@ -85,6 +85,7 @@ void Ctx::shutdown() {
     if (lane1_) rad_stream_sync(lane1_);
     /* After the syncs, so every traced copy has landed (runtime/ple_trace.h). */
     ple_trace_.reset();
+    coll_trace_.reset();
 
     for (PassTape& t : tapes_) tape_drop(t);
     tapes_.clear();
@@ -149,8 +150,9 @@ int Ctx::prepare() {
     /* Brilliance, Task 01: a traced Ctx must see every gather it issues, which a played pass
      * would not pass through issue(). */
     ple_trace_open();
+    coll_trace_open();
     tape_on_ = record_passes_ && tape_supported() && !profiling_ && !oracle_ && !taps &&
-               !ple_trace_;
+               !ple_trace_ && !coll_trace_;
     if (taps && record_passes_ && tape_supported() && rank_ == 0)
         RAD_INFO("recorded passes: off, the program accumulates calibration Grams (gram_accum)");
     return RAD_OK;
@@ -1810,10 +1812,69 @@ void Ctx::ple_trace_open() {
         (main_op ? n_main : n_hint) += 1;
     }
     ple_trace_ = PleTrace::open(rank_, device_);
+    /* Task 04: the gather timing needs the CP profiler's timestamps (see coll_trace_open). */
+    if (ple_trace_ && ple_trace_->timing()) aql::set_profiling_enabled(true);
     if (ple_trace_)
         RAD_INFO("ple trace: rank %d traces %d step gather(s) (M <= %lld) and %d hint gather(s); "
                  "recorded passes are off for this context", rank_, n_main, (long long)hi_max,
                  n_hint);
+}
+
+void Ctx::coll_trace_open() {
+    coll_trace_.reset();
+    coll_knames_.clear();
+    if (!coll_trace_requested(nullptr) || !program_) return;
+    coll_trace_ = PleTrace::open_coll(rank_, device_);
+    if (!coll_trace_) return;
+    /* Event pairs carry packet-processor timestamps only with the CP profiler on (aql.cpp, off by
+     * default); without it the trace's launch times are not measurements. */
+    if (coll_trace_->timing()) aql::set_profiling_enabled(true);
+    int n_coll = 0;
+    if (std::FILE* f = coll_trace_->sidecar()) {
+        for (size_t h = 1; h < plans_.size(); ++h) {
+            const OpPlan& p = plans_[h];
+            if (!p.collective || !p.info) continue;
+            ++n_coll;
+            std::fprintf(f, "op\t%zu\t%s\t%s\t%d\tbilled=%d\twidth=%lld\n", h, p.info->op.c_str(),
+                         p.info->base.str().c_str(), (int)p.info->index, (int)p.billed,
+                         (long long)p.bill_width);
+        }
+        std::fflush(f);
+    }
+    RAD_INFO("coll trace: rank %d traces %d collective op(s); recorded passes are off for this "
+             "context", rank_, n_coll);
+}
+
+uint32_t Ctx::coll_kernel_id(const char* name) {
+    if (!name) name = "?";
+    for (size_t i = 0; i < coll_knames_.size(); ++i)
+        if (coll_knames_[i] == name || !std::strcmp(coll_knames_[i], name)) return (uint32_t)i;
+    coll_knames_.push_back(name);
+    if (std::FILE* f = coll_trace_ ? coll_trace_->sidecar() : nullptr) {
+        std::fprintf(f, "kernel\t%zu\t%s\n", coll_knames_.size() - 1, name);
+        std::fflush(f);
+    }
+    return (uint32_t)(coll_knames_.size() - 1);
+}
+
+PleTraceMeta Ctx::trace_meta(uint32_t kind) const {
+    PleTraceMeta m;
+    m.kind = kind;
+    m.lane = lane_;
+    if (const RadBatch* b = batch_) {
+        m.step = b->step;
+        m.phase = (int32_t)b->phase;
+        m.draft_pass = b->draft_pass;
+        m.n_spec = b->n_spec;
+        m.n_tok = b->n_tok;
+        m.n_seq = b->n_seq;
+        switch (b->phase) {
+            case RAD_PHASE_PREFILL: m.n_seq_dec = 0; m.n_tok_dec = 0; break;
+            case RAD_PHASE_DECODE:  m.n_seq_dec = b->n_seq; m.n_tok_dec = b->n_tok; break;
+            default:                m.n_seq_dec = b->n_seq_decode; m.n_tok_dec = b->n_tok_decode;
+        }
+    }
+    return m;
 }
 
 void Ctx::ple_trace_record(rad_op h, int dom, const RadTensor* t, int n_opd, int64_t n,

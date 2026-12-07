@@ -1256,6 +1256,12 @@ int Ctx::issue_body(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
     const uint8_t ple_k =
         ple_trace_ && (size_t)h < ple_op_kind_.size() ? ple_op_kind_[(size_t)h] : 0;
     std::chrono::steady_clock::time_point ple_t0{};
+    /* Brilliance, Task 04: the opt-in collective trace, the same pattern. */
+    const bool coll_k = coll_trace_ && p.collective;
+    if (coll_k) {
+        if (dom == RAD_DOMAIN_HOST) ple_t0 = std::chrono::steady_clock::now();
+        else                        coll_trace_->coll_before(cur_stream());
+    }
     if (ple_k) {
         if (dom == RAD_DOMAIN_HOST) ple_t0 = std::chrono::steady_clock::now();
         else                        ple_trace_->before(cur_stream());
@@ -1341,6 +1347,17 @@ int Ctx::issue_body(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
         s = ip.launch(la, cur_stream());
     }
     if (peer) rad_dev_peer_launch(0);
+    if (coll_k && s >= 0) {
+        const int bits = n_opd > p.bill_opd ? rad_dtype_bits(t[p.bill_opd].dtype) : 0;
+        const int64_t numel = p.billed ? n * p.bill_width : n;
+        coll_trace_->coll(cur_stream(), trace_meta(kPleKindColl), (uint64_t)h,
+                          coll_kernel_id(ip.row && ip.row->info ? ip.row->info->name : nullptr),
+                          numel * (bits > 0 ? bits : 0) / 8, numel, dom == RAD_DOMAIN_HOST,
+                          dom == RAD_DOMAIN_HOST
+                              ? std::chrono::duration<double, std::milli>(
+                                    std::chrono::steady_clock::now() - ple_t0).count()
+                              : 0.0);
+    }
     if (ple_k && s >= 0)
         ple_trace_record(h, dom, t, n_opd, n,
                          dom == RAD_DOMAIN_HOST

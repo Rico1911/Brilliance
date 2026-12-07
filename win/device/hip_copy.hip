@@ -121,6 +121,22 @@ inline unsigned blocks_for(uint64_t n, uint64_t per_block) {
 
 }  // namespace
 
+/* Brilliance, Task 04: the collective trace's clock (core/runtime/ple_trace.cpp). One thread
+ * stores the card's constant 100 MHz wall clock where the stream reaches it, so two stamps around
+ * a launch bound it in stream order. HIP event pairs do not: on this runtime they read 76-168 us
+ * around a 50 us kernel and go negative (Task 04, evtest). */
+__global__ void brl_stamp(unsigned long long* dst) {
+    if (threadIdx.x == 0) __hip_atomic_store(dst, wall_clock64(), __ATOMIC_RELAXED,
+                                             __HIP_MEMORY_SCOPE_SYSTEM);
+}
+
+extern "C" int brl_hip_stamp(void* dst, void* stream) {
+    rad::OnStreamCard on(stream);
+    hipLaunchKernelGGL(brl_stamp, dim3(1), dim3(32), 0, (hipStream_t)stream,
+                       (unsigned long long*)dst);
+    return hipPeekAtLastError() == hipSuccess ? 0 : -1;
+}
+
 /* A small copy as a kernel on `stream` (hipnative's n_memcpy_async while the copy engines are on):
  * both ends memory the card reaches, device or pinned host. 0, or -1 with the launch error left. */
 extern "C" int brl_hip_copy(void* dst, const void* src, uint64_t bytes, void* stream) {

@@ -27,13 +27,19 @@ static constexpr uint32_t kPleTraceVersion = 1;
 static constexpr uint32_t kPleRecMagic     = 0x52454c50u;             /* "PLER" */
 
 /* Record kinds: the step's own gather, or a draft pass's hint gather (rad_block_ple.h). */
-enum : uint32_t { kPleKindMain = 1, kPleKindHint = 2 };
+/* kPleKindColl (Task 04, BRILLIANCE_COLL_TRACE): a collective launch, no ids. Its record reuses
+ * the gather fields: table_ptr = the program's op index, row_bytes = message bytes (operand 0),
+ * m_rows = message elements, n_vocab = the resolved kernel row's id in the sidecar name table,
+ * gather_ms = the device event pair around the launch (peer wait included). */
+enum : uint32_t { kPleKindMain = 1, kPleKindHint = 2, kPleKindColl = 3 };
 
 /* Record flags. */
 enum : uint32_t {
     kPleFlagDropped   = 1u,   /* the ring had no room within the wait bound: ids not recorded */
     kPleFlagHostGather = 2u,  /* a host-site gather (libavx): ids copied on the issuing thread */
     kPleFlagTimed     = 4u,   /* gather_ms holds a device event pair around the launch */
+    kPleFlagStamped   = 8u,   /* Task 04, a collective record: two u64 card wall-clock stamps
+                                 (100 MHz) before and after the launch follow it (n_ids = 4) */
 };
 
 #pragma pack(push, 1)

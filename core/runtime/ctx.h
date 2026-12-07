@@ -1116,6 +1116,14 @@ private:
     void ple_trace_open();
     void ple_trace_record(rad_op h, int dom, const RadTensor* t, int n_opd, int64_t n,
                           double host_ms);
+    /* Brilliance, Task 04: the opt-in collective trace (BRILLIANCE_COLL_TRACE, same machinery).
+     * Null unless requested; one record per collective launch with its message size and a device
+     * event pair around it. */
+    std::unique_ptr<PleTrace> coll_trace_;
+    std::vector<const char*>  coll_knames_;
+    void     coll_trace_open();
+    uint32_t coll_kernel_id(const char* name);
+    PleTraceMeta trace_meta(uint32_t kind) const;
 
     /* Profiling. Off by default; when on it adds synchronisations that change the mover's slot
      * supply, so profiled and unprofiled runs are not comparable (spec §16). */
