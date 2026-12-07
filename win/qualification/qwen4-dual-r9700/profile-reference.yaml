@@ -1,0 +1,44 @@
+# Historical measured configuration, adapted only to remove local paths.
+# Requires the compatible local branch and optional external vision adapter.
+# Not a qualification of unmodified main; not a shipping profile.
+server:
+  host: 127.0.0.1
+  port: 18136
+  # radiance-home: set to the matching local install/share/radiance
+  log: info
+cards: [0, 1]
+models:
+  qwen4-iq8r:
+    model: path/to/qwen4-35b-a3b-iq8r-df2.rad
+    tp: 2
+    p2p: off
+    tp-wire: exact
+    weight-prefetch: off
+    max-model-len: 131072
+    max-num-seqs: 8
+    max-num-batched-tokens: 2048
+    gpu-headroom-mib: 2048
+    host-headroom-mib: 16384
+    kv-cache-dtype: i8
+    state-cache-dtype: f32
+    ngram-placement: ram
+    embedding-placement: ram
+    checkpoint-slots: 8
+    prefix-cache-mib: 256
+    no-prefix-cache: false
+    deterministic: true
+    num-speculative-tokens: 7
+    temp: 1.0
+    top-p: 0.95
+    top-k: 20
+    min-p: 0.0
+    presence-penalty: 0.0
+    repetition-penalty: 1.0
+    reasoning-effort: xhigh
+    checkpoint-draft-window: true
+    kv-resident: 1048576
+    mm-max-patches: 65536
+    draft-coupling: on
+    draft-depth: adaptive
+    draft-depth-max: 7
+    draft-depth-stop: 0.85
