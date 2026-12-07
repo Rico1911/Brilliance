@@ -19538,14 +19538,21 @@ static void iqr_gated_case(const Plugin& pl, int B, int64_t M, int64_t n, int64_
     }
     auto launch = [](const RadKernelInfo* k, std::vector<RadTensor> ts, std::vector<RadParam> ps) { return st_r4d_launch(k, std::move(ts), std::move(ps)); };
     const RadTensor tw = T(d_w, lw.dtype, { N, K }), ts = T(d_s, ls.dtype, { N, nkb });
-    int r1 = RAD_OK;
-    /* Twice: the second call finds the group counters the first left at zero. */
-    for (int rep = 0; rep < 2 && r1 == RAD_OK; ++rep)
-        r1 = launch(rg, { T(d_a, RAD_I8, { M, K }), T(d_as, RAD_F32, { M, nkb }), tw, ts,
-                          T(d_q, RAD_I8, { M, n }), T(d_sc, RAD_F32, { M, n / 128 }),
-                          T(d_yb, RAD_BF16, { M, n }) },
-                    { PI("M", M), PI("N", N), PI("K", K), PI("group", 128), PS("dtype", "i8a8h"),
-                      PS("act", "silu") });
+    /* The row's `chain` parameter absent, 0 and 1 (UP-03/#933: the gated entry never read it, so
+     * the GEMV and the 16-token tile picked their chained or plain form from an uninitialised
+     * field). Outside the engine no chain record reaches the launch, so every form must give the
+     * same bytes. The first launch finds the group counters fresh, the later ones at zero. */
+    struct ChainArg { const char* label; int v; };
+    const ChainArg chains[] = { { "chain absent", -1 }, { "chain 0", 0 }, { "chain 1", 1 } };
+    auto gated = [&](int cv) {
+        std::vector<RadParam> gp = { PI("M", M), PI("N", N), PI("K", K), PI("group", 128),
+                                     PS("dtype", "i8a8h"), PS("act", "silu") };
+        if (cv >= 0) gp.push_back(PI("chain", cv));
+        return launch(rg, { T(d_a, RAD_I8, { M, K }), T(d_as, RAD_F32, { M, nkb }), tw, ts,
+                            T(d_q, RAD_I8, { M, n }), T(d_sc, RAD_F32, { M, n / 128 }),
+                            T(d_yb, RAD_BF16, { M, n }) }, gp);
+    };
+    int r1 = gated(-1);
     std::vector<RadTensor> tm = { T(d_a, RAD_I8, { M, K }), T(d_as, RAD_F32, { M, nkb }), tw, ts,
         T(d_y, RAD_BF16, { M, N }), T(nullptr, RAD_F32, { 1 }), T(nullptr, RAD_U8, { 1 }) };
     absent(tm[5]); absent(tm[6]);
@@ -19561,14 +19568,22 @@ static void iqr_gated_case(const Plugin& pl, int B, int64_t M, int64_t n, int64_
     }
     std::vector<uint8_t> q((size_t)(M * n)), q2(q.size()), sc((size_t)(M * (n / 128)) * 4), sc2(sc.size()),
         yb((size_t)(M * n) * 2), yb2(yb.size());
-    dget_into(d_q, q); dget_into(d_q2, q2);
-    dget_into(d_sc, sc); dget_into(d_sc2, sc2);
-    dget_into(d_yb, yb); dget_into(d_yb2, yb2);
-    size_t dq = 0, ds = 0, dy = 0;
-    for (size_t i = 0; i < q.size(); ++i) dq += q[i] != q2[i];
-    for (size_t i = 0; i < sc.size(); i += 4) ds += std::memcmp(&sc[i], &sc2[i], 4) != 0;
-    for (size_t i = 0; i < yb.size(); i += 2) dy += std::memcmp(&yb[i], &yb2[i], 2) != 0;
-    ok(nm, dq == 0 && ds == 0 && dy == 0, fmt("%zu codes, %zu scales, %zu products differ", dq, ds, dy));
+    dget_into(d_q2, q2); dget_into(d_sc2, sc2); dget_into(d_yb2, yb2);
+    for (const ChainArg& c : chains) {
+        if (c.v >= 0) {
+            hipMemset(d_q, 0x5A, q.size()); hipMemset(d_sc, 0x5A, sc.size());
+            hipMemset(d_yb, 0x5A, yb.size());
+            const int rc = gated(c.v);
+            if (rc != RAD_OK) { ok((std::string(nm) + ", " + c.label).c_str(), false, "rc " + std::to_string(rc)); continue; }
+        }
+        dget_into(d_q, q); dget_into(d_sc, sc); dget_into(d_yb, yb);
+        size_t dq = 0, ds = 0, dy = 0;
+        for (size_t i = 0; i < q.size(); ++i) dq += q[i] != q2[i];
+        for (size_t i = 0; i < sc.size(); i += 4) ds += std::memcmp(&sc[i], &sc2[i], 4) != 0;
+        for (size_t i = 0; i < yb.size(); i += 2) dy += std::memcmp(&yb[i], &yb2[i], 2) != 0;
+        ok(c.v < 0 ? nm : (std::string(nm) + ", " + c.label).c_str(), dq == 0 && ds == 0 && dy == 0,
+           fmt("%zu codes, %zu scales, %zu products differ", dq, ds, dy));
+    }
 }
 
 /* --perfiqr: the IQR row at one shape over the V4 trunk's form (a 2^16-state computed trellis of
