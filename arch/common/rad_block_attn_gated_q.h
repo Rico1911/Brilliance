@@ -465,7 +465,7 @@ inline int AttnGatedQ::declare(RadBuilder* b, Names& nm, const Geom& geom, int l
     const bool qkv_lora = (src.qg && rad_lora_source_targeted(b, src.qg)) ||
                           (src.k  && rad_lora_source_targeted(b, src.k)) ||
                           (src.v  && rad_lora_source_targeted(b, src.v));
-    if (q4_opt_on("RADIANCE_Q4_ATTN_QKV_MULTI") &&
+    if (q4_fused_on("RADIANCE_Q4_ATTN_QKV_MULTI") &&
         !qkv_lora && w.h.q8_fed && w.h.q8_rot &&
         w.h.g8 == RAD_SCALE_GROUP && (g.n_embd % RAD_SCALE_GROUP) == 0 &&
         (qg_dim % 16) == 0 && (kv_dim % 16) == 0 &&

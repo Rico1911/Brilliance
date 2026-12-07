@@ -340,8 +340,9 @@ static bool hc_wread_on() {
  * The math of every emitted row is unchanged; only rows nobody reads are skipped. */
 static bool q4_tail_skip_on() {
     static const bool on = [] {
+        /* On by default on this model since RF-02 (bit-identical outputs); 0 disables it. */
         const char* e = getenv("RADIANCE_Q4_TAIL_SKIP");
-        return e && e[0] && !(e[0] == '0' && !e[1]);
+        return !e || (e[0] && !(e[0] == '0' && !e[1]));
     }();
     return on;
 }
@@ -599,6 +600,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     if (!b || !meta || !ctx) return RAD_E_INVAL;
     if (ctx->rank < 0 || ctx->rank >= MAX_RANKS || rad_build_slot(ctx) >= MAX_SLOTS)
         return RAD_E_INVAL;
+    /* RF-02: the fused-op switches are on by default for this model (rad_q4_switch.h). */
+    rad::arch::g_q4_fused_default = true;
 
     /* A sizing declare writes scratch: the step reads g_model, filled by the real declare at the
      * real max_tok (RadBuildCtx::shape_probe). */

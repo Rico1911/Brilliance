@@ -293,7 +293,7 @@ inline int QsaIndexer::declare(RadBuilder* b, Names& nm, const Geom& geom, int l
     const bool wpt_mode_ok = !g.rope_mc ||
                              !std::strcmp(g.rope_mode, "mrope") ||
                              !std::strcmp(g.rope_mode, "imrope");
-    if (q4_opt_on("RADIANCE_Q4_QSA_FUSED") && !std::strcmp(g.dtype, "bf16") &&
+    if (q4_fused_on("RADIANCE_Q4_QSA_FUSED") && !std::strcmp(g.dtype, "bf16") &&
         (c.head_dim == 128 || c.head_dim == 256) &&
         c.ratio == 4 && c.rot >= 0 && c.rot <= c.head_dim && (c.rot & 1) == 0 &&
         wpt_mode_ok && rad_op_declared(b, "qsa_work_bkey_tail")) {

@@ -679,7 +679,7 @@ inline int Dflash2::declare(RadBuilder* b, Names& nm, const Geom& geom, const Co
         const bool group_ok = cfg.act_i8
             ? ((qgr == 128 || qgr == 256) && (g.n_embd % qgr) == 0)
             : (qgr == RAD_SCALE_GROUP && (g.n_embd % qgr) == 0);
-        if (q4_opt_on("RADIANCE_Q4_DF2_NORMQ") &&
+        if (q4_fused_on("RADIANCE_Q4_DF2_NORMQ") &&
             !std::strcmp(g.dtype, "bf16") && group_ok && (cfg.act_i8 || g.wadd == 0.0f) &&
             rad_op_declared(b, cnop)) {
             const rad_op h = RAD_OP_OPT(
@@ -699,7 +699,7 @@ inline int Dflash2::declare(RadBuilder* b, Names& nm, const Geom& geom, const Co
         op_cnorm = dflash_decl_rmsnorm(b, g, crows, g.n_embd, g.wadd, g.dtype, w_hnorm, w.c, w.c);
         op_qc    = dflash_decl_quant(b, qop, crows, g.n_embd, qgr, g.dtype, w.c, w.cq, w.cs);
     }
-    const bool multi_ok = q4_opt_on("RADIANCE_Q4_DF2_QKV") &&
+    const bool multi_ok = q4_fused_on("RADIANCE_Q4_DF2_QKV") &&
                           cfg.act_i8 && cfg.act_g8 == RAD_SCALE_GROUP &&
                           (g.n_embd % RAD_SCALE_GROUP) == 0 && (kvd % 16) == 0 &&
                           rad_op_declared(b, "gemm_nt_q_multi");
@@ -981,7 +981,7 @@ inline int Dflash2::declare(RadBuilder* b, Names& nm, const Geom& geom, const Co
             (g.n_embd % cfg.group) == 0 &&
             cfg.block > 0 && (cfg.block & (cfg.block - 1)) == 0 &&
             (!block_lo || (block_lo > 0 && (block_lo & (block_lo - 1)) == 0)) &&
-            q4_opt_on("RADIANCE_Q4_DF2_CONV_FUSED");
+            q4_fused_on("RADIANCE_Q4_DF2_CONV_FUSED");
 
         if (conv_common_ok && cfg.act_i8 && cfg.group >= 4 && cfg.group <= 128 &&
             (qgr == 128 || qgr == 256) && (g.n_embd % qgr) == 0 &&
