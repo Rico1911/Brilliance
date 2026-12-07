@@ -1001,9 +1001,15 @@ int parse_tokenizer_json(const char* path, VocabBuild& out, bool use_post_proces
 
     RAD_TRY(parse_tokenizer_json_buf(text, path, out, use_post_processor_ids));
 
-    /* The sibling config carries the ids and the chat template. */
+    /* The sibling config carries the ids and the chat template. Brilliance: on Windows a path
+     * may use either separator; cut at '/' alone, a backslash path read the config from the
+     * working directory instead and every special id came out -1 (rad-convert, 2026-12-06). */
     const std::string p(path);
+#if defined(_WIN32)
+    const size_t slash = p.find_last_of("/\\");
+#else
     const size_t slash = p.find_last_of('/');
+#endif
     read_config(slash == std::string::npos ? std::string() : p.substr(0, slash + 1),
                 out, use_post_processor_ids);
 

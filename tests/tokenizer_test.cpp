@@ -730,6 +730,40 @@ TEST(the_post_processor_eos_can_override_the_config_name_for_qwen3_embeddings) {
     CHECK_EQ(vb.eot, 6);
 }
 
+#if defined(_WIN32)
+/* UP-13E (Brilliance 0.4.1): on Windows the tokenizer may be named with backslashes. Cut at '/'
+ * alone, the sibling tokenizer_config.json was looked up in the working directory instead and
+ * the config's eos never arrived. */
+TEST(a_backslash_path_finds_the_sibling_config_on_windows) {
+    std::string tmpl = radtest::tmpdir() + "/tok_bs_cfg.XXXXXX";
+    REQUIRE(mkdtemp(tmpl.data()) != nullptr);
+    const std::string dir = tmpl;
+    static const char* k_tok = R"JSON({
+  "added_tokens": [ {"id": 5, "content": "<|endoftext|>", "special": true} ],
+  "pre_tokenizer": { "type": "ByteLevel", "add_prefix_space": true, "use_regex": true },
+  "decoder": { "type": "ByteLevel" },
+  "model": { "type": "BPE",
+    "vocab": {"a": 0, "b": 1, "Ġ": 2, "ab": 3, "Ġa": 4, "<|im_end|>": 6},
+    "merges": ["a b", "Ġ a"] }
+})JSON";
+    static const char* k_cfg = R"JSON({"add_bos_token": false, "eos_token": "<|im_end|>"})JSON";
+    auto w = [&](const char* name, const char* body) {
+        FILE* f = std::fopen((dir + "/" + name).c_str(), "wb");
+        REQUIRE(f != nullptr);
+        const bool ok = std::fwrite(body, 1, std::strlen(body), f) == std::strlen(body);
+        std::fclose(f);
+        REQUIRE(ok);
+    };
+    w("tokenizer.json", k_tok);
+    w("tokenizer_config.json", k_cfg);
+    std::string bs = dir + "/tokenizer.json";
+    for (char& c : bs) if (c == '/') c = '\\';
+    VocabBuild vb;
+    REQUIRE(parse_tokenizer_json(bs.c_str(), vb) >= 0);
+    CHECK_EQ(vb.eos, 6);   /* the config's <|im_end|> */
+}
+#endif
+
 /* Special tokens are claimed longest first, not leftmost: "bcde" beats "ab" in "abcde" even
  * though "ab" starts earlier, and "<|im_start|>" is never cut by its prefix "<|im". */
 TEST(special_tokens_are_claimed_by_priority) {
