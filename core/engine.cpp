@@ -2468,6 +2468,15 @@ int Engine::save_checkpoints() {
             for (const StepEntry& e : plan.e) {
                 if (e.ckpt_slot < 0 || e.ckpt_tok < 0) continue;
                 if (ckpt_save_skip_) continue;     /* marked by the caller; nothing copied */
+                /* Radiance #935: a request cancelled while the step was in flight (a failed
+                 * restore among the causes, which left its recurrent state unrestored) still holds
+                 * its live state slots until commit() runs. Its state must not overwrite the slot:
+                 * a reservation can name an existing snapshot of the same prefix (another
+                 * session's), and that snapshot stays valid. commit() retires the mark. */
+                if (!e.req || e.req->state != ReqState::Running) {
+                    sched_.skip_ckpt_commit_locked(e.seq, (int64_t)e.ctx_len + e.ckpt_tok + 1);
+                    continue;
+                }
                 if (!state_slots_of(e.seq, &ckpt_slots_)) continue;
                 /* The window behind the checkpoint position. This step's chunk reaches it, and
                  * a window slides only from a step's first query, so a miss in a trunk group is a
