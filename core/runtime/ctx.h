@@ -21,6 +21,7 @@
 #include "rank_barrier.h"
 #include "residency.h"
 #include "rowprefetch.h"
+#include "ple_trace.h"
 #include "stager.h"
 #include "wtab.h"
 #include "device/device.h"
@@ -1106,6 +1107,15 @@ private:
     /* The layers this pass reported into `route_bank_`, as [lo, hi]; lo > hi when none. */
     int                    route_bank_ = -1, route_lo_ = 1, route_hi_ = 0;
     int                    route_flush();
+
+    /* Brilliance, Task 01: the opt-in PLE row trace (runtime/ple_trace.h). Null unless
+     * BRILLIANCE_PLE_TRACE names a directory; `ple_op_kind_` is then kPleKindMain/kPleKindHint for
+     * the program's PLE gathers (embed_lookup_q) and 0 for every other op. */
+    std::unique_ptr<PleTrace> ple_trace_;
+    std::vector<uint8_t>      ple_op_kind_;
+    void ple_trace_open();
+    void ple_trace_record(rad_op h, int dom, const RadTensor* t, int n_opd, int64_t n,
+                          double host_ms);
 
     /* Profiling. Off by default; when on it adds synchronisations that change the mover's slot
      * supply, so profiled and unprofiled runs are not comparable (spec §16). */

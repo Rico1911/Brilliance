@@ -1251,6 +1251,15 @@ int Ctx::issue_body(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
     }
 #endif
     if (peer) rad_dev_peer_launch(1);
+    /* Brilliance, Task 01: the opt-in PLE row trace (runtime/ple_trace.h). One null test when off;
+     * when on, a timing event before a PLE gather and its id copy after it, on its own stream. */
+    const uint8_t ple_k =
+        ple_trace_ && (size_t)h < ple_op_kind_.size() ? ple_op_kind_[(size_t)h] : 0;
+    std::chrono::steady_clock::time_point ple_t0{};
+    if (ple_k) {
+        if (dom == RAD_DOMAIN_HOST) ple_t0 = std::chrono::steady_clock::now();
+        else                        ple_trace_->before(cur_stream());
+    }
     int s;
     if (profiling_ && dom == RAD_DOMAIN_HOST) {
 
@@ -1332,6 +1341,12 @@ int Ctx::issue_body(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
         s = ip.launch(la, cur_stream());
     }
     if (peer) rad_dev_peer_launch(0);
+    if (ple_k && s >= 0)
+        ple_trace_record(h, dom, t, n_opd, n,
+                         dom == RAD_DOMAIN_HOST
+                             ? std::chrono::duration<double, std::milli>(
+                                   std::chrono::steady_clock::now() - ple_t0).count()
+                             : 0.0);
 #if defined(_WIN32)
     /* Brilliance: a collective must reach the card now, not when HIP next submits on its own
      * (rad_dev_submit, device.h). */

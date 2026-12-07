@@ -83,6 +83,8 @@ void Ctx::shutdown() {
      * destination of unwaited copies (spec §5.5) and the arena holds every kernel's operands. */
     if (stream_) rad_stream_sync(stream_);
     if (lane1_) rad_stream_sync(lane1_);
+    /* After the syncs, so every traced copy has landed (runtime/ple_trace.h). */
+    ple_trace_.reset();
 
     for (PassTape& t : tapes_) tape_drop(t);
     tapes_.clear();
@@ -144,7 +146,11 @@ int Ctx::prepare() {
      * hold more rows than their header says and be written late. */
     const bool taps = std::any_of(program_->ops.begin(), program_->ops.end(),
                                   [](const OpInfo& o) { return o.op == "gram_accum"; });
-    tape_on_ = record_passes_ && tape_supported() && !profiling_ && !oracle_ && !taps;
+    /* Brilliance, Task 01: a traced Ctx must see every gather it issues, which a played pass
+     * would not pass through issue(). */
+    ple_trace_open();
+    tape_on_ = record_passes_ && tape_supported() && !profiling_ && !oracle_ && !taps &&
+               !ple_trace_;
     if (taps && record_passes_ && tape_supported() && rank_ == 0)
         RAD_INFO("recorded passes: off, the program accumulates calibration Grams (gram_accum)");
     return RAD_OK;
@@ -1775,6 +1781,63 @@ void Ctx::flush_issued() {
             unflushed_[w++] = i;
     }
     unflushed_.resize(w);
+}
+
+/* ================================================================== PLE row trace (Task 01) */
+
+void Ctx::ple_trace_open() {
+    ple_trace_.reset();
+    ple_op_kind_.clear();
+    if (!ple_trace_requested(nullptr) || !program_) return;
+    /* The PLE layer declares its gathers as `embed_lookup_q`: the step's own over max_tok * heads
+     * rows and, with a drafter, the hint's over max_seqs * heads (rad_block_ple.h). The larger
+     * band is the step's gather. */
+    int64_t hi_max = 0;
+    for (const OpInfo& o : program_->ops)
+        if (o.op == "embed_lookup_q" && o.range_hi > hi_max) hi_max = o.range_hi;
+    if (hi_max == 0) {
+        if (rank_ == 0)
+            RAD_INFO("ple trace: requested, but this program declares no embed_lookup_q; off");
+        return;
+    }
+    ple_op_kind_.assign(plans_.size(), 0);
+    int n_main = 0, n_hint = 0;
+    for (size_t h = 1; h < plans_.size(); ++h) {
+        const OpInfo* o = plans_[h].info;
+        if (!o || o->op != "embed_lookup_q") continue;
+        const bool main_op = o->range_hi == hi_max;
+        ple_op_kind_[h] = (uint8_t)(main_op ? kPleKindMain : kPleKindHint);
+        (main_op ? n_main : n_hint) += 1;
+    }
+    ple_trace_ = PleTrace::open(rank_, device_);
+    if (ple_trace_)
+        RAD_INFO("ple trace: rank %d traces %d step gather(s) (M <= %lld) and %d hint gather(s); "
+                 "recorded passes are off for this context", rank_, n_main, (long long)hi_max,
+                 n_hint);
+}
+
+void Ctx::ple_trace_record(rad_op h, int dom, const RadTensor* t, int n_opd, int64_t n,
+                           double host_ms) {
+    if (n_opd < 2) return;
+    PleTraceMeta m;
+    m.kind = ple_op_kind_[(size_t)h];
+    m.lane = lane_;
+    if (const RadBatch* b = batch_) {
+        m.step = b->step;
+        m.phase = (int32_t)b->phase;
+        m.draft_pass = b->draft_pass;
+        m.n_spec = b->n_spec;
+        m.n_tok = b->n_tok;
+        m.n_seq = b->n_seq;
+        switch (b->phase) {
+            case RAD_PHASE_PREFILL: m.n_seq_dec = 0; m.n_tok_dec = 0; break;
+            case RAD_PHASE_DECODE:  m.n_seq_dec = b->n_seq; m.n_tok_dec = b->n_tok; break;
+            default:                m.n_seq_dec = b->n_seq_decode; m.n_tok_dec = b->n_tok_decode;
+        }
+    }
+    /* Operand 0 is the ids, operand 1 the table (docs/OPS.md, embed_lookup_q). */
+    if (dom == RAD_DOMAIN_HOST) ple_trace_->host(t[0], n, t[1], m, host_ms);
+    else                        ple_trace_->after(cur_stream(), t[0], n, t[1], m);
 }
 
 }  /* namespace rad */
