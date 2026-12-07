@@ -289,6 +289,18 @@ __device__ __forceinline__ void ru_update_body(RU_PARAMS)
   // something else reads the state cache. Without ANC there is nothing to do.
   const bool empty = (T <= 0);
   if (empty && !ANC) return;
+  // UP-02 (Radiance #933): T past what the conv window (CVT), the anchor's factor slots or the
+  // staged norm's LDS hold would index past them. The hosts never launch such a step (the conv
+  // fold's entry refuses eff > limit; the staged path is chosen only for indices_stride <=
+  // RU_TMAX); refused here before any LDS or slot is touched. Compile-time per instantiation.
+  if (!empty && ((CV && T > CVT) || ((ANC || STG) && T > RU_TMAX))) return;
+  // n_accepted is one-based in every step entry; outside [0, RU_TMAX] the anchor replay would read
+  // past its factor block. Checked before the conv window arrives on its counter, so a refused
+  // sequence leaves every workgroup out together. Only the anchor's instantiations read it here.
+  if constexpr (ANC) {
+    const int na = naccept ? naccept[n] : 1;
+    if (na < 0 || na > RU_TMAX) return;
+  }
 
   const int tid = threadIdx.x;
   const int row = (tid >> 1) + (VS > 1 ? blockIdx.z * NR : 0), half = tid & 1, k0 = half * RU_HK;
@@ -353,7 +365,7 @@ __device__ __forceinline__ void ru_update_body(RU_PARAMS)
       // A negative slot is padding: every workgroup of the sequence leaves here, so none arrives
       // on the counter.
       if (cslot < 0) return;
-      const int off = naccept ? naccept[n] - 1 : 0;
+      const int off = naccept ? max(naccept[n] - 1, 0) : 0;   // UP-02: never before the window
       const int ca = tid < RU_K ? hk * RU_K + tid : (Hg + hk) * RU_K + (tid - RU_K);
       const int cb = (2 * Hg + hv) * RU_V + tid;
       using CWT = std::conditional_t<CV == 2, float, unsigned short>;
@@ -454,7 +466,7 @@ __device__ __forceinline__ void ru_update_body(RU_PARAMS)
       ? (const ST*)(state + (size_t)(mrk == 0 ? sf2 : (mrk == 1 ? sf : sf0)) * st_slot
                     + (size_t)hv * st_head)
       : (const ST*)fb;
-  const int si = sidx[(size_t)n * sidx_stride + (ANC ? acol : (nacc - 1))];
+  const int si = sidx[(size_t)n * sidx_stride + (ANC ? acol : max(nacc - 1, 0))];
   // A negative slot is padding; 0 is a real slot.
   if (si < 0) return;
   /* Fixed 32-row group (see RU_FSTR), uniform per wave for any VS (a wave is 16 consecutive rows
@@ -1208,6 +1220,8 @@ static int ru_update_launch(
   // the staged path, which returns early and is the shipped anchor path.
   if (anc && indices_stride < 6) return -4;
   if (anc && (long long)indices_stride * RU_FSTR > state_head_stride) return -3;
+  // UP-02 (Radiance #933): the anchor mark is written at RU_MARK_OFF whatever indices_stride is.
+  if (anc && (long long)RU_MARK_OFF + (RU_ANC_MARK ? 1 : 0) > state_head_stride) return -3;
   if (ab_is_bf16 && !nm0 && vs == 1 && indices_stride <= RU_TMAX) {
 #define RU_PICKSTG2(ANCC, SDTC)                                                               \
   do { if (nt) RU_LAUNCH(1, 0, 1, 1, ANCC, 1, SDTC);                                          \
@@ -1275,6 +1289,7 @@ static int ru_conv_recurrent_launch(const RuConv& cv, const void* a, const void*
                                     bool chain) {
   if (anc && sidx_stride < 6) return RAD_E_SHAPE;
   if (anc && sidx_stride * RU_FSTR > st_head) return RAD_E_SHAPE;
+  if (anc && (long long)RU_MARK_OFF + (RU_ANC_MARK ? 1 : 0) > st_head) return RAD_E_SHAPE;
   const int sdt = state_fp16 ? 1 : 0;
   const long long slots_written = anc ? 1 : sidx_stride;
   const long long flood = (long long)N * slots_written * st_slot * (sdt ? 2 : 4);
@@ -1326,6 +1341,7 @@ static int ru_conv_recurrent_tree_launch(const RuConv& cv, const void* a, const 
                                          RadStream stream, int oq_i8, bool chain) {
   if (sidx_stride < 6) return RAD_E_SHAPE;
   if ((long long)RU_TMAX * RU_FSTR > st_head) return RAD_E_SHAPE;
+  if ((long long)RU_MARK_OFF + (RU_ANC_MARK ? 1 : 0) > st_head) return RAD_E_SHAPE;
   const int sdt = state_fp16 ? 1 : 0;
   const long long flood = (long long)N * st_slot * (sdt ? 2 : 4);
   const bool nt = flood <= (long long)RU_NT_MB * 1024 * 1024;

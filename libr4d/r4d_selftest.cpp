@@ -5789,6 +5789,62 @@ static void kv_store_case(const Plugin& pl, const char* name, const char* kv_dty
  * A second host chain always rolls back to the first token (what a kernel ignoring `num_accepted`
  * would produce) and must disagree with the device, so the check is sensitive.
  */
+/* UP-02 (Radiance #933): num_accepted 0 is not a step the engine issues (n_accepted is one-based),
+ * but the plain form indexed the state-index row as `nacc - 1`, reading one int before it. The
+ * guard reads it as one accepted token: the same output and state as num_accepted 1, byte for
+ * byte, and nothing read outside the row. */
+static void gdn_recurrent_nacc0(const Plugin& pl) {
+    const char* row = "gdn_recurrent_update_k128_v128_bf16_fp32state";
+    const char* nm  = "gdn_recurrent_update num_accepted 0 reads as 1";
+    if (!sel(row) && !sel(nm)) return;
+    const RadKernelInfo* r = require_row(pl, row, nm); if (!r) return;
+    const int64_t K = 128, V = 128, H = 2, Hg = 1, N = 3, Td = N;
+    const std::vector<uint16_t> hq = fill_rand_bf16((size_t)(Td * Hg * K), 11),
+        hk = fill_rand_bf16((size_t)(Td * Hg * K), 12), hv = fill_rand_bf16((size_t)(Td * H * V), 13),
+        ha = fill_rand_bf16((size_t)(Td * H), 14), hb = fill_rand_bf16((size_t)(Td * H), 15),
+        hz = fill_rand_bf16((size_t)(Td * H * V), 16);
+    const std::vector<float> halog = fill_rand_f32((size_t)H, 17, 0.5f),
+        hdtb = fill_rand_f32((size_t)H, 18, 0.5f), hnw = fill_rand_f32((size_t)V, 19),
+        hst = fill_rand_f32((size_t)(N * H * V * K), 20, 0.1f);
+    std::vector<uint16_t> out[2];
+    std::vector<float> st[2];
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<RadTensor> ts = {
+            T(nullptr, RAD_BF16, { Td, Hg, K }), T(nullptr, RAD_BF16, { Td, Hg, K }),
+            T(nullptr, RAD_BF16, { Td, H, V }),  T(nullptr, RAD_BF16, { Td, H }),
+            T(nullptr, RAD_BF16, { Td, H }),     T(nullptr, RAD_F32,  { H }),
+            T(nullptr, RAD_F32,  { H }),         T(nullptr, RAD_F32,  { N, H, V, K }),
+            /* every sequence its own slot, in reverse, so a neighbour's slot is a wrong one */
+            TI32({ N }, { 2, 0, 1 }),
+            TI32({ N }, rep_i32(N, pass == 0 ? 1 : 0)),
+            TI32({ N + 1 }, cu_even(N, Td)),
+            T(nullptr, RAD_BF16, { Td, H, V }),  T(nullptr, RAD_F32,  { V }),
+            T(nullptr, RAD_BF16, { Td, H, V }),
+        };
+        for (auto& t : ts) if (!t.data && t.rank) { t.data = alloc_for(t); if (!t.data) { ok(nm, false, "hipMalloc"); return; } }
+        dput_into(ts[0].data, hq); dput_into(ts[1].data, hk); dput_into(ts[2].data, hv);
+        dput_into(ts[3].data, ha); dput_into(ts[4].data, hb); dput_into(ts[5].data, halog);
+        dput_into(ts[6].data, hdtb); dput_into(ts[7].data, hst); dput_into(ts[11].data, hz);
+        dput_into(ts[12].data, hnw);
+        std::vector<RadParam> ps = { PI("q_len", 1), PI("head_k", K), PI("head_v", V),
+            PF("scale", 0.088388), PF("eps", 1e-6), PS("act", "silu") };
+        RadArgs a = make_args(ts, ps);
+        const int rc = r->launch(&a, (RadStream)nullptr);
+        const hipError_t he = (hipError_t)st_stream_sync(nullptr);
+        if (rc != RAD_OK || he != hipSuccess) {
+            ok(nm, false, "pass " + std::to_string(pass) + " rc=" + std::to_string(rc) +
+                          (he != hipSuccess ? std::string(" hip=") + hipGetErrorString(he) : ""));
+            return;
+        }
+        out[pass] = dget<uint16_t>(ts[13].data, (size_t)(Td * H * V));
+        st[pass]  = dget<float>(ts[7].data, (size_t)(N * H * V * K));
+    }
+    const bool same_o = std::memcmp(out[0].data(), out[1].data(), out[0].size() * 2) == 0;
+    const bool same_s = std::memcmp(st[0].data(), st[1].data(), st[0].size() * 4) == 0;
+    ok(nm, same_o && same_s, std::string("output ") + (same_o ? "same" : "DIFFERS") +
+                              ", state " + (same_s ? "same" : "DIFFERS"));
+}
+
 static void gdn_recurrent_anchor(const Plugin& pl) {
     const char* row = "gdn_recurrent_update_k128_v128_bf16_fp32state";
     const char* nm  = "gdn_recurrent_update anchor replays the accepted prefix";
@@ -44094,6 +44150,7 @@ static void device_phase(const Plugin& pl) {
             }
         }
         gdn_recurrent_anchor(pl);
+        gdn_recurrent_nacc0(pl);
         gdn_conv_fold(pl);
         gdn_tree_fold(pl);
         if (g_case && sel("gdn_tree_perf")) gdn_tree_perf(pl);
