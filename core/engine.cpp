@@ -1574,6 +1574,7 @@ int Engine::issue_ahead(const RadBatch** out) {
         sched_.expect_draft(serial_row_[(size_t)i].seq, depth_row_nodes(i));
     /* --draft-depth adaptive over a block: each row's prefix of it, from the walk's laws. */
     RAD_TRY(block_depth_decide());
+    if (phases_on_) phase_mark(PH_AH_DEPTH);
     for (int i = 0; i < block_rows_; ++i)
         sched_.expect_draft(block_row_[(size_t)i].seq,
                             depth_block_ ? depth_of_[(size_t)i] : block_steps_);
@@ -1592,6 +1593,7 @@ int Engine::issue_ahead(const RadBatch** out) {
     RAD_TRY(advance_all(ADV_TRUNK, 0, false));
     RAD_TRY(prepare_release(nb, /*ahead=*/true));
     if (seam_) RAD_TRY(seam_write(ppc::kCmdModel, nb));
+    if (phases_on_) phase_mark(PH_AH_BUILD);
     issue_what_.store(kIssueModel, std::memory_order_release);
     step_batch_.store(nb, std::memory_order_release);
     barrier_->arrive_and_wait();
@@ -1665,7 +1667,14 @@ int Engine::step_loop() {
                 "ahead, and this server issues none; ask the plugin for a chain", drafter_.name);
         return fail_loop(RAD_E_UNSUPPORTED);
     }
-    const bool t_on = (int)log_level() >= (int)Log::Debug;
+    /* Brilliance, RF-00: BRILLIANCE_STEP_PHASES=1 prints the phase line at info, without the rest
+     * of the debug log (a diagnostic: the marks are a clock read each). */
+    static const bool phases_env = [] {
+        const char* v = std::getenv("BRILLIANCE_STEP_PHASES");
+        return v && *v == '1';
+    }();
+    const bool t_on = phases_env || (int)log_level() >= (int)Log::Debug;
+    phases_on_ = t_on;
     /* Brilliance: the fault poll's test stand-in (test_fault_step_), on the host backend only, so a
      * card's run never carries it. */
     if (const char* v = std::getenv("BRILLIANCE_TEST_COLL_FAULT"); v && *v) {
@@ -1987,6 +1996,7 @@ int Engine::step_loop() {
         st = block_drafting() ? issue_block_drafter(b->step, so)
                               : issue_serial_drafter(b->step, so);
         if (st < 0) return fail_loop(st);
+        if (t_on) phase_mark(PH_DISSUE);
         /* PPC-1: the followers' share of the saves and the acceptance above, on their own
          * streams, before anything else is enqueued on them. */
         if (seam_) {
@@ -2004,6 +2014,7 @@ int Engine::step_loop() {
          * commit. The card runs straight on while the host waits, commits and stages. */
         st = issue_ahead(&ahead);
         if (st < 0) return fail_loop(st);
+        if (t_on) phase_mark(PH_AHEAD);
         st = embedding_ ? collect_pooled(b, so) : collect_step(b, so);
         /* The CPU tail (core/runtime/cputail.h): merges that ran past the watchdog (the card
          * recomputed them, the output is correct) and the switch-off, logged. */
@@ -2115,14 +2126,30 @@ int Engine::step_loop() {
             if (++phase_n_ == 128) {
                 double tot = 0;
                 for (int i = 0; i < PH_N; ++i) tot += phase_us_[i];
-                RAD_DEBUG("step %s: %.2f ms = plan %.2f begin %.2f build %.2f pre %.2f "
-                          "ranks %.2f save %.2f collect %.2f commit %.2f draft %.2f (mean/128)",
-                          b->phase == RAD_PHASE_DECODE ? "decode" : "other", tot / 128000.0,
-                          phase_us_[PH_PLAN] / 128000.0,  phase_us_[PH_BEGIN] / 128000.0,
-                          phase_us_[PH_BUILD] / 128000.0, phase_us_[PH_PRE] / 128000.0,
-                          phase_us_[PH_RANKS] / 128000.0, phase_us_[PH_SAVE] / 128000.0,
-                          phase_us_[PH_COLLECT] / 128000.0, phase_us_[PH_COMMIT] / 128000.0,
-                          phase_us_[PH_DRAFT] / 128000.0);
+                /* Ops issued per step on each of the first two ranks (Ctx::ops_issued). */
+                double ops[2] = {0, 0};
+                for (size_t i = 0; i < 2 && i < ranks_.size(); ++i) {
+                    const int64_t o = ranks_[i]->ctx.ops_issued();
+                    ops[i] = (double)(o - phase_ops0_[i]) / 128.0;
+                    phase_ops0_[i] = o;
+                }
+                const char* fmt_s = "step %s: %.2f ms = plan %.2f begin %.2f build %.2f pre %.2f "
+                                    "ranks %.2f save %.2f dissue %.2f depthwait %.2f abuild %.2f "
+                                    "ahead %.2f collect %.2f "
+                                    "commit %.2f draft %.2f (mean/128); ops/step %.1f %.1f; "
+                                    "tok %lld seq %lld";
+#define RF00_ARGS b->phase == RAD_PHASE_DECODE ? "decode" : "other", tot / 128000.0, \
+                  phase_us_[PH_PLAN] / 128000.0,  phase_us_[PH_BEGIN] / 128000.0, \
+                  phase_us_[PH_BUILD] / 128000.0, phase_us_[PH_PRE] / 128000.0, \
+                  phase_us_[PH_RANKS] / 128000.0, phase_us_[PH_SAVE] / 128000.0, \
+                  phase_us_[PH_DISSUE] / 128000.0, phase_us_[PH_AH_DEPTH] / 128000.0, \
+                  phase_us_[PH_AH_BUILD] / 128000.0, phase_us_[PH_AHEAD] / 128000.0, \
+                  phase_us_[PH_COLLECT] / 128000.0, phase_us_[PH_COMMIT] / 128000.0, \
+                  phase_us_[PH_DRAFT] / 128000.0, ops[0], ops[1], \
+                  (long long)b->n_tok, (long long)b->n_seq
+                if (phases_env) RAD_INFO(fmt_s, RF00_ARGS);
+                else            RAD_DEBUG(fmt_s, RF00_ARGS);
+#undef RF00_ARGS
                 for (int i = 0; i < PH_N; ++i) phase_us_[i] = 0;
                 phase_n_ = 0;
             }

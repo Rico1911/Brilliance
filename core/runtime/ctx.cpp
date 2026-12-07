@@ -1005,6 +1005,9 @@ void Ctx::dump_profile() const {
                         "page(s) ahead of their kernel, %lld of them beside it "
                         "(runtime/rowprefetch.h; --row-prefetch off turns it off)\n\n",
                 (long long)rowpf_calls_, (long long)rowpf_pages_, (long long)rowpf_beside_calls_);
+    /* Brilliance, RF-00: stderr into a file is fully buffered on Windows; a server ended by
+     * TerminateProcess would lose every table. */
+    fflush(stderr);
 }
 
 /* ================================================================== the step driver */

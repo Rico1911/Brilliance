@@ -1270,8 +1270,12 @@ private:
     /* Step-time attribution, Debug only (see the barrier in step_loop): time per scheduler phase.
      * The nine phases sum to the whole step, including the readback, commit and drafter after the
      * join. */
-    enum Ph { PH_PLAN, PH_BEGIN, PH_BUILD, PH_PRE, PH_RANKS, PH_SAVE, PH_COLLECT, PH_COMMIT,
-              PH_DRAFT, PH_N };
+    /* Brilliance, RF-00: PH_DISSUE (the drafter's passes queued) and PH_AHEAD (the next pass
+     * issued by every rank) split what was `collect`; PH_COLLECT is then the wait alone. */
+    enum Ph { PH_PLAN, PH_BEGIN, PH_BUILD, PH_PRE, PH_RANKS, PH_SAVE, PH_DISSUE, PH_AH_DEPTH,
+              PH_AH_BUILD, PH_AHEAD, PH_COLLECT, PH_COMMIT, PH_DRAFT, PH_N };
+    bool    phases_on_ = false;   /* RF-00: issue_ahead marks its own sub-phases */
+    int64_t phase_ops0_[2] = {};
     double phase_us_[PH_N] = {};
     int    phase_n_ = 0;
     std::chrono::steady_clock::time_point phase_t_{};

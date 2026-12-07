@@ -733,6 +733,7 @@ int Ctx::issue_lora(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
 }
 
 int Ctx::issue_body(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
+    ++n_ops_issued_;
     const auto t_iss0 = g_dbg_issue ? std::chrono::steady_clock::now()
                                     : std::chrono::steady_clock::time_point{};
     /* Step already aborted. rad_arch_step is void and keeps issuing; skip the rest so the first

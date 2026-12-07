@@ -516,6 +516,8 @@ public:
     /* Host synchronisations on the step path. Always zero unless per-op timing is on (spec §16);
      * tests read it. Teardown's drain is not counted. */
     int64_t     host_syncs()   const { return n_host_syncs_; }
+    /* Brilliance, RF-00: ops this context has issued (Ctx::issue_body), for the step phase line. */
+    int64_t     ops_issued()   const { return n_ops_issued_; }
     /* Of those, the host-op joins that drained the stream because an operand is untracked by the
      * host arena (host_join_drains); tests read it. */
     int64_t     host_drains()  const { return n_host_drains_; }
@@ -1162,6 +1164,7 @@ private:
     int64_t n_stream_waits_ = 0;
     int64_t n_wtab_patches_ = 0;
     int64_t n_host_syncs_ = 0;
+    int64_t n_ops_issued_ = 0;
     int64_t n_host_drains_ = 0;
     std::atomic<int64_t> ar_calls_{0}, ar_bytes_{0};
     /* The traffic of the passes played from tapes (traffic() adds the library's own count). */
