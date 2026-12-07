@@ -3858,7 +3858,7 @@ struct ArCall {
  * on 2x R9700 the host-mailbox exchange is bound by the shared host path (~14 GB/s a card, write
  * and read together, task04-bw-probe), which saturates with 4-8 blocks; past that, more blocks add
  * flag round trips and push-check work without bytes. Measured with the production one-shot row
- * (task03-xa-bench, 3 reps): 4 blocks to 512 KiB, 8 above. The kernels and every handshake, push
+ * (task03-xa-bench, 3 reps): 8 blocks above 512 KiB (Task 05: smaller messages unchanged). The kernels and every handshake, push
  * check, resend and fault path are unchanged; only the grid. */
 static bool nb_rule_on() {
     static const bool on = [] {
@@ -3868,10 +3868,13 @@ static bool nb_rule_on() {
     return on;
 }
 static int nb_for(long long words16, int max_nb) {
-    if (nb_rule_on()) {
-        long long nb = words16 <= 32768 ? 4 : 8;   /* 32768 words = 512 KiB */
+    /* Task 05: above 512 KiB only. In production decode (128-256 KiB verify messages at C4-C8)
+     * fewer blocks were slower than the original 5-11 (stamped trace: 192 KiB at C6 +9.9 % with 4
+     * blocks), unlike the isolated bench, so every message up to 512 KiB keeps the original rule
+     * below and its grid byte for byte; prefill/mixed messages above get 8 blocks. */
+    if (nb_rule_on() && words16 > 32768) {   /* 32768 words = 512 KiB */
+        long long nb = 8;
         if (nb > max_nb) nb = max_nb;
-        if (nb > words16) nb = words16 > 0 ? words16 : 1;
         return (int)nb;
     }
     long long nb = words16 / 1400;
