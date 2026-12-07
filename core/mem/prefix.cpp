@@ -463,10 +463,24 @@ CacheHit PrefixCache::lookup(const std::vector<int32_t>& tokens,
                              const std::vector<MMContentKey>& mm,
                              std::vector<std::vector<int32_t>>* blocks_out,
                              const HitCap* cap, uint64_t session, PrefixChain* chain) const {
+    return lookup_impl(tokens, mm, blocks_out, cap, session, chain, false);
+}
+
+CacheHit PrefixCache::probe_hit(const std::vector<int32_t>& tokens,
+                                const std::vector<MMContentKey>& mm,
+                                const HitCap* cap, PrefixChain* chain) const {
+    return lookup_impl(tokens, mm, nullptr, cap, 0, chain, true);
+}
+
+CacheHit PrefixCache::lookup_impl(const std::vector<int32_t>& tokens,
+                                  const std::vector<MMContentKey>& mm,
+                                  std::vector<std::vector<int32_t>>* blocks_out,
+                                  const HitCap* cap, uint64_t session, PrefixChain* chain,
+                                  bool read_only) const {
     CacheHit hit;
     if (blocks_out) { blocks_out->assign(groups_.size(), {}); }
     if (!enabled_ || tokens.empty()) return hit;
-    ++stats_.lookups;
+    if (!read_only) ++stats_.lookups;
 
     const int64_t n_full = (int64_t)tokens.size() / block_size_;
     /* A kept chain may run past what this lookup needs (a publish of the same request hashed the
@@ -519,10 +533,11 @@ CacheHit PrefixCache::lookup(const std::vector<int32_t>& tokens,
         }
     }
 
-    const uint64_t now = rad_mono_ns();
+    const uint64_t now = read_only ? 0 : rad_mono_ns();
     /* Deepest first, so the chain's first block is the most recent: under pressure a conversation
      * loses its end before its start, and what is left still hits. */
-    for (int64_t b = matched - 1; b >= 0; --b) touch(*matched_entries[(size_t)b], now);
+    if (!read_only)
+        for (int64_t b = matched - 1; b >= 0; --b) touch(*matched_entries[(size_t)b], now);
     if (blocks_out)
         for (int64_t b = 0; b < matched; ++b) {
             const Entry& e = *matched_entries[(size_t)b];
@@ -532,10 +547,12 @@ CacheHit PrefixCache::lookup(const std::vector<int32_t>& tokens,
         }
     /* A hit is a use for the tiers' idle clock too; otherwise a prefix hit every turn, or one just
      * promoted for this lookup, would look idle since its publish. */
-    if (tiers_ && matched > 0) tiers_->note_hits(hs.data(), matched, now);
+    if (!read_only && tiers_ && matched > 0) tiers_->note_hits(hs.data(), matched, now);
     hit.n_attn_tokens = (int32_t)(matched * block_size_);
-    stats_.block_hits += matched;
-    stats_.block_misses += n_full - matched;
+    if (!read_only) {
+        stats_.block_hits += matched;
+        stats_.block_misses += n_full - matched;
+    }
 
     /* ---- the split: how far the linear state can be reused ----
      * Recurrent state is reusable only at the deepest snapshot at or below n_attn_tokens; the
@@ -546,11 +563,12 @@ CacheHit PrefixCache::lookup(const std::vector<int32_t>& tokens,
     }
     const auto best = deepest(hit.n_attn_tokens);
     if (best == ck_by_prefix_.end()) {
-        ++stats_.ckpt_misses;
+        if (!read_only) ++stats_.ckpt_misses;
         return hit;
     }
     hit.n_linear_tokens = (int32_t)best->second.pos;
     hit.checkpoint_slot = best->second.slot;
+    if (read_only) return hit;
     best->second.used = best->second.resumed = ++clock_;
     best->second.used_ns = now;
     handed_.push_back(best->first);

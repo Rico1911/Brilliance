@@ -588,14 +588,19 @@ struct PCBinding final : IPrefixCache {
             chain->prompt = (int64_t)r.prompt.size();
             chain->mm = mm_;
         }
+        /* Without a block table this is the preempted-recompute gate
+         * (Scheduler::preempted_can_prefill), for a request that may not be admitted: read-only
+         * (Radiance #935), the request's kept chain still spares the hashing. */
+        if (!out) return m->probe_hit(r.prompt, mm_, cap, chain);
         /* r.id: the admission takes its conversation's snapshots over. */
         return m->lookup(r.prompt, mm_, out, cap, r.id, chain);
     }
 
     CacheHit probe(const Request& r, int64_t* off_device) const override {
         media_keys(r, &mm_, salt_id);
-        /* Session 0: a probe takes no conversation's snapshots over. */
-        const CacheHit h = m->lookup(r.prompt, mm_, nullptr, nullptr, 0);
+        /* Read-only (Radiance #935): ordering the waiting queue hands out no checkpoint, touches
+         * no LRU or clock, counts no lookup and takes no conversation's snapshots over. */
+        const CacheHit h = m->probe_hit(r.prompt, mm_);
         *off_device = restore_fn
             ? (int64_t)m->restorable_from(r.prompt, mm_).size() * m->block_size() : 0;
         return h;

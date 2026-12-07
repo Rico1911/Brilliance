@@ -318,6 +318,14 @@ public:
                     std::vector<std::vector<int32_t>>* blocks_out = nullptr,
                     const HitCap* cap = nullptr, uint64_t session = 0,
                     PrefixChain* chain = nullptr) const;
+    /* Radiance #935: lookup()'s CacheHit (attention prefix, deepest checkpoint, branch point,
+     * cap/give-back) for a request that may not be admitted: the waiting queue's ordering, the
+     * preempted-recompute gate, the handoff router. Read-only: no checkpoint handed out (handed_),
+     * no LRU or tier idle-clock touch, no checkpoint clock, no stats, no take-over. */
+    CacheHit probe_hit(const std::vector<int32_t>& tokens,
+                       const std::vector<MMContentKey>& mm,
+                       const HitCap* cap = nullptr,
+                       PrefixChain* chain = nullptr) const;
 
     /* Read-only admission probe: exact resident prefix, capped to a held
      * recurrent checkpoint on hybrid models. No LRU/stats/checkpoint mutation.
@@ -678,6 +686,10 @@ private:
      * a second session beside its conversation, two ladders where retention should keep one.
      * The admission's lookup and the publish both call it. */
     void take_over(uint64_t session, const std::vector<BlockHash>& hs, int64_t upto) const;
+    /* lookup() and probe_hit(): `read_only` leaves the cache as it found it. */
+    CacheHit lookup_impl(const std::vector<int32_t>& tokens, const std::vector<MMContentKey>& mm,
+                         std::vector<std::vector<int32_t>>* blocks_out, const HitCap* cap,
+                         uint64_t session, PrefixChain* chain, bool read_only) const;
     /* Take one key out of a session's index entry, and the entry when it empties. */
     void unindex_ckpt(uint64_t session, const BlockHash& key);
     /* For the debug lines: whether `c` is its session's deepest snapshot, and seconds since a
