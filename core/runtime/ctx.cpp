@@ -1746,9 +1746,11 @@ int Ctx::run_step(const RadBatch* b) {
     }
 
     /* Join lane 1 back into lane 0 before the step ends only when lane 1 has unjoined work:
-     * skips 2 cross-queue barriers on every single-lane pass (e.g. prefill). */
+     * skips 2 cross-queue barriers on every single-lane pass (e.g. prefill). Radiance #942: also
+     * when the pass failed part way (a recorded pass failing before it set lane1_used_), so lane
+     * 1 never outlives staged weights or the step's teardown. */
     lane_ = 0;
-    if (lane1_pending_ || lane1_used_) {
+    if (lane1_pending_ || lane1_used_ || (lane1_ && step_status_ < 0)) {
         const int lj = lane_join(1, 0);   /* no-op when lane 1 is unbuilt */
         if (lj < 0 && step_status_ >= 0) step_status_ = lj;
     }

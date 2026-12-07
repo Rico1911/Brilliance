@@ -681,7 +681,14 @@ int TierExec::wait_copy() {
     if (!copy_out_) return 1;
     (void)rad_dev_set(device_);
     const int st = rad_event_sync(ev_copy_);
-    if (st != RAD_OK) warn_once("waiting for the copy to host memory", st);
+    if (st != RAD_OK) {
+        /* Radiance #942: a failed wait leaves no copy to account; reporting it as finished
+         * would trust host slots the transfer may not have filled. */
+        warn_once("waiting for the copy to host memory", st);
+        copy_out_ = false;
+        verify_pending_.clear();
+        return st;
+    }
     return copy_state();
 }
 
@@ -782,6 +789,21 @@ int TierExec::issue_restore(std::vector<TierJob>& jobs, RadStream compute,
     if (!from && !p2p_in && arena)
         for (size_t i = 0; i < m; ++i)
             verify_check(jobs[i].key, (const char*)arena->at(jobs[i].host_slot));
+
+    /* Radiance #942: order the restore on the transfer stream behind the work already on
+     * `compute` (a chunk whose window or cancelled blocks were just recycled may still read or
+     * write them), so the scatter cannot race it. On the card: an event, no host wait. */
+    if (compute && compute != stream_) {
+        if (rad_event_record(ev_compute_, compute) != RAD_OK ||
+            rad_event_wait(stream_, ev_compute_) != RAD_OK) {
+            const int fence = rad_stream_sync(compute);
+            if (fence < 0) {
+                warn_once("ordering the restore after the step", fence);
+                if (leader_ && !reserved) unreserve(jobs);
+                return fence;
+            }
+        }
+    }
 
     /* From here a failure leaves blocks partly overwritten. Mark jobs started first, so report()
      * drops a failed started job instead of trusting its host copy. The compute stream waits on
