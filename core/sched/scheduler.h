@@ -691,6 +691,8 @@ public:
     int64_t tail_checkpoint(int64_t target, bool in_step = false, int64_t plen = -1) const;
     /* The exact resume grid's floor for a prompt of `plen` tokens (BRILLIANCE_SPAN_GRID, RF-06). */
     int64_t grid_floor_for(int64_t pos, int64_t plen) const;
+    /* Whether retention keeps an interval snapshot at `pos` below the tip `tip` (BRILLIANCE_CKPT_LADDER, RF-05, on by default). */
+    bool ladder_keeps(int64_t pos, int64_t tip, int64_t plen) const;
     /* The least recompute a snapshot at a shared head (CacheHit::branch_at) must save each later
      * request for the chunk split that takes it. */
     static constexpr int64_t kSharedHeadMin = 256;

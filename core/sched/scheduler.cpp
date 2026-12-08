@@ -2,6 +2,7 @@
  */
 #include "scheduler.h"
 #include "mem/parcel.h"
+#include "mem/prefix.h"
 #include "mm/processor.h"
 
 #include "server/sink.h"
@@ -1788,7 +1789,8 @@ int64_t Scheduler::plan_chunk(int64_t n_computed, int64_t n_target, int64_t budg
             want = tail - n_computed;
             if (checkpoint_pos) *checkpoint_pos = tail;
         } else if (periodic && (n_computed + want) % I == 0 &&
-                   grid_floor_for(n_computed + want, plen) == n_computed + want) {
+                   grid_floor_for(n_computed + want, plen) == n_computed + want &&
+                   ladder_keeps(n_computed + want, tail, plen)) {
             if (checkpoint_pos) *checkpoint_pos = n_computed + want;
         }
         /* A request's own checkpoint (Request::checkpoint_at), wherever it falls, as nearest
@@ -1996,6 +1998,34 @@ int64_t Scheduler::bidi_fit(const Request& r, int64_t n_computed, int64_t n_targ
  * chunks at the interval from 0 (every non-spanned step is planned at shared_tok, one interval).
  * Its snapshots and hits may then sit on that finer grid and stay exact, so a short agent turn
  * keeps the reuse it has without a span. `plen` < 0 (unknown) keeps the span grid. */
+/* BRILLIANCE_CKPT_LADDER (RF-05, on by default since its qualification; 0 restores writing every
+ * interval snapshot): write an interval
+ * snapshot only where retention will keep it. Under geometric-backoff a session keeps the tip and
+ * a ladder of about 2 log2(tip / interval) snapshots below it, and the rule is bucket-stable: a
+ * snapshot it drops is never one it would select later (GeometricBackoff). A prompt's prefill
+ * knows its session's tip in advance -- the tail snapshot (tail_checkpoint) -- so the snapshots
+ * retention would release are not copied out at all: 53 of 60 for a 122k prompt, each a
+ * 37.7 MiB-a-rank device-to-host copy over the host link the TP2 prefill is bound by, and a slot
+ * that, under pressure, evicted another session's snapshot. Chunking is unchanged (the split at
+ * the interval stays), so the outputs are too. Only the snapshot set an idle server keeps is the
+ * same; a snapshot nobody keeps is no longer there for a concurrent hit or a preemption between
+ * its write and the next retention. Without a tail snapshot (a short prompt) nothing changes. */
+bool Scheduler::ladder_keeps(int64_t pos, int64_t tip, int64_t plen) const {
+    static const bool on = [] {
+        const char* v = std::getenv("BRILLIANCE_CKPT_LADDER");
+        return !v || !(v[0] == '0' && !v[1]);
+    }();
+    const int64_t I = geo_.checkpoint_interval;
+    if (!on || I <= 0 || tip <= 0 || pos >= tip || cfg_.checkpoint_policy != "geometric-backoff")
+        return true;
+    std::vector<int64_t> all, keep;
+    for (int64_t p = I; p < tip; p += I)
+        if (grid_floor_for(p, plen) == p) all.push_back(p);
+    all.push_back(tip);
+    GeometricBackoff(I).select(all, &keep);
+    return std::find(keep.begin(), keep.end(), pos) != keep.end();
+}
+
 int64_t Scheduler::grid_floor_for(int64_t pos, int64_t plen) const {
     static const bool per_prompt = [] {
         const char* v = std::getenv("BRILLIANCE_SPAN_GRID");
