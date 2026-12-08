@@ -38,6 +38,11 @@ int responses_part(const json& p, json* out, ApiError* err) {
         *out = json{ { "type", "image_url" }, { "image_url", { { "url", url } } } };
         return RAD_OK;
     }
+    /* NX-12: an inline file goes to the chat layer as it is (lower_text_document reads it). */
+    if (type == "input_file") {
+        *out = p;
+        return RAD_OK;
+    }
     *err = err_unsupported("input[].content[].type",
                            "a content part of type \"" + type + "\" is not served");
     return RAD_E_UNSUPPORTED;

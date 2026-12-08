@@ -1545,6 +1545,11 @@ const std::vector<ConfigOpt>& config_opts() {
                 "requests admitted and unfinished at once, past which the answer is 429\n"
                 "                                    (default 8 x --max-num-seqs)",
                 &Config::max_queued_requests, 1, INT32_MAX, "auto (8 x --max-num-seqs)"),
+        opt_int("--document-text-max-mib", "N",
+                "read a chat \"file\" / Responses \"input_file\" part that carries an inline\n"
+                "UTF-8 text file (file_data) into a text part headed \"--- name ---\", at most N MiB\n"
+                "a file; 0 (default) refuses such parts. PDFs and other binary files are refused",
+                &Config::document_text_max_mib, 0, 64),
         opt_int("--max-stop-strings", "N", "stop strings one request may send (default 64)",
                 &Config::max_stop_strings, 1, INT32_MAX),
         opt_int("--max-stop-bytes", "N", "bytes in one stop string (default 4096)",

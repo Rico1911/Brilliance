@@ -1617,6 +1617,10 @@ struct Config {
     /* --max-stop-strings / --max-stop-bytes: count and length limits on a request's stop strings.
      * Every stop string is searched in all generated text, so these bound that scan's cost. */
     int64_t max_stop_strings = 64;
+    /* --document-text-max-mib N (NX-12, Radiance #971 text subset): a chat "file" / Responses
+     * "input_file" part carrying an inline UTF-8 text file is read into a text part, at most N MiB
+     * a file. 0 (default) refuses such parts, as before. PDFs are not read (no reader). */
+    int64_t document_text_max_mib = 0;
     int64_t max_stop_bytes = 4096;
 
     /* --chat-template-kwargs: variables handed to the chat template for every chat request, as

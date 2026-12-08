@@ -44,6 +44,7 @@ Server::Server(const Deps& d, const ServerOptions& o)
     lim_.allow_image = opt_.allow_image;
     lim_.allow_video = opt_.allow_video;
     lim_.allow_audio = opt_.allow_audio;
+    lim_.document_text_max_bytes = opt_.document_text_max_bytes;
     if (ppc::link_ctl())
         lim_.media_refusal = "this server runs one process a card (process-per-card), which does not "
                              "carry image, video or audio input yet; send text only, or serve the model "

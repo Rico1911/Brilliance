@@ -212,6 +212,9 @@ struct OaiLimits {
     bool        allow_image = false;
     bool        allow_video = false;
     bool        allow_audio = false;
+    /* NX-12 (Radiance #971, text subset): the most bytes an inline text file part may decode
+     * to; 0 refuses "file" / "input_file" parts (lower_text_document). */
+    int64_t     document_text_max_bytes = 0;
     /* Brilliance, PPC-1: non-empty refuses every image, video and audio part with this reason
      * (400), while text is served: a process-per-card job does not carry encoder rows to its
      * followers yet (core/ppc/job.h). */
@@ -388,6 +391,12 @@ int decode_media_url(const std::string& url, const std::string& field,
 int decode_base64_or_data_url(const std::string& s, const std::string& field,
                               std::vector<uint8_t>* out, ApiError* err,
                               bool require_data_url = false);
+/* NX-12 (Radiance #971, text subset): a chat "file" or Responses "input_file" part carrying an
+ * inline UTF-8 text file (file_data, at most `max_bytes` decoded) into "--- name ---" + newline + the text.
+ * max_bytes <= 0 refuses the part; a PDF/binary file, file_id and file_url are refused.
+ * `n_docs` counts the request's files, for "document N" when a part names none. */
+int lower_text_document(const json& part, const std::string& type, const std::string& field,
+                        int64_t max_bytes, int* n_docs, std::string* text, ApiError* err);
 /* Tokenise a prompt holding one RAD_MEDIA_MARKER per media part, replacing each marker with its
  * part's processed token run; `media` is consumed in order. */
 int tokenize_with_media(const std::string& rendered, const OaiDeps& d,

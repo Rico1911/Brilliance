@@ -1683,6 +1683,143 @@ static bool spells_media_marker(const json& v) {
     return false;
 }
 
+/* ---- inline text files (NX-12: the text subset of Radiance #971's documents.cpp) ---------------
+ *
+ * OpenAI's chat part {"type":"file","file":{"filename":..,"file_data":..}} and the Responses API's
+ * {"type":"input_file","filename":..,"file_data":..} carrying a UTF-8 text file become one text part
+ * "--- <filename> ---\n<the file>", as #971 lowers a text document. Off unless
+ * --document-text-max-mib; a PDF or any other binary file, a file_id (no Files API) and a file_url
+ * (no fetching on a request's behalf) are refused, so nothing is read that is not in the request. */
+namespace {
+
+bool doc_valid_utf8(const std::vector<uint8_t>& b) {
+    size_t i = 0;
+    while (i < b.size()) {
+        const uint8_t c = b[i];
+        if (c == 0) return false;
+        const int len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        if (len == 0 || i + len > b.size()) return false;
+        for (int k = 1; k < len; ++k)
+            if ((b[i + k] & 0xc0) != 0x80) return false;
+        i += len;
+    }
+    return true;
+}
+
+std::string doc_lower(std::string s) {
+    for (char& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
+/* The file is text when its declared type or its name says so (#971's lists). */
+bool doc_text_type(const std::string& mime, const std::string& name) {
+    const std::string m = doc_lower(mime);
+    if (m.rfind("text/", 0) == 0) return true;
+    static const char* const kMimes[] = { "application/json", "application/xml", "application/x-yaml",
+                                          "application/yaml", "application/x-sh",
+                                          "application/javascript", "application/sql",
+                                          "application/toml", "application/x-tex" };
+    for (const char* k : kMimes)
+        if (m == k) return true;
+    const size_t dot = name.rfind('.');
+    if (dot == std::string::npos) return false;
+    const std::string ext = doc_lower(name.substr(dot + 1));
+    static const char* const kExts[] = { "txt", "md", "markdown", "rst", "csv", "tsv", "json",
+                                         "jsonl", "xml", "yaml", "yml", "toml", "ini", "cfg",
+                                         "conf", "log", "html", "htm", "css", "tex", "sql",
+                                         "sh", "py", "c", "h", "cc", "cpp", "hpp", "cu", "hip",
+                                         "rs", "go", "java", "kt", "js", "ts", "tsx", "jsx",
+                                         "rb", "php", "pl", "lua", "swift", "m", "cs", "r" };
+    for (const char* k : kExts)
+        if (ext == k) return true;
+    return false;
+}
+
+std::string doc_data_url_type(const std::string& s) {
+    if (s.rfind("data:", 0) != 0) return "";
+    const size_t end = s.find_first_of(";,", 5);
+    return end == std::string::npos ? "" : s.substr(5, end - 5);
+}
+
+/* A file's text can't spell the media marker: in a request with media it stands for a picture. */
+std::string doc_without_marker(std::string s) {
+    const std::string m = RAD_MEDIA_MARKER;
+    for (size_t at; (at = s.find(m)) != std::string::npos;) s.erase(at, m.size());
+    return s;
+}
+
+}  // namespace
+
+int lower_text_document(const json& part, const std::string& type, const std::string& field,
+                        int64_t max_bytes, int* n_docs, std::string* text, ApiError* err) {
+    if (max_bytes <= 0) {
+        *err = err_unsupported(field + ".type", "a content part of type \"" + type +
+                                                    "\" is not served; this server reads inline "
+                                                    "text files only with --document-text-max-mib");
+        return RAD_E_UNSUPPORTED;
+    }
+    const bool nested = type == "file";   /* chat nests the fields under "file", Responses not */
+    const std::string at = nested ? field + ".file" : field;
+    const json* f = &part;
+    if (nested) {
+        auto it = part.find("file");
+        if (it == part.end() || !it->is_object()) {
+            *err = err_bad(at, "expected {\"file_data\": ..., \"filename\": ...}");
+            return RAD_E_INVAL;
+        }
+        f = &*it;
+    }
+    if (f->contains("file_id")) {
+        *err = err_unsupported(at + ".file_id", "this server has no Files API; send the file inline "
+                                                "as file_data");
+        return RAD_E_UNSUPPORTED;
+    }
+    if (f->contains("file_url")) {
+        *err = err_unsupported(at + ".file_url", "the server does not fetch URLs on a request's "
+                                                 "behalf; send the file inline as file_data");
+        return RAD_E_UNSUPPORTED;
+    }
+    std::string name, data;
+    if (!member_str(*f, "filename", (at + ".filename").c_str(), &name, err) ||
+        !member_str(*f, "file_data", (at + ".file_data").c_str(), &data, err))
+        return RAD_E_INVAL;
+    ++*n_docs;
+    if (name.empty()) name = "document " + std::to_string(*n_docs);
+    name = doc_without_marker(name);
+    if (data.empty()) {
+        *err = err_bad(at + ".file_data", "required: the file as base64 or a base64 data: URL");
+        return RAD_E_INVAL;
+    }
+    /* Bounded before decoding: base64 is 4 characters for 3 bytes. */
+    if ((int64_t)(data.size() / 4) * 3 > max_bytes + 3) {
+        *err = err_bad(at + ".file_data", "the file is over " + std::to_string(max_bytes >> 20) +
+                                              " MiB, the most this server reads "
+                                              "(--document-text-max-mib)");
+        return RAD_E_INVAL;
+    }
+    std::vector<uint8_t> bytes;
+    RAD_TRY(decode_base64_or_data_url(data, at + ".file_data", &bytes, err, false));
+    if ((int64_t)bytes.size() > max_bytes) {
+        *err = err_bad(at + ".file_data", "the file is over " + std::to_string(max_bytes >> 20) +
+                                              " MiB, the most this server reads "
+                                              "(--document-text-max-mib)");
+        return RAD_E_INVAL;
+    }
+    const std::string mime = doc_data_url_type(data);
+    if ((doc_text_type(mime, name) || mime.empty()) && doc_valid_utf8(bytes)) {
+        *text = "--- " + name + " ---\n" +
+                doc_without_marker(std::string(bytes.begin(), bytes.end()));
+        return RAD_OK;
+    }
+    const size_t dot = name.rfind('.');
+    const std::string what = !mime.empty() ? mime
+                             : dot != std::string::npos ? "." + name.substr(dot + 1)
+                                                        : std::string("unknown");
+    *err = err_unsupported(at + ".file_data", "a file of type \"" + what + "\" is not served; "
+                                              "this server reads UTF-8 text files only (no PDF reader)");
+    return RAD_E_UNSUPPORTED;
+}
+
 /* Rewrite content parts in place: text stays, media becomes the marker and its bytes go to
  * `media` as (kind, bytes) in the order the markers appear in the rendered prompt. */
 static int lower_content_parts(json& messages, const OaiDeps& d, const OaiLimits& lim,
@@ -1691,6 +1828,7 @@ static int lower_content_parts(json& messages, const OaiDeps& d, const OaiLimits
     if (!messages.is_array()) { *err = err_bad("messages", "expected an array"); return RAD_E_INVAL; }
     if (messages.empty()) { *err = err_bad("messages", "must not be empty"); return RAD_E_INVAL; }
 
+    int n_docs = 0;   /* names "document N" for a file part without a filename */
     for (auto& msg : messages) {
         if (!msg.is_object()) { *err = err_bad("messages[]", "expected an object"); return RAD_E_INVAL; }
         std::string role;
@@ -1745,6 +1883,14 @@ static int lower_content_parts(json& messages, const OaiDeps& d, const OaiLimits
             if (type == "thinking" || type == "reasoning" || type == "reasoning_text" ||
                 type == "redacted_thinking")
                 continue;
+            /* NX-12: an inline text file becomes a text part (lower_text_document). */
+            if (type == "file" || type == "input_file") {
+                std::string text;
+                RAD_TRY(lower_text_document(part, type, "messages[].content[]",
+                                            lim.document_text_max_bytes, &n_docs, &text, err));
+                part = json{ { "type", "text" }, { "text", std::move(text) } };
+                continue;
+            }
             /* Media parts (read_media_part) become a media_marker part, not text: the chat layer
              * joins text parts with a newline but a marker with nothing, matching the model's own
              * template (<|vision_end|> runs straight into the following text). As text, each

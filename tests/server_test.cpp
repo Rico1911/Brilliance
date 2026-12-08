@@ -8099,4 +8099,69 @@ TEST(admin_prefix_cache_save) {
     }
 }
 
+/* NX-12 (Radiance #971, text subset): an inline UTF-8 text file is read into one text part headed
+ * by its name, only with --document-text-max-mib; everything else a file part may carry fails
+ * closed with the field that caused it. */
+TEST(an_inline_text_file_part_becomes_a_headed_text_part_only_when_enabled) {
+    const int64_t kMiB = 1 << 20;
+    int n = 0;
+    std::string text;
+    ApiError e;
+    /* "hello\n" in base64 */
+    const json chat_part = json::parse(R"({"type":"file","file":{"filename":"notes.md",
+                                            "file_data":"data:text/markdown;base64,aGVsbG8K"}})");
+    /* Off (the default): refused as before. */
+    CHECK_EQ(lower_text_document(chat_part, "file", "messages[].content[]", 0, &n, &text, &e),
+             RAD_E_UNSUPPORTED);
+    CHECK_EQ(e.param, std::string("messages[].content[].type"));
+    /* On: the chat form. */
+    CHECK_OK(lower_text_document(chat_part, "file", "m", kMiB, &n, &text, &e));
+    CHECK_EQ(text, std::string("--- notes.md ---\nhello\n"));
+    /* The Responses form keeps its fields at the top; bare base64 and no name. */
+    const json resp_part = json::parse(R"({"type":"input_file","file_data":"aGVsbG8K"})");
+    CHECK_OK(lower_text_document(resp_part, "input_file", "m", kMiB, &n, &text, &e));
+    CHECK_EQ(text, std::string("--- document 2 ---\nhello\n"));
+    /* A PDF is binary: refused, no reader. "%PDF-1.4\n" in base64. */
+    const json pdf = json::parse(R"({"type":"input_file","filename":"a.pdf",
+                                     "file_data":"data:application/pdf;base64,JVBERi0xLjQK"})");
+    CHECK_EQ(lower_text_document(pdf, "input_file", "m", kMiB, &n, &text, &e), RAD_E_UNSUPPORTED);
+    CHECK_EQ(e.param, std::string("m.file_data"));
+    /* Invalid UTF-8 (0xff 0xfe) under a text name: refused. */
+    const json bad = json::parse(R"({"type":"input_file","filename":"x.txt","file_data":"//4="})");
+    CHECK_EQ(lower_text_document(bad, "input_file", "m", kMiB, &n, &text, &e), RAD_E_UNSUPPORTED);
+    /* No Files API, no fetching. */
+    CHECK_EQ(lower_text_document(json::parse(R"({"type":"input_file","file_id":"f1"})"),
+                                 "input_file", "m", kMiB, &n, &text, &e), RAD_E_UNSUPPORTED);
+    CHECK_EQ(e.param, std::string("m.file_id"));
+    CHECK_EQ(lower_text_document(json::parse(R"({"type":"input_file","file_url":"http://x/a.txt"})"),
+                                 "input_file", "m", kMiB, &n, &text, &e), RAD_E_UNSUPPORTED);
+    CHECK_EQ(e.param, std::string("m.file_url"));
+    /* Over the bound, before decoding: 8 base64 characters are 6 bytes, the bound is 2. */
+    CHECK_EQ(lower_text_document(resp_part, "input_file", "m", 2, &n, &text, &e), RAD_E_INVAL);
+    /* The chat form without its "file" object. */
+    CHECK_EQ(lower_text_document(json::parse(R"({"type":"file"})"), "file", "m", kMiB, &n, &text, &e),
+             RAD_E_INVAL);
+    /* A file cannot spell the media marker. */
+    const std::string marker = RAD_MEDIA_MARKER;
+    std::vector<uint8_t> raw(marker.begin(), marker.end());
+    raw.push_back('z');
+    const json with_marker = json{ { "type", "input_file" }, { "filename", "m.txt" },
+                                   { "file_data", base64_encode(raw.data(), raw.size()) } };
+    CHECK_OK(lower_text_document(with_marker, "input_file", "m", kMiB, &n, &text, &e));
+    CHECK_EQ(text, std::string("--- m.txt ---\nz"));
+}
+
+/* NX-12: the Responses API's input_file reaches the chat layer as it is. */
+TEST(a_responses_input_file_part_passes_to_the_chat_request) {
+    OaiLimits lim;
+    std::string chat, echo;
+    ApiError e;
+    CHECK_OK(responses_to_chat(R"({"input":[{"role":"user","content":[
+        {"type":"input_file","filename":"a.txt","file_data":"aGVsbG8K"},
+        {"type":"input_text","text":"summarise"}]}]})", lim, &chat, &echo, &e));
+    const json c = json::parse(chat);
+    CHECK_EQ(c["messages"][0]["content"][0].value("type", ""), std::string("input_file"));
+    CHECK_EQ(c["messages"][0]["content"][0].value("filename", ""), std::string("a.txt"));
+}
+
 RAD_TEST_MAIN()

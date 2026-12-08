@@ -6586,6 +6586,7 @@ int Engine::run_server() {
     o.max_tokens_cap  = cfg_.max_tokens_cap;
     o.queue_depth     = cfg_.max_queued_requests;      /* 0: the server's 8 x max_seqs */
     o.max_stops       = cfg_.max_stop_strings;
+    o.document_text_max_bytes = cfg_.document_text_max_mib << 20;
     o.max_stop_bytes  = cfg_.max_stop_bytes;
     o.default_template_kwargs = cfg_.chat_template_kwargs;
     o.reasoning_format = cfg_.reasoning_format;

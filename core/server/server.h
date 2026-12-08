@@ -235,6 +235,8 @@ struct ServerOptions {
     bool        allow_image = false;
     bool        allow_video = false;
     bool        allow_audio = false;
+    /* --document-text-max-mib in bytes; 0 refuses file parts. See OaiLimits. */
+    int64_t     document_text_max_bytes = 0;
 
     /* What /server_info and /version report about the engine. `engine_info` is a JSON object as
      * text, spliced in verbatim under "engine": the server knows nothing of the device layer,
