@@ -8156,6 +8156,12 @@ TEST(a_responses_input_file_part_passes_to_the_chat_request) {
     OaiLimits lim;
     std::string chat, echo;
     ApiError e;
+    const char* body = R"({"input":[{"role":"user","content":[
+        {"type":"input_file","filename":"a.txt","file_data":"aGVsbG8K"}]}]})";
+    /* Off (the default): refused here as before, naming the Responses field. */
+    CHECK_EQ(responses_to_chat(body, lim, &chat, &echo, &e), RAD_E_UNSUPPORTED);
+    CHECK_EQ(e.param, std::string("input[].content[].type"));
+    lim.document_text_max_bytes = 1 << 20;
     CHECK_OK(responses_to_chat(R"({"input":[{"role":"user","content":[
         {"type":"input_file","filename":"a.txt","file_data":"aGVsbG8K"},
         {"type":"input_text","text":"summarise"}]}]})", lim, &chat, &echo, &e));

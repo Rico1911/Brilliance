@@ -19,7 +19,7 @@ namespace server {
 namespace {
 
 /* An input content part as the chat path's: text, or an image as an image_url. */
-int responses_part(const json& p, json* out, ApiError* err) {
+int responses_part(const json& p, const OaiLimits& lim, json* out, ApiError* err) {
     if (!p.is_object()) { *err = err_bad("input[].content[]", "expected an object"); return RAD_E_INVAL; }
     std::string type;
     if (!member_str(p, "type", "input[].content[].type", &type, err)) return RAD_E_INVAL;
@@ -38,8 +38,9 @@ int responses_part(const json& p, json* out, ApiError* err) {
         *out = json{ { "type", "image_url" }, { "image_url", { { "url", url } } } };
         return RAD_OK;
     }
-    /* NX-12: an inline file goes to the chat layer as it is (lower_text_document reads it). */
-    if (type == "input_file") {
+    /* NX-12: with --document-text-max-mib an inline file goes to the chat layer as it is
+     * (lower_text_document reads it); without, it is refused here as before, naming input[]. */
+    if (type == "input_file" && lim.document_text_max_bytes > 0) {
         *out = p;
         return RAD_OK;
     }
@@ -207,7 +208,7 @@ int responses_to_chat(const std::string& body, const OaiLimits& lim, std::string
                 } else if (content.is_array()) {
                     for (const json& p : content) {
                         json part;
-                        RAD_TRY(responses_part(p, &part, err));
+                        RAD_TRY(responses_part(p, lim, &part, err));
                         parts.push_back(std::move(part));
                     }
                 }
@@ -238,7 +239,7 @@ int responses_to_chat(const std::string& body, const OaiLimits& lim, std::string
                     content = json::array();
                     for (const json& p : out) {
                         json part;
-                        RAD_TRY(responses_part(p, &part, err));
+                        RAD_TRY(responses_part(p, lim, &part, err));
                         content.push_back(std::move(part));
                     }
                 } else {
