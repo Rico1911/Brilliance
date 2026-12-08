@@ -201,6 +201,10 @@ bool        is_file(const std::string& p);
  * not inherited; a link at `path` is not followed. The descriptor, or -1 with errno (EEXIST when the
  * name exists). */
 int         create_private_fd(const std::string& path);
+/* Exclusive synchronous binary CRT descriptor with inherited security (ordinary
+ * output file). Never follow a final-component reparse point. EEXIST if the
+ * name is already present; the caller must remove the name before retrying. */
+int         create_exclusive_fd(const std::string& path);
 /* stat's `st_uid == geteuid() && !(st_mode & (S_IWGRP | S_IWOTH))` for CRT descriptor `fd`: owned by
  * this process's user, and no ACE lets anyone but that user, the owner and SYSTEM write it. False
  * with errno when the security information cannot be read. */

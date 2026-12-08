@@ -356,6 +356,14 @@ int xs_write_atomic(const std::string& path, const std::string& text) {
      * public), and opening it for writing in the ordinary way would follow a link another local
      * user placed there and truncate the file it names. The mode is the one fopen gives, less the
      * umask, so whoever could read the file before can read it after the rename. */
+#if defined(_WIN32)
+    int fd = os::create_exclusive_fd(tmp);
+    if (fd < 0 && errno == EEXIST) {
+        /* Remove the stale name itself, not the object it points at. A racing
+         * creator can only make the second CREATE_NEW fail, never be followed. */
+        if (os::remove_file(tmp) == 0) fd = os::create_exclusive_fd(tmp);
+    }
+#else
     int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
     if (fd < 0 && errno == EEXIST) {
         /* A crash can leave this name behind and a later process can have the same pid. The
@@ -364,6 +372,7 @@ int xs_write_atomic(const std::string& path, const std::string& text) {
         ::unlink(tmp.c_str());
         fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
     }
+#endif
     if (fd < 0) {
         RAD_WARN("cannot create %s: %s", tmp.c_str(), std::strerror(errno));
         return RAD_E_IO;

@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -345,6 +346,79 @@ TEST(the_profile_file_and_its_tmp_name_keep_their_contracts) {
     }
     CHECK_EQ(kept, std::string("keep"));
     CHECK(::access(tmp.c_str(), F_OK) != 0);   /* renamed away, not left behind */
+}
+
+/* Whatever a stale tmp name is -- a regular file a crash left, a hard link to someone's file, a
+ * dangling link -- the write clears the name itself and creates it exclusively: the object the
+ * name led to keeps its bytes, no file appears where a dangling link pointed, the destination is
+ * replaced whole on every write (an existing one included), and the tmp name does not survive.
+ * A non-ASCII directory takes the same path. */
+TEST(a_stale_tmp_name_of_any_kind_is_cleared_and_never_written_through) {
+    namespace fs = std::filesystem;
+    auto slurp = [](const std::string& p) {
+        std::ifstream f(fs::u8path(p), std::ios::binary);
+        std::ostringstream s;
+        s << f.rdbuf();
+        return s.str();
+    };
+    auto put = [](const std::string& p, const char* body) {
+        std::ofstream f(fs::u8path(p), std::ios::binary | std::ios::trunc);
+        f << body;
+    };
+    const std::string body1 = "{\"format\":\"radiance-expert-stats/1\",\"n\":1}\n";
+    const std::string body2 = "{\"format\":\"radiance-expert-stats/1\",\"n\":2}\n";
+    const std::string dest = radtest::tmp_path("xs_stale.json");
+    const std::string tmp = dest + ".tmp." + std::to_string((long long)getpid());
+
+    /* A stale regular file at the tmp name, and an existing destination. */
+    put(dest, "old");
+    ::unlink(tmp.c_str());
+    put(tmp, "stale");
+    CHECK_EQ(xs_write_atomic(dest, body1), RAD_OK);
+    CHECK_EQ(slurp(dest), body1);
+    CHECK(::access(tmp.c_str(), F_OK) != 0);
+
+    /* A hard link to another file at the tmp name: that file keeps its bytes. */
+    const std::string victim = radtest::tmp_path("xs_stale_victim.txt");
+    put(victim, "keep");
+    std::error_code ec;
+    fs::remove(fs::u8path(tmp), ec);
+    fs::create_hard_link(fs::u8path(victim), fs::u8path(tmp), ec);
+    if (!ec) {
+        CHECK_EQ(xs_write_atomic(dest, body2), RAD_OK);
+        CHECK_EQ(slurp(victim), std::string("keep"));
+        CHECK_EQ(slurp(dest), body2);
+        CHECK(::access(tmp.c_str(), F_OK) != 0);
+    }
+
+    /* A dangling link at the tmp name: nothing is created where it pointed. */
+    const std::string nowhere = radtest::tmp_path("xs_stale_nowhere.txt");
+    ::unlink(nowhere.c_str());
+    fs::remove(fs::u8path(tmp), ec);
+    if (::symlink(nowhere.c_str(), tmp.c_str()) == 0) {
+        CHECK_EQ(xs_write_atomic(dest, body1), RAD_OK);
+        CHECK(::access(nowhere.c_str(), F_OK) != 0);
+        CHECK_EQ(slurp(dest), body1);
+        CHECK(::access(tmp.c_str(), F_OK) != 0);
+    }
+
+    /* Repeated writes over an existing destination each replace it whole. */
+    for (int i = 0; i < 5; ++i) {
+        const std::string b = "{\"format\":\"radiance-expert-stats/1\",\"i\":" + std::to_string(i) + "}\n";
+        CHECK_EQ(xs_write_atomic(dest, b), RAD_OK);
+        CHECK_EQ(slurp(dest), b);
+    }
+    CHECK(::access(tmp.c_str(), F_OK) != 0);
+
+    /* A non-ASCII directory (UTF-8 name). */
+    const std::string dir = radtest::tmp_path("xs_ä€");   /* UTF-8 source bytes */
+    fs::create_directories(fs::u8path(dir), ec);
+    REQUIRE(!ec);
+    const std::string udest = dir + "/stats.json";
+    CHECK_EQ(xs_write_atomic(udest, body2), RAD_OK);
+    CHECK_EQ(slurp(udest), body2);
+    CHECK_EQ(xs_write_atomic(udest, body1), RAD_OK);
+    CHECK_EQ(slurp(udest), body1);
 }
 
 RAD_TEST_MAIN()
