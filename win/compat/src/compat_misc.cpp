@@ -479,7 +479,13 @@ int symlink(const char* target, const char* linkpath) {
     const DWORD attr = GetFileAttributesA(target);
     if (attr == INVALID_FILE_ATTRIBUTES) { errno = ENOENT; return -1; }
     const bool dir = (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    if (CreateSymbolicLinkA(linkpath, target, (dir ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) |
+    // Windows stores a link's target verbatim and resolves it only with '\' separators: a target
+    // spelled "/tmp/x" makes a link that every open fails with ERROR_INVALID_NAME. POSIX callers
+    // spell paths with '/', so the stored target gets the native separator.
+    std::string native(target);
+    for (char& c : native)
+        if (c == '/') c = '\\';
+    if (CreateSymbolicLinkA(linkpath, native.c_str(),(dir ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) |
                                                   SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
         return 0;
     if (dir ? make_junction(linkpath, target) : CreateHardLinkA(linkpath, target, nullptr) != 0) return 0;
