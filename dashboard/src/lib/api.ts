@@ -75,6 +75,9 @@ export interface Stats {
   // The step running now (0 prefill, 1 decode, 2 mixed; -1 none) and its age in seconds.
   step_open_phase?: number; step_open_s?: number
   prefix_hit_rate?: number; prefill_tps?: number; decode_tps?: number
+  // Of the prompt tokens since the model started: what was not computed again (on a hybrid model
+  // bounded by the recurrent snapshot a hit resumes from) next to what the attention cache matched.
+  linear_hit_rate?: number; linear_cached_tokens?: number
   total_requests?: number; preemptions?: number
   step_ns_decode_best?: number
   draft_positions?: DraftPosition[]
@@ -94,7 +97,7 @@ export interface Sessions {
   sessions: Session[]; enabled?: boolean
   pool?: { tokens_used: number; tokens_total: number; bytes_used: number; bytes_total: number }
   occupancy?: { host_bytes: number; host_cap_bytes: number }
-  linear?: { checkpoints_written: number }
+  linear?: { checkpoints_written: number; hit_rate?: number }
   prefix_hit_rate?: number
 }
 

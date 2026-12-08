@@ -110,9 +110,22 @@ const METRICS: Metric[] = [
         moved > 0 ? fTps(moved) + " tok/s offloaded" : ""]
     },
     lines: DROPS, fmt: fTps, stack: true },
-  { id: "hit", kinds: "chat", label: "Prefix cache hits", unit: "%", show: (s) => [fin(s.prefix_hit_rate) ? fPct(s.prefix_hit_rate) : DASH], lines: one("hit", "of prompt tokens"), fmt: fPc, max: 1 },
+  // Reuse is what was not computed again. On a hybrid model an attention match is cut back to the
+  // recurrent snapshot it resumes from, so the match alone overstates it; both are drawn.
+  { id: "hit", kinds: "chat", label: "Prefix cache reuse", unit: "%",
+    show: (s) => {
+      const r = fin(s.linear_hit_rate) ? s.linear_hit_rate : s.prefix_hit_rate
+      const m = s.prefix_hit_rate
+      return [fin(r) ? fPct(r) : DASH, fin(m) && fin(r) && m! > r! ? fPct(m) + " % matched by attention" : ""]
+    },
+    lines: [{ key: "hitReuse", label: "reused (not computed again)", color: 1 }, { key: "hitMatch", label: "matched by attention", color: 2, dash: true }],
+    fmt: fPc, max: 1 },
   { id: "accept", kinds: "chat", label: "Acceptance", unit: "%", draft: true, show: (_s, h) => [fPct(h.last("accept"))], lines: one("accept", "of drafted tokens"), fmt: fPc, max: 1, joinGap: JOIN_ALL },
-  { id: "tok", kinds: "chat", label: "Tokens per step", draft: true, show: (_s, h) => { const v = h.last("tokStep"); return [fin(v) ? v.toFixed(2) : DASH] }, lines: one("tokStep", "tokens"), fmt: (v) => v.toFixed(2), tight: true, joinGap: JOIN_ALL },
+  // Per decoding sequence: its own token plus its accepted drafts, from exact counters (decode and
+  // mixed steps). The second figure is what a step emits over all its sequences.
+  { id: "tok", kinds: "chat", label: "Tokens per step", draft: true,
+    show: (_s, h) => { const v = h.last("tokStep"), a = h.last("tokStepAll"); return [fin(v) ? v.toFixed(2) : DASH, fin(a) ? a.toFixed(1) + " a step over all sequences" : ""] },
+    lines: one("tokStep", "tokens a sequence"), fmt: (v) => v.toFixed(2), tight: true, joinGap: JOIN_ALL },
   { id: "ethru", kinds: "embed", always: true, label: "Throughput", unit: "tok/s", show: (s) => [fin(s.prefill_tps) ? fTps(s.prefill_tps) : DASH], lines: one("prefill", "tokens a second"), fmt: fTps },
   { id: "erate", kinds: "embed", always: true, label: "Inputs", unit: "/s", show: (_s, h) => { const v = h.last("reqRate"); return [fin(v) ? fTps(v) : DASH] }, lines: one("reqRate", "inputs a second"), fmt: fTps },
   { id: "estep", kinds: "embed", always: true, label: "Step", unit: "ms", show: (_s, h) => { const c = h.col("stepAny") ?? []; const v = c.length ? c[c.length - 1] : null; return [fin(v) ? v.toFixed(2) : DASH] }, lines: one("stepAny", "step"), fmt: fMs, tight: true },

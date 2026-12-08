@@ -29,6 +29,10 @@ double num0(const json& o, const char* k) {
 const json* member(const json& o, const char* k) {
     return o.is_object() && o.contains(k) ? &o[k] : nullptr;
 }
+/* Whether the object carries the member as a number (an older server may not). */
+bool has(const json& o, const char* k) {
+    return std::isfinite(num(o, k));
+}
 std::string text(const json& o, const char* k) {
     if (!o.is_object() || !o.contains(k)) return std::string();
     const json& v = o[k];
@@ -194,9 +198,35 @@ History::Row History::model_row(const json& s, const json* prev, double dt) {
                 }
             }
             if (reached > 0) put(row, "accept", accepted / reached);
-            if (reached > 0 && ds > 0) put(row, "tokStep", 1.0 + accepted / ds);
         }
     }
+    /* Brilliance (DE-13): tokens per step from exact counters. The old form, 1 + accepted / ds,
+     * summed the accepted drafts over every sequence of the interval but counted the token each
+     * row emits once per step, and took ds from pure decode steps while the drafts came from mixed
+     * steps too: four sequences at depth 3 read up to 13. `tokStep` is what one decoding sequence
+     * gains a step, decode_tokens / decode_rows over the interval (decode and mixed steps; every
+     * row's own token plus its accepted drafts, whatever its depth); `tokStepAll` is what a step
+     * emits over all its sequences, decode_tokens / (decode + mixed steps). A server without the
+     * counters leaves both out rather than draw the old figure. */
+    if (has(s, "decode_rows") && has(p, "decode_rows")) {
+        const double dt_tok = num0(s, "decode_tokens") - num0(p, "decode_tokens");
+        const double dt_row = num0(s, "decode_rows") - num0(p, "decode_rows");
+        const double dt_stp = ds + (num0(s, "steps_mixed") - num0(p, "steps_mixed"));
+        if (dt_row > 0 && dt_tok >= dt_row) put(row, "tokStep", dt_tok / dt_row);
+        if (dt_stp > 0 && dt_tok >= 0 && dt_row > 0) put(row, "tokStepAll", dt_tok / dt_stp);
+    }
+    /* Brilliance (DE-13): prompt tokens over the interval, split into what the attention cache
+     * matched and what was actually not computed again. On a hybrid model a match is bounded by
+     * the recurrent snapshot it resumes from (scheduler.cpp: linear_cached_tokens), so the match
+     * rate alone overstates reuse; on an attention-only model the two are equal. */
+    if (has(s, "prompt_tokens") && has(p, "prompt_tokens")) {
+        const double dp = num0(s, "prompt_tokens") - num0(p, "prompt_tokens");
+        if (dp > 0) {
+            put(row, "hitMatch", std::max(0.0, num0(s, "attn_cached_tokens") - num0(p, "attn_cached_tokens")) / dp);
+            put(row, "hitReuse", std::max(0.0, num0(s, "linear_cached_tokens") - num0(p, "linear_cached_tokens")) / dp);
+        }
+    }
+    put(row, "reuse", num(s, "linear_hit_rate"));
     {
         const json* lk = member(s, "link");
         const json* lp = member(p, "link");

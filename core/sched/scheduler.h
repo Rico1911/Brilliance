@@ -1159,7 +1159,7 @@ private:
     /* When the last step ended. An idle engine runs no steps, so nothing adds time to the
      * throughput window; metrics() decays what it reports by this. */
     std::chrono::steady_clock::time_point last_step_at_ = std::chrono::steady_clock::now();
-    int64_t step_prefill_tok_ = 0, step_decode_tok_ = 0;
+    int64_t step_prefill_tok_ = 0, step_decode_tok_ = 0, step_decode_rows_ = 0;
     /* The step record, picked once at init: with --diagnose the ring is sized and record_step is
      * written into it, without it step_finished calls a no-op. One indirect call a step, no test
      * of the mode and no ring on the serving path. Callers of step_finished hold mu_. */

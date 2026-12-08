@@ -201,6 +201,7 @@ void Metrics::sample(const SchedMetrics& m) {
     c_step_secs_decode_.advance_to((double)m.step_ns_decode * 1e-9);
     c_prefill_tokens_.advance_to(m.prefill_tokens);
     c_decode_tokens_.advance_to(m.decode_tokens);
+    c_decode_rows_.advance_to(m.decode_rows);
     c_draft_tokens_.advance_to(m.draft_tokens);
     c_draft_accepted_.advance_to(m.draft_accepted);
     c_draft_refills_.advance_to(m.draft_refills);
@@ -492,6 +493,11 @@ std::string Metrics::render() const {
     w.counter("radiance:decode_tokens_total",
               "Tokens the engine has generated, exact, counted when the step commits rather "
               "than when the request finishes.", L, c_decode_tokens_.get());
+    /* Brilliance (DE-13): decode_tokens_total over this is the tokens one decoding sequence gains
+     * a step (its own token plus its accepted drafts), in decode and mixed steps alike. */
+    w.counter("radiance:decode_rows_total",
+              "Decode rows committed: one per decoding sequence per step, decode and mixed steps.",
+              L, c_decode_rows_.get());
     w.counter("radiance:draft_tokens_total",
               "Speculative tokens proposed.", L, c_draft_tokens_.get());
     w.counter("radiance:draft_accepted_total",

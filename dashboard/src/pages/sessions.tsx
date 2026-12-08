@@ -28,7 +28,10 @@ export function SessionsView({ model }: { model: string }) {
         <Kpi label="VRAM in use" value={pv} unit={pu} detail={s.pool ? `of ${fBytes(s.pool.bytes_total)}` : ""} />
         {s.enabled
           ? <Kpi label="Host memory in use" value={hv} unit={hu} detail={s.occupancy?.host_cap_bytes ? `of ${fBytes(s.occupancy.host_cap_bytes)}` : ""} />
-          : <Kpi label="Prefix cache hits" value={s.prefix_hit_rate != null ? (s.prefix_hit_rate * 100).toFixed(1) : "–"} unit="%" detail="of prompt tokens reused" />}
+          : <Kpi label="Prefix cache reuse" value={(s.linear?.hit_rate ?? s.prefix_hit_rate) != null ? ((s.linear?.hit_rate ?? s.prefix_hit_rate)! * 100).toFixed(1) : "–"} unit="%"
+              detail={s.prefix_hit_rate != null && s.linear?.hit_rate != null && s.prefix_hit_rate > s.linear.hit_rate
+                ? `of prompt tokens not computed again · ${(s.prefix_hit_rate * 100).toFixed(1)} % matched by attention`
+                : "of prompt tokens not computed again"} />}
       </div>
       <Panel title="Will resume" description={live.length ? `Conversations whose next turn can reuse cached tokens${adapter ? ` (last turn under ${adapter})` : ""}, most recent first` : undefined} flush={live.length > 0}>
         {live.length ? <SessionTable rows={live} reuse={reuse} /> : <Empty>No cached conversations</Empty>}

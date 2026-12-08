@@ -116,6 +116,9 @@ struct SchedMetricsCommon {
     /* Exact cumulative token counts. */
     int64_t prefill_tokens = 0;
     int64_t decode_tokens = 0;
+    /* Brilliance (DE-13): decode rows committed, one per decoding sequence per step (decode and
+     * mixed steps alike); decode_tokens / decode_rows is the tokens a sequence gains a step. */
+    int64_t decode_rows = 0;
 
     /* Speculation (§10). */
     /* Brilliance: the deepest chain the latest step with a drafting row allowed

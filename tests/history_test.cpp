@@ -78,12 +78,61 @@ TEST(two_stats_objects_yield_rates_over_the_time_between_them) {
     CHECK_EQ(of(r, "reqRate"), 2.0);                 /* four requests in two seconds */
     CHECK_EQ(of(r, "step"), 22.0);                   /* 1.1e9 ns over 50 steps */
     CHECK_EQ(of(r, "accept"), 0.5);                  /* 25 accepted of 50 reached */
-    CHECK_EQ(of(r, "tokStep"), 1.5);
+    /* A server without decode_rows (older than DE-13) yields no tokens per step rather than the
+     * old 1 + accepted / steps, which counted every sequence's drafts but one token a step. */
+    CHECK(!has(r, "tokStep"));
     /* No step ran: no step time, and the counters that did not move yield no acceptance. */
     const History::Row idle = History::model_row(a, &a, 1.0);
     CHECK(!has(idle, "step"));
     CHECK(!has(idle, "accept"));
     CHECK_EQ(of(idle, "reqRate"), 0.0);
+}
+
+/* DE-13: tokens per step from exact counters. Four sequences at depth 3 with every draft accepted
+ * emit 4 tokens each a step (16 a step over all); the old form read 13. Decode rows in mixed steps
+ * count with their tokens, and the step total divides by decode and mixed steps. */
+static json tok_stats(double steps_decode, double steps_mixed, double decode_tokens, double decode_rows,
+               double accepted) {
+    json j = stats(7, steps_decode, 2.2e9, 10, 0, steps_mixed);
+    j["decode_tokens"] = decode_tokens;
+    j["decode_rows"] = decode_rows;
+    j["draft_positions"] = json::parse(R"([{"reached": )" + std::to_string(decode_rows) + R"(, "accepted": )" +
+                                       std::to_string(accepted) + "}]");
+    return j;
+}
+
+TEST(tokens_per_step_is_decode_tokens_over_decode_rows_not_one_token_a_step) {
+    const json a = tok_stats(100, 0, 1000, 400, 0);
+    /* 10 decode steps, 4 rows each, 3 drafts accepted on every row: 40 rows, 160 tokens. */
+    const json b = tok_stats(110, 0, 1160, 440, 120);
+    const History::Row r = History::model_row(b, &a, 1.0);
+    CHECK_EQ(of(r, "tokStep"), 4.0);
+    CHECK_EQ(of(r, "tokStepAll"), 16.0);
+    /* Half the steps mixed: 5 decode + 5 mixed steps, 4 rows each at 3 tokens. */
+    const json c = tok_stats(105, 5, 1120, 440, 80);
+    const History::Row m = History::model_row(c, &a, 1.0);
+    CHECK_EQ(of(m, "tokStep"), 3.0);
+    CHECK_EQ(of(m, "tokStepAll"), 12.0);
+    /* Nothing decoded: no figure. */
+    const History::Row idle = History::model_row(a, &a, 1.0);
+    CHECK(!has(idle, "tokStep"));
+    CHECK(!has(idle, "tokStepAll"));
+}
+
+TEST(prefix_reuse_and_attention_matches_are_separate_rates_over_the_interval) {
+    json a = stats(7, 100, 2.2e9, 10), b = stats(7, 100, 2.2e9, 11);
+    a["prompt_tokens"] = 1000; a["attn_cached_tokens"] = 100; a["linear_cached_tokens"] = 0;
+    b["prompt_tokens"] = 21000; b["attn_cached_tokens"] = 18100; b["linear_cached_tokens"] = 16384;
+    b["linear_hit_rate"] = 16384.0 / 21000.0;
+    const History::Row r = History::model_row(b, &a, 1.0);
+    CHECK_EQ(of(r, "hitMatch"), 0.9);                /* 18000 of 20000 matched by attention */
+    CHECK_EQ(of(r, "hitReuse"), 0.8192);             /* 16384 not computed again */
+    CHECK(has(r, "reuse"));
+    CHECK_EQ(of(r, "hit"), 0.75);                    /* the attention gauge stays as it was */
+    /* No prompt admitted between the samples: no interval rate. */
+    const History::Row q = History::model_row(b, &b, 1.0);
+    CHECK(!has(q, "hitMatch"));
+    CHECK(!has(q, "hitReuse"));
 }
 
 /* The engine's decode rate is its own recent average and holds its last value when the device stops

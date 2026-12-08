@@ -682,6 +682,12 @@ HttpResponse Server::handle_stats(const HttpRequest&) {
         o["steps_mixed"]     = m.steps_mixed;
         o["prefill_chunks_capped"] = m.prefill_chunks_capped;
         o["steps_decode"]    = m.steps_decode;
+        /* Brilliance (DE-13): exact cumulative decode tokens and decode rows (one per decoding
+         * sequence per step), so /history derives tokens per step from counters. */
+        o["decode_tokens"]   = (double)m.decode_tokens;
+        o["decode_rows"]     = (double)m.decode_rows;
+        o["prompt_tokens"]   = (double)m.prompt_tokens;
+        o["attn_cached_tokens"] = (double)m.attn_cached_tokens;
         o["steps_held"]      = m.steps_held;
         o["steps_sliced"]    = m.steps_sliced;
         o["substeps"]        = m.substeps;

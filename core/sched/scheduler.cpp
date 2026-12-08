@@ -3037,6 +3037,7 @@ const RadBatch* Scheduler::step(int* status) {
     plan_.spec_is_tree = tree_;
     step_prefill_tok_ = 0;
     step_decode_tok_ = 0;
+    step_decode_rows_ = 0;
     mixed_target_prefill_planned_ = 0;
     mixed_target_prefill_continues_ = false;
 
@@ -4495,6 +4496,7 @@ void Scheduler::promote_next() {
     plan_next_.reset();
     step_prefill_tok_ = 0;
     step_decode_tok_  = 0;
+    step_decode_rows_ = 0;
     for (size_t i = 0; i < plan_.e.size(); ++i) {
         SchedReq& s = *reqs_[(size_t)plan_.e[i].slot];
         s.entry      = (int32_t)i;
@@ -4757,6 +4759,7 @@ int Scheduler::commit(StepResult& res) {
                 lookup_.advance(s.look, ts);
             }
             step_decode_tok_ += 1 + a;
+            ++step_decode_rows_;
 
             if (e.n_spec > 0) {
                 /* This request's own, for the live request table (requests_locked). */
@@ -4932,6 +4935,7 @@ int Scheduler::commit(StepResult& res) {
 
     m_.prefill_tokens += step_prefill_tok_;
     m_.decode_tokens += step_decode_tok_;
+    m_.decode_rows += step_decode_rows_;
     ++m_.steps;
     /* The group is over with its last sub-step: nothing is held for it after this commit. */
     if (slice_step && plan_.slice_last) group_ = ChunkGroup{};
