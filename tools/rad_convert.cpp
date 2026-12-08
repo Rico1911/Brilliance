@@ -486,6 +486,14 @@ void usage() {
         "                       every target; several targets mean the module is their concate-\n"
         "                       nation (a fused qkv), and the adapter's rows split along them\n"
         "                       in the order listed\n"
+        "      --header-shards DIR  with --reuse and --changed: an indexed shard that is not in the\n"
+        "                       checkpoint directory is read from DIR as its header alone (the\n"
+        "                       8-byte length and JSON header of the official shard, no data).\n"
+        "                       Every weight that reads one of its tensors must be copied from\n"
+        "                       --reuse with the same encoding; one that would be converted is\n"
+        "                       refused, and no --changed tensor may live in a header-only\n"
+        "                       shard. For a release that changed a few shards (a new MTP head)\n"
+        "                       without fetching the unchanged ones\n"
         "      --in-place       with --reuse: EXTEND that container (the first --reuse; further\n"
         "                       ones only supply planes) instead of writing a new one.\n"
         "                       Its weights stay where they are; new ones are written past its\n"
@@ -595,6 +603,7 @@ int main(int argc, char** argv) {
     int      resume_mode = 0;        /* --resume / --no-resume; 0 = by the journal's presence */
     int64_t  checkpoint_at = -1;     /* --checkpoint-at N: keep the files after N large weights */
     std::string reuse_path, changed_path, vision_base, sources_path, dump_spec, dump_out;
+    std::string header_shards;   /* --header-shards: headers of the shards not fetched */
     std::vector<std::string> reuse_more;   /* --reuse given again: more containers to copy from */
     std::vector<std::string> defer;        /* --defer: globs of the weights this run leaves out */
     std::vector<std::string> replace;      /* --replace: globs --in-place may rewrite */
@@ -682,6 +691,7 @@ int main(int argc, char** argv) {
         }
         else if (a == "--reuse-only") reuse_only = true;
         else if (a == "--changed")   changed_path = next("--changed");
+        else if (a == "--header-shards") header_shards = next("--header-shards");
         else if (a == "--lora")      lora_paths.push_back(next("--lora"));
         else if (a == "--lora-strength") {
             const char* v = next("--lora-strength");
@@ -812,6 +822,13 @@ int main(int argc, char** argv) {
                              "weight cannot be replaced in place)\n");
         return 2;
     }
+    if (!header_shards.empty() && (reuse_path.empty() || changed_path.empty() || in_place ||
+                                   reuse_only || !lora_paths.empty() || skeleton)) {
+        std::fprintf(stderr, "rad-convert: --header-shards reads some shards as headers alone; it "
+                             "needs --reuse and --changed, and takes no --in-place, --reuse-only, "
+                             "--lora or --skeleton\n");
+        return 2;
+    }
     if (skeleton && (in_place || !reuse_path.empty() || plan_only || !lora_paths.empty() || !imat_path.empty())) {
         std::fprintf(stderr, "rad-convert: --skeleton writes a new container of holes; it takes no "
                              "--reuse, --in-place, --plan-only, --lora or --imatrix\n");
@@ -874,6 +891,7 @@ int main(int argc, char** argv) {
     /* ---------------------------------------------------------------- source */
     Checkpoint ck;
     if (!config_dir.empty()) ck.set_meta_dir(config_dir);
+    if (!header_shards.empty()) ck.set_header_shard_dir(header_shards);
     /* A Laya checkpoint as laya's own loader downloads it carries no config.json of its own, only
      * encoder/config.json beside rl_agent_config.json: the geometry is the encoder's, the
      * architecture laya (laya_metadata reads the rest). */
@@ -960,6 +978,23 @@ int main(int argc, char** argv) {
             RAD_ERR("--changed %s names no tensor", changed_path.c_str());
             return 1;
         }
+    }
+    /* --header-shards: a changed tensor is converted, so it must be read from a whole shard. */
+    const std::unordered_set<std::string>& header_only = ck.header_only_tensors();
+    if (!header_shards.empty()) {
+        if (header_only.empty()) {
+            RAD_ERR("--header-shards %s: every indexed shard is in %s; nothing is read as a "
+                    "header, so leave the option out", header_shards.c_str(), in.c_str());
+            return 1;
+        }
+        for (const std::string& n : changed)
+            if (header_only.count(n)) {
+                RAD_ERR("--changed names '%s', which is in a header-only shard: a changed tensor "
+                        "is converted, and its data is not here", n.c_str());
+                return 1;
+            }
+        RAD_INFO("--header-shards: %zu tensor(s) known by header only; every weight reading one "
+                 "must be copied from %s", header_only.size(), reuse_path.c_str());
     }
     /* Adapters merge before anything reads the source, and a merged tensor joins the changed set:
      * --reuse matches a weight by how it was converted, not by its source bytes. */
@@ -1679,6 +1714,15 @@ int main(int argc, char** argv) {
         if (reuse_only && !re) {
             RAD_ERR("--reuse-only: no matching source for '%s'; refusing fresh conversion",
                     ww.name.c_str());
+            w.abort();
+            return 1;
+        }
+        /* --header-shards: a weight that would be converted from a tensor whose data is not here
+         * is refused before anything is written, never quantised from missing bytes. */
+        if (!re && !header_only.empty() && ckpt_reads_any(L.src, header_only, nullptr)) {
+            RAD_ERR("--header-shards: '%s' reads a header-only tensor and %s holds no copy with "
+                    "the same encoding, quantiser, options and shape; refusing to convert it",
+                    ww.name.c_str(), reuse_path.c_str());
             w.abort();
             return 1;
         }

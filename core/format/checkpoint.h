@@ -153,6 +153,13 @@ public:
      * than from beside the checkpoint, for a single-file checkpoint that ships none of them (the
      * text encoder's repository describes such a release). */
     void set_meta_dir(const std::string& dir) { meta_dir_ = dir; }
+    /* Before open(): a shard the index names that is not in the checkpoint directory is read from
+     * `dir` as its header alone (SafeTensorsFile::open_header_only): the source's real tensor
+     * names, dtypes and shapes, with no data. Its tensors' `data` is null and their names are in
+     * header_only_tensors(); rad-convert --header-shards copies every weight reading one from the
+     * --reuse container and refuses to convert it. */
+    void set_header_shard_dir(const std::string& dir) { header_dir_ = dir; }
+    const std::unordered_set<std::string>& header_only_tensors() const { return header_only_; }
 
     /* Merge PEFT/ComfyUI adapters lazily into the tensors they name: `path` is a .safetensors file
      * or a directory of them, of `<module>.lora_A.weight` [r, K] and `<module>.lora_B.weight`
@@ -303,6 +310,8 @@ private:
 
     enum Kind { None, Gguf, SafeT } kind_ = None;
     std::string path_, dir_, tok_dir_, meta_dir_;
+    std::string header_dir_;
+    std::unordered_set<std::string> header_only_;
     GgufFile    gguf_;
     /* A split GGUF's shards after the first (llama.cpp's gguf-split): tensors only. */
     std::vector<std::unique_ptr<GgufFile>> gguf_more_;

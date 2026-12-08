@@ -757,10 +757,33 @@ int Checkpoint::open_gguf(const std::string& path) {
     return RAD_OK;
 }
 
+namespace {
+bool shard_name_ok(const std::string& f);
+static bool path_exists(const std::string& p);
+}  /* namespace */
+
 int Checkpoint::add_shard(const std::string& p, const std::string& prefix,
                           const std::unordered_map<std::string, std::string>* owner) {
     shards_.push_back(std::make_unique<SafeTensorsFile>());
-    RAD_TRY(shards_.back()->open(p));
+    /* set_header_shard_dir: a shard absent from the checkpoint directory is read as its header
+     * alone, from the header directory under the same relative name. Only when the shard itself
+     * is absent, so a present shard is always read whole. */
+    const bool header_only = !header_dir_.empty() && !path_exists(p);
+    if (header_only) {
+        const std::string rel = p.compare(0, dir_.size() + 1, dir_ + "/") == 0
+                                    ? p.substr(dir_.size() + 1) : std::string();
+        if (rel.empty() || !shard_name_ok(rel)) {
+            RAD_ERR("%s: not a shard under %s; a header-only shard keeps its relative name",
+                    p.c_str(), dir_.c_str());
+            return RAD_E_FORMAT;
+        }
+        const std::string hp = header_dir_ + "/" + rel;
+        RAD_TRY(shards_.back()->open_header_only(hp));
+        RAD_INFO("header   %s: %zu tensor(s), header only (no data)", rel.c_str(),
+                 shards_.back()->tensors().size());
+    } else {
+        RAD_TRY(shards_.back()->open(p));
+    }
     for (const auto& t : shards_.back()->tensors()) {
         /* The index decides which shard a tensor is read from: a directory merging two
          * checkpoints (a finetune's shards beside links to the base model's) holds some names
@@ -791,6 +814,7 @@ int Checkpoint::add_shard(const std::string& p, const std::string& prefix,
         s.shape     = t.shape;         /* safetensors is already row-major */
         s.data      = t.data;
         s.bytes     = (int64_t)t.bytes;
+        if (header_only) header_only_.insert(s.name);
         index_shard_.emplace(s.name, shards_.size() - 1);
         index_.emplace(s.name, tensors_.size());
         tensors_.push_back(std::move(s));
@@ -2946,7 +2970,9 @@ const SrcTensor* Checkpoint::slice(const SrcTensor& st, int index, const char* d
                 declared, index, st.name.c_str(), (long long)n);
         return nullptr;
     }
-    if (!st.data || st.bytes <= 0 || st.bytes % n != 0) {
+    /* A header-only tensor (set_header_shard_dir) has no data; its views keep none. */
+    const bool no_data = !st.data && header_only_.count(st.name.substr(0, st.name.find('['))) != 0;
+    if ((!st.data && !no_data) || st.bytes <= 0 || st.bytes % n != 0) {
         RAD_ERR("'%s': '%s' is %lld byte(s) over %lld sub-tensor(s), which does not divide -- the "
                 "slice would straddle two of them",
                 declared, st.name.c_str(), (long long)st.bytes, (long long)n);
@@ -2959,7 +2985,7 @@ const SrcTensor* Checkpoint::slice(const SrcTensor& st, int index, const char* d
     v.rad_dtype = st.rad_dtype;
     v.shape.assign(st.shape.begin() + 1, st.shape.end());
     v.bytes     = st.bytes / n;
-    v.data      = (const uint8_t*)st.data + (size_t)index * (size_t)v.bytes;
+    v.data      = no_data ? nullptr : (const uint8_t*)st.data + (size_t)index * (size_t)v.bytes;
     if (!st.loras.empty()) {
         v.loras = st.loras;
         const int64_t stride =
@@ -2978,7 +3004,8 @@ const SrcTensor* Checkpoint::rows(const SrcTensor& st, int64_t r0, int64_t n, co
         return nullptr;
     }
     const int64_t total = st.shape[0];
-    if (r0 < 0 || n <= 0 || r0 + n > total || !st.data || st.bytes % total != 0) {
+    const bool no_data = !st.data && header_only_.count(st.name.substr(0, st.name.find('['))) != 0;
+    if (r0 < 0 || n <= 0 || r0 + n > total || (!st.data && !no_data) || st.bytes % total != 0) {
         RAD_ERR("'%s' asks for rows [%lld, %lld) of '%s', which holds %lld", declared,
                 (long long)r0, (long long)(r0 + n), st.name.c_str(), (long long)total);
         return nullptr;
@@ -2991,7 +3018,7 @@ const SrcTensor* Checkpoint::rows(const SrcTensor& st, int64_t r0, int64_t n, co
     v.shape     = st.shape;
     v.shape[0]  = n;
     v.bytes     = rb * n;
-    v.data      = (const uint8_t*)st.data + (size_t)(r0 * rb);
+    v.data      = no_data ? nullptr : (const uint8_t*)st.data + (size_t)(r0 * rb);
     if (!st.loras.empty()) {
         v.loras = st.loras;
         for (LoraPatch& lp : v.loras) lp.b_row_off += r0;

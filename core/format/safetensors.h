@@ -48,6 +48,12 @@ public:
     SafeTensorsFile& operator=(const SafeTensorsFile&) = delete;
 
     int  open(const std::string& path);
+    /* A shard's header alone: the file holds exactly the 8-byte length and the JSON header, no
+     * data section. Every tensor is listed with its dtype, shape and span, and its `data` is null:
+     * nothing may read it (rad-convert --header-shards copies every weight that reads one from
+     * the --reuse container and refuses to convert it). */
+    int  open_header_only(const std::string& path);
+    bool header_only() const { return header_only_; }
     /* Copy to private memory before parsing. Refuse files above max_bytes before allocation. */
     int  open_snapshot(const std::string& path, uint64_t max_bytes,
                        const FileRevision* expected = nullptr);
@@ -67,6 +73,7 @@ private:
     FileRevision snapshot_revision_{};
 
     int         fd_ = -1;
+    bool        header_only_ = false;
     uint8_t*    map_ = nullptr;
     uint64_t    map_bytes_ = 0;
     std::string path_, metadata_;

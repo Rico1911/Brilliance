@@ -201,7 +201,15 @@ void SafeTensorsFile::close() {
 }
 
 int SafeTensorsFile::open(const std::string& path) {
+    header_only_ = false;
     return open_file(path, nullptr);
+}
+
+int SafeTensorsFile::open_header_only(const std::string& path) {
+    header_only_ = true;
+    const int rc = open_file(path, nullptr);
+    if (rc != RAD_OK) header_only_ = false;
+    return rc;
 }
 
 int SafeTensorsFile::open_snapshot(const std::string& path, uint64_t max_bytes,
@@ -296,8 +304,17 @@ int SafeTensorsFile::open_file(const std::string& path, const uint64_t* snapshot
         close();
         return RAD_E_FORMAT;
     }
-    const uint8_t* data_base = map_ + 8 + hlen;
-    const uint64_t data_bytes = map_bytes_ - 8 - hlen;
+    /* A header-only file ends where the header does; its tensors' spans are checked against each
+     * other's shapes below but against no data section, and `data` stays null. */
+    if (header_only_ && map_bytes_ != 8 + hlen) {
+        RAD_ERR("%s: a header-only shard must hold only the 8-byte length and the %llu-byte "
+                "header, not %llu bytes", path.c_str(), (unsigned long long)hlen,
+                (unsigned long long)map_bytes_);
+        close();
+        return RAD_E_FORMAT;
+    }
+    const uint8_t* data_base = header_only_ ? nullptr : map_ + 8 + hlen;
+    const uint64_t data_bytes = header_only_ ? UINT64_MAX : map_bytes_ - 8 - hlen;
 
     const char* base = (const char*)map_ + 8;
     Scan sc{ base, base + hlen, {} };
@@ -378,7 +395,7 @@ int SafeTensorsFile::open_file(const std::string& path, const uint64_t* snapshot
         }
         t.offset = (uint64_t)off_begin;
         t.bytes  = (uint64_t)(off_end - off_begin);
-        t.data   = data_base + t.offset;
+        t.data   = data_base ? data_base + t.offset : nullptr;
 
         /* The shape must match the span: readers walk numel() elements from `data`, not
          * data_offsets, so an oversized shape reads the next tensor or past the mapping. Extents
