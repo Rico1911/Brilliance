@@ -751,6 +751,14 @@ endif()
 if(TARGET kbench_mutant_test AND TARGET rad-kbench AND TARGET libref)
   target_compile_definitions(kbench_mutant_test PRIVATE
     RAD_KBENCH_BIN="$<TARGET_FILE:rad-kbench>" RAD_PLUGIN_DIR="${RAD_PLUGIN_OUT}")
+  # NX-13: whether libref runs on OpenMP (libref/CMakeLists.txt asks the same question). Without it
+  # (the Windows build: no libomp) its host rows have no thread count to report.
+  find_package(OpenMP QUIET)
+  if(OpenMP_CXX_FOUND)
+    target_compile_definitions(kbench_mutant_test PRIVATE RAD_KBM_LIBREF_OPENMP=1)
+  else()
+    target_compile_definitions(kbench_mutant_test PRIVATE RAD_KBM_LIBREF_OPENMP=0)
+  endif()
   # It also loads a mutant in process, whose device rows call back into the device API.
   set_target_properties(kbench_mutant_test PROPERTIES ENABLE_EXPORTS ON)
   add_dependencies(kbench_mutant_test rad-kbench libref radtest_kbarch)

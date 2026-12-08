@@ -633,7 +633,13 @@ TEST(device_rows_are_timed_after_the_checks_and_host_rows_where_checked) {
     REQUIRE(host.size() >= 14);
     CHECK_EQ(host[5], std::string("-"));
     CHECK(num(host[6]) > 0);
+#if RAD_KBM_LIBREF_OPENMP
     CHECK(has(host[13], "thread(s)"));
+#else
+    /* NX-13: libref without OpenMP runs on the calling thread; no runtime is loaded, so the row
+     * names no thread count rather than one made up. */
+    CHECK(!has(host[13], "thread(s)"));
+#endif
 }
 
 /* An in-place operand is restored from its pristine copy before every timed launch. The host
