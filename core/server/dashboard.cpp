@@ -686,7 +686,7 @@ HttpResponse Server::handle_stats(const HttpRequest&) {
          * sequence per step), so /history derives tokens per step from counters. */
         o["decode_tokens"]   = (double)m.decode_tokens;
         o["decode_rows"]     = (double)m.decode_rows;
-        o["prompt_tokens"]   = (double)m.prompt_tokens;
+        o["prompt_tokens"]   = (double)m.prefix_queries;   /* prompt tokens of every admission, the reuse denominator */
         o["attn_cached_tokens"] = (double)m.attn_cached_tokens;
         o["steps_held"]      = m.steps_held;
         o["steps_sliced"]    = m.steps_sliced;
