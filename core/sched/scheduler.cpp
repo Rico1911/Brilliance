@@ -2,7 +2,7 @@
  */
 #include "scheduler.h"
 #include "mem/parcel.h"
-#include "mem/prefix.h"
+#include "mem/checkpoint_policy.h"
 #include "mm/processor.h"
 
 #include "server/sink.h"
@@ -2022,7 +2022,7 @@ bool Scheduler::ladder_keeps(int64_t pos, int64_t tip, int64_t plen) const {
     for (int64_t p = I; p < tip; p += I)
         if (grid_floor_for(p, plen) == p) all.push_back(p);
     all.push_back(tip);
-    GeometricBackoff(I).select(all, &keep);
+    geometric_checkpoint_select(I, all, &keep);
     return std::find(keep.begin(), keep.end(), pos) != keep.end();
 }
 

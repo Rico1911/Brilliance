@@ -1,5 +1,6 @@
 /* prefix.cpp -- see prefix.h. */
 #include "mem/prefix.h"
+#include "mem/checkpoint_policy.h"
 
 #include "mem/kvtier.h"
 
@@ -106,21 +107,7 @@ BlockHash chain_block_hash(const BlockHash& parent, const int32_t* toks, int32_t
 /* ------------------------------------------------------------------ retention policies */
 
 void GeometricBackoff::select(const std::vector<int64_t>& pos, std::vector<int64_t>* keep) const {
-    keep->clear();
-    if (pos.empty()) return;
-    const int64_t tip = pos.back();
-    std::vector<char> mark(pos.size(), 0);
-    mark.back() = 1;                          /* the tip is always kept */
-    for (int64_t s = interval_;; s *= 2) {
-        const int64_t b = tip / s;
-        for (int64_t j = b > 0 ? b - 1 : 0; j <= b; ++j) {
-            const auto it = std::lower_bound(pos.begin(), pos.end(), j * s);
-            if (it != pos.end() && *it < (j + 1) * s) mark[(size_t)(it - pos.begin())] = 1;
-        }
-        /* At this scale every position is in bucket 0, and so at every larger one. */
-        if (b == 0 || s > INT64_MAX / 4) break;
-    }
-    for (size_t i = 0; i < pos.size(); ++i) if (mark[i]) keep->push_back(pos[i]);
+    geometric_checkpoint_select(interval_, pos, keep);
 }
 
 void KeepTipOnly::select(const std::vector<int64_t>& pos, std::vector<int64_t>* keep) const {
