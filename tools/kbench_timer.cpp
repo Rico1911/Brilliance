@@ -65,20 +65,6 @@ double median_of(std::vector<double> v) {
     return time_stats(std::move(v)).median;
 }
 
-/* The OpenMP threads a host library runs on, from the OpenMP runtime the libraries loaded; 0 when
- * none is loaded. */
-int omp_threads() {
-    for (const char* lib : { "libgomp.so.1", "libomp.so", "libomp.so.5", "libiomp5.so" }) {
-        void* h = dlopen(lib, RTLD_NOW | RTLD_NOLOAD);
-        if (!h) continue;
-        auto f = (int (*)(void))dlsym(h, "omp_get_max_threads");
-        const int n = f ? f() : 0;
-        dlclose(h);
-        if (n > 0) return n;
-    }
-    return 0;
-}
-
 std::string read_small(const std::string& path) {
     std::string s;
     FILE* f = std::fopen(path.c_str(), "r");

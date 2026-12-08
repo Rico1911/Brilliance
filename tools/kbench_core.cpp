@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <dlfcn.h>   /* omp_threads: RTLD_NOLOAD lookups (win/compat on Windows) */
 #if defined(_WIN32)
 /* Brilliance: no elf.h or link.h. A Windows module is a PE image, named by its PDB signature
  * rather than an ELF build-id note, and listed by the process's module list (build_id_in). */
@@ -1109,6 +1110,27 @@ std::string cpu_identity() {
 #endif
 
 }  /* namespace */
+
+int omp_threads() {
+    static const char* const kRuntimes[] = {
+#if defined(_WIN32)
+        /* NX-13: the Windows runtimes (LLVM's libomp as Visual Studio ships it, MSVC's LLVM-based
+         * one, Intel's, MSVC's vcomp). Only looked up among the loaded modules (RTLD_NOLOAD is
+         * GetModuleHandleEx in win/compat), never loaded. */
+        "libomp.dll", "libomp140.x86_64.dll", "libiomp5md.dll", "vcomp140.dll",
+#endif
+        "libgomp.so.1", "libomp.so", "libomp.so.5", "libiomp5.so",
+    };
+    for (const char* lib : kRuntimes) {
+        void* h = dlopen(lib, RTLD_NOW | RTLD_NOLOAD);
+        if (!h) continue;
+        auto f = (int (*)(void))dlsym(h, "omp_get_max_threads");
+        const int n = f ? f() : 0;
+        dlclose(h);
+        if (n > 0) return n;
+    }
+    return 0;
+}
 
 std::string build_id_of(const std::string& path) {
     const std::string want = real_path(path);

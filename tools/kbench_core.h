@@ -391,6 +391,10 @@ uint64_t code_identity(const std::string& lib_path, const std::vector<std::strin
  * file's bytes; "" only when neither can be read. */
 std::string build_id_of(const std::string& path);
 
+/* The OpenMP threads a host library runs on, from the OpenMP runtime the process has loaded (never
+ * loading one); 0 when none is loaded. */
+int omp_threads();
+
 /* ================================================================== the reference cache
  *
  * libref is deterministic and is most of a replay's CPU time, and its answer to a case changes

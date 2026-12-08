@@ -702,6 +702,27 @@ TEST(a_library_without_a_pdb_signature_is_named_by_its_bytes) {
     ::dlclose(hb);
     ::dlclose(ha);
 }
+
+/* NX-13: the host rows' thread count reads the OpenMP runtime the process has loaded, under its
+ * Windows names too, and never loads one itself. */
+TEST(the_openmp_threads_come_from_a_loaded_windows_runtime) {
+    if (::dlopen("vcomp140.dll", RTLD_NOW | RTLD_NOLOAD))
+        SKIP("vcomp140.dll is loaded already; the not-loaded half cannot be shown");
+    const bool other = ::dlopen("libomp.dll", RTLD_NOW | RTLD_NOLOAD) ||
+                       ::dlopen("libomp140.x86_64.dll", RTLD_NOW | RTLD_NOLOAD) ||
+                       ::dlopen("libiomp5md.dll", RTLD_NOW | RTLD_NOLOAD);
+    if (!other) CHECK_EQ(kb::omp_threads(), 0);
+    CHECK(::dlopen("vcomp140.dll", RTLD_NOW | RTLD_NOLOAD) == nullptr);   /* it loaded nothing */
+    void* h = ::dlopen("vcomp140.dll", RTLD_NOW);
+    if (!h) ARTIFACT_MISSING("vcomp140.dll (the MSVC OpenMP runtime)");
+    auto max_threads = (int (*)(void))::dlsym(h, "omp_get_max_threads");
+    REQUIRE(max_threads != nullptr);
+    const int want = max_threads();
+    CHECK(want > 0);
+    if (!other) CHECK_EQ(kb::omp_threads(), want);
+    else CHECK(kb::omp_threads() > 0);
+    ::dlclose(h);
+}
 #endif
 
 /* ================================================================== the coverage ratchet */
