@@ -692,8 +692,8 @@ private:
                          uint64_t session, PrefixChain* chain, bool read_only) const;
     /* Take one key out of a session's index entry, and the entry when it empties. */
     void unindex_ckpt(uint64_t session, const BlockHash& key);
-    /* For the debug lines: whether `c` is its session's deepest snapshot, and seconds since a
-     * monotonic stamp. */
+    /* Whether `c` is its session's deepest snapshot (the debug lines, and retire_ckpt arming
+     * sweep_dead), and seconds since a monotonic stamp. */
     bool is_tip(const Ckpt& c) const;
     /* The deepest valid snapshot on the chain `hs` at or below `limit` tokens; end() if none.
      * Checkpoints sit on any block boundary (the interval or a prompt's tail), so this probes the
@@ -705,8 +705,13 @@ private:
 
     KVManager*  kv_ = nullptr;
     IdleTiers*  tiers_ = nullptr;
-    /* A block was lost for good since the last sweep (sweep_dead), and when the last ran. */
+    /* Something a lookup can no longer reach went since the last sweep (sweep_dead): a block lost
+     * for good, or (NX-02, Radiance #815) a session's deepest valid snapshot retired, which leaves
+     * an intact chain no snapshot resumes past. With when the last sweep ran, and whether one is
+     * running: a sweep retires the snapshots past what a lookup can reach, each its session's
+     * deepest for a moment, and must not arm itself. */
     bool        dead_pending_ = false;
+    bool        sweeping_ = false;
     uint64_t    dead_swept_ns_ = 0;
     bool        enabled_ = false;
     int64_t     block_size_ = 0;

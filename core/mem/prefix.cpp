@@ -922,6 +922,12 @@ void PrefixCache::begin_step() {
 int64_t PrefixCache::sweep_dead() {
     dead_pending_ = false;
     if (!enabled_ || !has_linear_ || !tiers_ || block_size_ <= 0) return 0;
+    /* NX-02: the snapshots this sweep retires must not arm the next one (retire_ckpt). */
+    struct Sweeping {
+        bool& f; bool was;
+        explicit Sweeping(bool& flag) : f(flag), was(flag) { f = true; }
+        ~Sweeping() { f = was; }
+    } sweeping(sweeping_);
     /* Scan once to collect rows that need cleanup and hash their reachable prefixes, then mark
      * blocks needed by any session's retained prefix [0, need) in linear time instead of
      * O(rows^2 * head). Counting only retained prefixes (never dead [resume, reach) tails)
@@ -1567,6 +1573,15 @@ void PrefixCache::commit_checkpoint(const BlockHash& prefix) {
 
 void PrefixCache::retire_ckpt(std::unordered_map<BlockHash, Ckpt, BlockHashHash>::iterator it) {
     if (it == ck_by_prefix_.end()) return;
+    /* NX-02 (Radiance #815): a session's deepest valid snapshot is what let a lookup reach its
+     * chain's end. Retiring it (the store's own LRU takes tips: reserve_checkpoint) loses nothing
+     * an eviction would record: the blocks stay resident and indexed, a lookup goes on advertising
+     * them, and the admission prefills past the snapshot below. sweep_dead already treats an
+     * intact row without a snapshot at its end as damaged; this arms it. A shallower snapshot
+     * leaves a deeper one reaching the tail; one never committed was never handed out. */
+    if (!sweeping_ && enabled_ && has_linear_ && tiers_ && block_size_ > 0 && it->second.valid &&
+        is_tip(it->second))
+        dead_pending_ = true;
     /* The tiers record the slot for the session view and must stop naming it before it is reused. */
     if (tiers_) tiers_->release_snapshot(it->first);
     if (it->second.slot >= 0) kv_->free_checkpoint(it->second.slot);
