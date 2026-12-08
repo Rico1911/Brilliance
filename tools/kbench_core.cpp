@@ -817,9 +817,8 @@ namespace {
 #if defined(_WIN32)
 /* Brilliance: Windows names a build by its PDB signature, the CodeView RSDS record in the image's
  * debug directory: a GUID and an age that a link writes anew, as it writes a GNU build-id. It is
- * read from the loaded image, as the build-id is read from the loaded ELF's notes. An image linked
- * without debug information has none, and is named by its path as such an ELF is. */
-std::string build_id_in(HMODULE m) {
+ * read from the loaded image, as the build-id is read from the loaded ELF's notes. */
+std::string pdb_signature_in(HMODULE m) {
     const uint8_t* base = (const uint8_t*)m;
     const auto* dos = (const IMAGE_DOS_HEADER*)base;
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return std::string();
@@ -845,6 +844,43 @@ std::string build_id_in(HMODULE m) {
         return hex;
     }
     return std::string();
+}
+
+/* NX-13: an image linked without debug information (libref.dll in the Windows build) has no PDB
+ * signature, and rad-kbench then cached nothing for it. It is named instead by the bytes of the
+ * file it was mapped from, as "file:" and their fingerprint: a real identity, which a rebuild that
+ * changes the code changes and the same bytes under another path do not. The caller holds the
+ * module while this reads, and Windows refuses writes to the file of a mapped image, so the bytes
+ * are the loaded ones. A file that cannot be read gives "", which disables the cache as before. */
+std::string file_identity_of(HMODULE m) {
+    std::vector<wchar_t> path(32768);
+    const DWORD n = GetModuleFileNameW(m, path.data(), (DWORD)path.size());
+    if (n == 0 || n >= path.size()) return std::string();
+    HANDLE f = CreateFileW(path.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return std::string();
+    std::string id;
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(f, &size) && size.QuadPart > 0 && size.QuadPart < ((int64_t)1 << 32)) {
+        std::vector<uint8_t> bytes((size_t)size.QuadPart);
+        size_t at = 0;
+        while (at < bytes.size()) {
+            DWORD got = 0;
+            const DWORD want = (DWORD)std::min<size_t>(bytes.size() - at, (size_t)1 << 30);
+            if (!ReadFile(f, bytes.data() + at, want, &got, nullptr) || got == 0) break;
+            at += got;
+        }
+        if (at == bytes.size())
+            id = fmt("file:%016llx", (unsigned long long)fingerprint(bytes.data(), bytes.size()));
+    }
+    CloseHandle(f);
+    return id;
+}
+
+/* The PDB signature when the image has one, else its file's content (file_identity_of). */
+std::string build_id_in(HMODULE m) {
+    std::string id = pdb_signature_in(m);
+    return id.empty() ? file_identity_of(m) : id;
 }
 
 /* Brilliance: the full path, lower-cased with one kind of separator, since Windows compares paths

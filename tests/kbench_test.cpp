@@ -647,6 +647,63 @@ TEST(the_code_identity_follows_build_ids) {
     ::dlclose(h);
 }
 
+#if defined(_WIN32)
+/* NX-13: a Windows image linked without debug information has no PDB signature; it is named by its
+ * file's bytes. The same bytes under another name keep the identity (a cache hit), one changed byte
+ * changes it (the cache is invalidated), and none of it is a name made up from the path. */
+TEST(a_library_without_a_pdb_signature_is_named_by_its_bytes) {
+    const std::string ref = home() + "/kernels/libref.dll";
+    FILE* in = std::fopen(ref.c_str(), "rb");
+    if (!in) ARTIFACT_MISSING(ref);
+    std::vector<unsigned char> bytes;
+    unsigned char buf[65536];
+    size_t got;
+    while ((got = std::fread(buf, 1, sizeof buf, in)) > 0) bytes.insert(bytes.end(), buf, buf + got);
+    std::fclose(in);
+    /* A byte the loader never reads: one of the DOS stub's message. */
+    const std::string stub = "DOS mode";
+    const auto at = std::search(bytes.begin(), bytes.end(), stub.begin(), stub.end());
+    REQUIRE(at != bytes.end());
+    std::vector<unsigned char> changed = bytes;
+    changed[(size_t)(at - bytes.begin())] ^= 0x20;   /* 'D' -> 'd' */
+
+    const std::string dir = temp_dir();
+    REQUIRE(!dir.empty());
+    auto write = [&](const std::string& path, const std::vector<unsigned char>& b) {
+        FILE* f = std::fopen(path.c_str(), "wb");
+        REQUIRE(f != nullptr);
+        REQUIRE_EQ(std::fwrite(b.data(), 1, b.size(), f), b.size());
+        std::fclose(f);
+    };
+    const std::string a = dir + "/libref_a.dll", b = dir + "/libref_b.dll", c = dir + "/libref_c.dll";
+    write(a, bytes);
+    write(b, bytes);
+    write(c, changed);
+    void* ha = ::dlopen(a.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* hb = ::dlopen(b.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* hc = ::dlopen(c.c_str(), RTLD_NOW | RTLD_LOCAL);
+    REQUIRE(ha && hb && hc);
+
+    const std::string ida = kb::build_id_of(a);
+    CHECK(ida.rfind("file:", 0) == 0);
+    CHECK_EQ(ida.size(), (size_t)21);
+    CHECK_EQ(ida, kb::build_id_of(b));
+    CHECK(kb::build_id_of(c).rfind("file:", 0) == 0);
+    CHECK(ida != kb::build_id_of(c));
+
+    const uint64_t ia = kb::code_identity(a, {}), ib = kb::code_identity(b, {}),
+                   ic = kb::code_identity(c, {});
+    CHECK(ia != 0);
+    CHECK_EQ(ia, kb::code_identity(a, {}));   /* hit: the same code, asked again */
+    CHECK_EQ(ia, ib);                         /* hit: the same bytes under another name */
+    CHECK(ic != 0);
+    CHECK(ic != ia);                          /* invalidated: one byte differs */
+    ::dlclose(hc);
+    ::dlclose(hb);
+    ::dlclose(ha);
+}
+#endif
+
 /* ================================================================== the coverage ratchet */
 
 TEST(a_lost_row_fails_the_ratchet_unless_a_memory_skip_kept_it_from_running) {

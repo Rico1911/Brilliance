@@ -386,7 +386,9 @@ uint64_t fingerprint(const void* p, size_t n);
  * linked_objects). */
 uint64_t code_identity(const std::string& lib_path, const std::vector<std::string>& exclude);
 
-/* The build-id note of the loaded object at `path`, as hex; "" when it has none. */
+/* The build-id note of the loaded object at `path`, as hex; "" when it has none.
+ * Brilliance (NX-13): on Windows the PDB signature, else "file:" and a fingerprint of the image
+ * file's bytes; "" only when neither can be read. */
 std::string build_id_of(const std::string& path);
 
 /* ================================================================== the reference cache
