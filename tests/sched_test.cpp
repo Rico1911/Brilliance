@@ -11869,6 +11869,12 @@ TEST(sim_burst_of_long_prompts) {
     const int64_t MT  = (int64_t)sim_env("SIM_MAXTOK", 2048);
     const double  dec0 = sim_env("SIM_DEC0", 0.014), decr = sim_env("SIM_DECR", 0.003);
     const double  pf0 = sim_env("SIM_PF0", 0.075), pfb = sim_env("SIM_PFB", 0.147e-3);
+    /* Brilliance (DE-03): SIM_PFC seconds per prefilled token per token of context it attends to
+     * (attention grows with the context; 0 keeps the original model), SIM_DEPTH drafts a decode
+     * row carries (default 3, as before). */
+    const double  pfc = sim_env("SIM_PFC", 0.0);
+    const int     depth = std::max(0, (int)sim_env("SIM_DEPTH", 3));
+    const std::vector<int32_t> sim_draft((size_t)depth, 7);
     Fixture f;
     const int64_t ctx = L + OUT + 4096;
     f.build(/*blocks=*/(int64_t)N * (ctx / 16 + 8) + 1024, /*states=*/2 * N + 8, MT, ctx);
@@ -11890,7 +11896,7 @@ TEST(sim_burst_of_long_prompts) {
         for (uint64_t id : v) {
             const Request* r = f.sch.find(id);
             if (r && r->state == ReqState::Running && r->n_computed >= (int64_t)r->prompt.size())
-                (void)f.set_draft(id, { 7, 7, 7 });
+                (void)f.sch.set_draft(id, sim_draft.data(), (int)sim_draft.size());
         }
     };
     for (int k = 0; k < 16 && ND > 0; ++k) {
@@ -11916,12 +11922,13 @@ TEST(sim_burst_of_long_prompts) {
         if (!f.sch.step()) break;
         const StepPlan& p = f.sch.plan();
         int64_t P = 0, D = 0, nd = 0;
+        double PC = 0;   /* prefilled tokens times the context each attends to */
         for (const StepEntry& e : p.e) {
-            if (e.is_prefill) P += e.n_tokens;
+            if (e.is_prefill) { P += e.n_tokens; PC += (double)e.n_tokens * (double)e.ctx_len; }
             else { D += e.n_tokens; ++nd; }
         }
         const double dt = (nd ? dec0 + decr * (double)nd : 0.0) +
-                          (P ? pf0 + pfb * (double)(P + D) : 0.0);
+                          (P ? pf0 + pfb * (double)(P + D) + pfc * PC : 0.0);
         if (std::getenv("SIM_TRACE") && (steps < 12 || steps % 97 == 0)) {
             std::printf("step %lld t=%.1f:", (long long)steps, t);
             for (const StepEntry& e : p.e)
