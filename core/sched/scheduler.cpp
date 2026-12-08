@@ -995,7 +995,9 @@ int Scheduler::preempt_until(const std::function<bool()>& enough) {
             running_.erase(running_.begin() + (ptrdiff_t)victim);
             running_.push_back(vslot);
         }
-        if (!preempt_back()) break;
+        /* Stop only when the victim could not go; one that went without publishing (no prefix
+         * cache, nothing whole to publish) still counts and the loop goes on (upstream PR #879). */
+        if (preempt_back() == PreemptResult::Skipped) break;
         ++n;
     }
     return n;
@@ -2416,10 +2418,10 @@ bool Scheduler::start_group() {
 }
 
 /* ------------------------------------------------------------------ preemption */
-bool Scheduler::preempt_back() {
+Scheduler::PreemptResult Scheduler::preempt_back() {
     int32_t slot = running_.back();
     SchedReq& s = *reqs_[(size_t)slot];
-    if (s.export_copy) return false;   /* GPU gather/snapshot in flight: blocks must stay held */
+    if (s.export_copy) return PreemptResult::Skipped;   /* GPU gather/snapshot in flight: blocks must stay held */
     Request& r = *s.req;
 
     /* Preemption by recompute: the blocks go back and the request restarts from zero. Its output
@@ -2452,7 +2454,7 @@ bool Scheduler::preempt_back() {
     running_.pop_back();
     queue_insert(waiting_, slot);   /* original arrival -> the front of its priority class */
     ++m_.preemptions;
-    return published;
+    return published ? PreemptResult::PreemptedPublished : PreemptResult::Preempted;
 }
 
 /* ------------------------------------------------------------------ admission */
@@ -3142,7 +3144,8 @@ const RadBatch* Scheduler::step(int* status) {
                 running_.erase(std::find(running_.begin(), running_.end(), victim));
                 running_.push_back(victim);
             }
-            if (preempt_back()) evict_rounds = 0;   /* its blocks stay in the cache: evict them first */
+            if (preempt_back() == PreemptResult::PreemptedPublished)
+                evict_rounds = 0;   /* its blocks stay in the cache: evict them first */
         }
     }
 
@@ -3476,7 +3479,7 @@ const RadBatch* Scheduler::step(int* status) {
              * them, rather than failed. */
             /* A victim that published keeps its blocks in the cache: eviction gets its rounds
              * back, so they are reclaimed before anyone else is preempted. */
-            if (preempt_back()) evict_rounds = 0;
+            if (preempt_back() == PreemptResult::PreemptedPublished) evict_rounds = 0;
             preempted_here = true;
             if (last) { yielded = true; break; }
         }

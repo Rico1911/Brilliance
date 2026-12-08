@@ -13358,3 +13358,73 @@ TEST(a_media_staging_failure_fails_only_the_bad_request_and_logs_it) {
     f.commit_plain(7);
     CHECK_EQ(f.sch.find(good)->output.size(), 2u);
 }
+
+/* NX-00 (upstream Radiance PR #879, preempt_until): preempt_back() reports whether the victim
+ * published its prefix, not whether it was preempted. A victim that did not publish (no prefix
+ * cache, or no full block to publish) was preempted all the same: preempt_until() must count it
+ * and go on until enough() holds, rather than stopping after the first such victim. */
+TEST(preempt_until_preempts_every_victim_that_does_not_publish) {
+    Fixture f;
+    f.cfg.prefix_cache = false;
+    CHECK_OK(f.start());
+    const uint64_t a = f.submit(32, 8);
+    const uint64_t b = f.submit(32, 8);
+    const uint64_t c = f.submit(32, 8);
+    std::vector<int64_t> free0;
+    for (size_t g = 0; g < f.kv.gs.size(); ++g)
+        free0.push_back(f.kv.geom.g[g].paged ? f.kv.free_blocks((int32_t)g) : 0);
+    REQUIRE(a != 0 && b != 0 && c != 0);
+    for (int i = 0; i < 8 && f.sch.metrics().running < 3; ++i) f.step_commit();
+    REQUIRE_EQ(f.sch.metrics().running, (int64_t)3);
+
+    CHECK_EQ(f.sch.preempt_until([] { return false; }), 3);
+    CHECK_EQ(f.sch.metrics().running, (int64_t)0);
+    CHECK_EQ(f.sch.metrics().preemptions, (int64_t)3);
+    /* Preemption keeps the sequence record but hands back its blocks and state (KVManager::preempt):
+     * with nothing published, the pool is whole again. */
+    for (uint64_t id : { a, b, c }) {
+        CHECK_EQ((int)f.sch.find(id)->state, (int)ReqState::Preempted);
+        const auto it = f.kv.seqs.find(id);
+        REQUIRE(it != f.kv.seqs.end());
+        for (size_t g = 0; g < f.kv.gs.size(); ++g) {
+            CHECK(it->second.blocks[g].empty());
+            CHECK_EQ(it->second.state[g], -1);
+        }
+    }
+    for (size_t g = 0; g < f.kv.gs.size(); ++g)
+        if (f.kv.geom.g[g].paged) CHECK_EQ(f.kv.free_blocks((int32_t)g), free0[g]);
+}
+
+/* The same with the prefix cache on, for sequences shorter than one block: nothing to publish. */
+TEST(preempt_until_counts_victims_with_no_full_block_to_publish) {
+    Fixture f;
+    CHECK_OK(f.start());
+    const uint64_t a = f.submit(8, 4);
+    const uint64_t b = f.submit(8, 4);
+    REQUIRE(a != 0 && b != 0);
+    for (int i = 0; i < 8 && f.sch.metrics().running < 2; ++i) f.step_commit();
+    REQUIRE_EQ(f.sch.metrics().running, (int64_t)2);
+
+    CHECK_EQ(f.sch.preempt_until([] { return false; }), 2);
+    CHECK_EQ((int)f.sch.find(a)->state, (int)ReqState::Preempted);
+    CHECK_EQ((int)f.sch.find(b)->state, (int)ReqState::Preempted);
+}
+
+/* enough() is still honoured: it stops after the victim that satisfied it, and the count says how
+ * many went. */
+TEST(preempt_until_stops_when_enough_without_publishing) {
+    Fixture f;
+    f.cfg.prefix_cache = false;
+    CHECK_OK(f.start());
+    const uint64_t a = f.submit(32, 8);
+    const uint64_t b = f.submit(32, 8);
+    const uint64_t c = f.submit(32, 8);
+    REQUIRE(a != 0 && b != 0 && c != 0);
+    for (int i = 0; i < 8 && f.sch.metrics().running < 3; ++i) f.step_commit();
+    REQUIRE_EQ(f.sch.metrics().running, (int64_t)3);
+
+    int calls = 0;
+    CHECK_EQ(f.sch.preempt_until([&] { return calls++ >= 2; }), 2);
+    CHECK_EQ(f.sch.metrics().running, (int64_t)1);
+    CHECK_EQ(f.sch.metrics().preemptions, (int64_t)2);
+}

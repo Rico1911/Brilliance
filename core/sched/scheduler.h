@@ -1256,7 +1256,10 @@ private:
     static void    init_draft_plan(StepPlan& p, int draft_pass, int tok_shift, int n_spec, size_t reserve);
     static StepEntry make_draft_entry(const Request* rq, uint64_t seq, int32_t slot, int32_t card,
                                       int32_t n_tokens, int32_t ctx_len);
-    bool preempt_back();                                      /* true: the victim published its prefix */
+    /* Skipped: the back sequence has a GPU copy out in flight and stays. Otherwise it was
+     * preempted; PreemptedPublished when its prefix went to the cache (evict that first). */
+    enum class PreemptResult { Skipped, Preempted, PreemptedPublished };
+    PreemptResult preempt_back();
     bool publish_prefix(SchedReq& s);
     /* A preempted request waits until the pool can hold its WHOLE remaining recompute, the rest
      * of every running prefill, and one block of headroom per runner. Admitting it against only
