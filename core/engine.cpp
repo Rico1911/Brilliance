@@ -6587,6 +6587,21 @@ int Engine::run_server() {
     o.queue_depth     = cfg_.max_queued_requests;      /* 0: the server's 8 x max_seqs */
     o.max_stops       = cfg_.max_stop_strings;
     o.document_text_max_bytes = cfg_.document_text_max_mib << 20;
+    if (cfg_.documents) {
+        server::DocOptions& dc = o.docs;
+        dc.enabled = true;
+        dc.layers = cfg_.document_layers == "image" ? server::DocOptions::Layers::Image
+                  : cfg_.document_layers == "text"  ? server::DocOptions::Layers::Text
+                                                    : server::DocOptions::Layers::Both;
+        dc.text_order = cfg_.document_text_order == "stream" ? server::DocOptions::TextOrder::Stream
+                                                             : server::DocOptions::TextOrder::Layout;
+        dc.max_pages = cfg_.document_max_pages;
+        dc.max_bytes = cfg_.document_max_mib << 20;
+        dc.page_tokens = (int32_t)cfg_.document_page_tokens;
+        dc.timeout_s = (int32_t)cfg_.document_timeout_s;
+        dc.cache_bytes = cfg_.document_cache_mib << 20;
+        dc.reader_mem_mib = cfg_.document_reader_mem_mib;
+    }
     o.max_stop_bytes  = cfg_.max_stop_bytes;
     o.default_template_kwargs = cfg_.chat_template_kwargs;
     o.reasoning_format = cfg_.reasoning_format;
@@ -6821,6 +6836,15 @@ int Engine::run_server() {
             return pi;
         }
         o.allow_image = (encd.modalities & RAD_MM_IMAGE) != 0;
+        /* --documents: a page is drawn on the vision processor's own grid and within its band, so
+         * the processor's resize leaves it as drawn. */
+        if (o.docs.enabled && o.allow_image && mm_proc->config().patch > 0) {
+            const auto& pc = mm_proc->config();
+            o.docs.step = pc.patch * std::max(pc.merge, 1);
+            o.docs.token_pixels = (int64_t)o.docs.step * o.docs.step;
+            o.docs.min_pixels = pc.image_min_pixels;
+            o.docs.max_pixels = pc.image_max_pixels;
+        }
         o.allow_video = (encd.modalities & RAD_MM_VIDEO) != 0;
 #if defined(_WIN32)
         /* Brilliance: a Windows build without libavformat still decodes pictures (media.h). */

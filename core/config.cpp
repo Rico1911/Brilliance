@@ -1550,6 +1550,35 @@ const std::vector<ConfigOpt>& config_opts() {
                 "UTF-8 text file (file_data) into a text part headed \"--- name ---\", at most N MiB\n"
                 "a file; 0 (default) refuses such parts. PDFs and other binary files are refused",
                 &Config::document_text_max_mib, 0, 64),
+        opt_flag("--documents",
+                "read PDF and text files sent as file parts (chat \"file\", Responses \"input_file\"):\n"
+                "each PDF page becomes its text and, for a model that takes images, a picture of it.\n"
+                "PDFs are read by rad-pdf.exe (beside the server) in a sandboxed process",
+                &Config::documents),
+        opt_str_enum("--document-layers", "MODE",
+                "both (default): each page's picture and text. image: the picture alone.\n"
+                "text: the text alone (a model without vision always gets this)",
+                &Config::document_layers, { "both", "image", "text" }, "both, image or text"),
+        opt_str_enum("--document-text-order", "ORDER",
+                "layout (default): a page's text line by line down the page. stream: in the order\n"
+                "the page draws it",
+                &Config::document_text_order, { "layout", "stream" }, "layout or stream"),
+        opt_int("--document-max-pages", "N", "the most pages a request's files may have together (default 100)",
+                &Config::document_max_pages, 1, 100000),
+        opt_int("--document-max-mib", "N", "the largest file, decoded (default 50)",
+                &Config::document_max_mib, 1, 1024),
+        opt_int("--document-page-tokens", "N",
+                "the image tokens a page's picture may cost at `detail: auto` (default 1568;\n"
+                "low is at most 512, high twice N)",
+                &Config::document_page_tokens, 64, 65536),
+        opt_int_s("--document-timeout", "S", "seconds (wall clock and CPU) to read one PDF (default 60)",
+                &Config::document_timeout_s, 1, 3600),
+        opt_int("--document-cache-mib", "N",
+                "read files kept for the next turn, which sends them again (default 512; 0 off)",
+                &Config::document_cache_mib, 0, 1 << 20),
+        opt_int("--document-reader-mem-mib", "N",
+                "the PDF reader process's memory bound (default 2048)",
+                &Config::document_reader_mem_mib, 64, 1 << 20),
         opt_int("--max-stop-strings", "N", "stop strings one request may send (default 64)",
                 &Config::max_stop_strings, 1, INT32_MAX),
         opt_int("--max-stop-bytes", "N", "bytes in one stop string (default 4096)",

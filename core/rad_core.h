@@ -1621,6 +1621,17 @@ struct Config {
      * "input_file" part carrying an inline UTF-8 text file is read into a text part, at most N MiB
      * a file. 0 (default) refuses such parts, as before. PDFs are not read (no reader). */
     int64_t document_text_max_mib = 0;
+    /* --documents (ZX-02, Radiance #971 on Windows): PDF and text files in file parts, each PDF page
+     * its picture (through the vision encoder) and its text, read by rad-pdf.exe in a sandbox. */
+    bool documents = false;
+    std::string document_layers = "both";
+    std::string document_text_order = "layout";
+    int64_t document_max_pages = 100;
+    int64_t document_max_mib = 50;
+    int64_t document_page_tokens = 1568;
+    int64_t document_timeout_s = 60;
+    int64_t document_cache_mib = 512;
+    int64_t document_reader_mem_mib = 2048;
     int64_t max_stop_bytes = 4096;
 
     /* --chat-template-kwargs: variables handed to the chat template for every chat request, as

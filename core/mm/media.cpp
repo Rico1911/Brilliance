@@ -165,6 +165,57 @@ int wic_decode(const uint8_t* data, size_t n, int64_t max_pixels, int32_t* w, in
     return RAD_OK;
 }
 
+/* ZX-02: PNG out through WIC, for a PDF page's picture (server/documents.cpp). 24-bit BGR, which
+ * Windows' PNG encoder takes as it is; written to a memory stream. */
+int wic_encode_png(const uint8_t* px, int32_t w, int32_t h, int32_t ch, std::vector<uint8_t>* out,
+                   std::string* why) {
+    if (!px || w <= 0 || h <= 0 || (ch != 3 && ch != 4) || !out) {
+        *why = "no picture to encode";
+        return RAD_E_INVAL;
+    }
+    ComScope com;
+    if (!com.ok()) { *why = "Windows' picture codecs could not be started on this thread"; return RAD_E_STATE; }
+    Com<IWICImagingFactory> fac;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_IWICImagingFactory, reinterpret_cast<void**>(&fac.p)))) {
+        *why = "Windows' picture codecs (the Windows Imaging Component) are not available";
+        return RAD_E_UNSUPPORTED;
+    }
+    std::vector<uint8_t> bgr((size_t)w * h * 3);
+    for (size_t i = 0, o = 0; o < bgr.size(); i += (size_t)ch, o += 3) {
+        bgr[o] = px[i + 2];
+        bgr[o + 1] = px[i + 1];
+        bgr[o + 2] = px[i];
+    }
+    Com<IStream> mem;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &mem.p))) { *why = "no memory stream"; return RAD_E_NOMEM; }
+    Com<IWICBitmapEncoder> enc;
+    Com<IWICBitmapFrameEncode> frame;
+    Com<IPropertyBag2> props;
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+    if (FAILED(fac->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc.p)) ||
+        FAILED(enc->Initialize(mem.p, WICBitmapEncoderNoCache)) ||
+        FAILED(enc->CreateNewFrame(&frame.p, &props.p)) || FAILED(frame->Initialize(props.p)) ||
+        FAILED(frame->SetSize((UINT)w, (UINT)h)) || FAILED(frame->SetPixelFormat(&fmt)) ||
+        !IsEqualGUID(fmt, GUID_WICPixelFormat24bppBGR) ||
+        FAILED(frame->WritePixels((UINT)h, (UINT)w * 3, (UINT)bgr.size(), bgr.data())) ||
+        FAILED(frame->Commit()) || FAILED(enc->Commit())) {
+        *why = "Windows' PNG encoder failed";
+        return RAD_E_STATE;
+    }
+    STATSTG stat{};
+    if (FAILED(mem->Stat(&stat, STATFLAG_NONAME))) { *why = "the PNG stream has no size"; return RAD_E_STATE; }
+    out->resize((size_t)stat.cbSize.QuadPart);
+    LARGE_INTEGER zero{};
+    ULONG got = 0;
+    if (FAILED(mem->Seek(zero, STREAM_SEEK_SET, nullptr)) ||
+        FAILED(mem->Read(out->data(), (ULONG)out->size(), &got)) || got != out->size()) {
+        *why = "the PNG could not be read back";
+        return RAD_E_STATE;
+    }
+    return RAD_OK;
+}
+
 }  /* namespace */
 
 bool image_decoder_available() { return true; }
@@ -196,10 +247,21 @@ int decode_image_rgba(const uint8_t*, size_t, int64_t, FrameRGBA*, std::string* 
     return no_decoder(why);
 }
 #endif  /* _WIN32 */
+#if defined(_WIN32)
+/* Brilliance ZX-02: PNG through WIC (a PDF page's picture); every other format stays refused. */
+int encode_image(const uint8_t* px, int32_t w, int32_t h, int32_t ch, const std::string& format,
+                 int32_t, std::vector<uint8_t>* out, std::string* why) {
+    std::string wy;
+    if (!why) why = &wy;
+    if (format == "png") return wic_encode_png(px, w, h, ch, out, why);
+    return no_decoder(why);
+}
+#else
 int encode_image(const uint8_t*, int32_t, int32_t, int32_t, const std::string&, int32_t,
                  std::vector<uint8_t>*, std::string* why) {
     return no_decoder(why);
 }
+#endif
 int decode_video(const uint8_t*, size_t, SampleFn, const void*, int64_t, Video*,
                  std::string* why) {
     return no_decoder(why);

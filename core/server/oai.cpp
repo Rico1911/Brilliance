@@ -1,4 +1,5 @@
 #include "oai_priv.h"
+#include "documents.h"
 #include "http.h"
 #include "json_partial.h"
 #include "rad_internal.h"
@@ -1829,6 +1830,7 @@ static int lower_content_parts(json& messages, const OaiDeps& d, const OaiLimits
     if (messages.empty()) { *err = err_bad("messages", "must not be empty"); return RAD_E_INVAL; }
 
     int n_docs = 0;   /* names "document N" for a file part without a filename */
+    int64_t pages_left = d.docs ? d.docs->options().max_pages : 0;   /* --documents */
     for (auto& msg : messages) {
         if (!msg.is_object()) { *err = err_bad("messages[]", "expected an object"); return RAD_E_INVAL; }
         std::string role;
@@ -1883,6 +1885,15 @@ static int lower_content_parts(json& messages, const OaiDeps& d, const OaiLimits
             if (type == "thinking" || type == "reasoning" || type == "reasoning_text" ||
                 type == "redacted_thinking")
                 continue;
+            /* ZX-02: with --documents a file part is a PDF (its pages' pictures and text) or a
+             * text file; it expands into several parts, so the array is rebuilt below. */
+            if ((type == "file" || type == "input_file") && d.docs && lim.documents) {
+                json expanded = json::array();
+                RAD_TRY(expand_document(part, type, "messages[].content[]", d.docs, lim.allow_image,
+                                        &pages_left, &n_docs, &expanded, media, err));
+                part = json{ { "type", "__doc_parts" }, { "parts", std::move(expanded) } };
+                continue;
+            }
             /* NX-12: an inline text file becomes a text part (lower_text_document). */
             if (type == "file" || type == "input_file") {
                 std::string text;
@@ -1915,6 +1926,20 @@ static int lower_content_parts(json& messages, const OaiDeps& d, const OaiLimits
             *err = err_bad("messages[].content[].type",
                            "unsupported content part type \"" + type + "\"");
             return RAD_E_INVAL;
+        }
+        /* ZX-02: a document's parts take its place, in order (its pictures were appended to
+         * `media` in the same order). */
+        bool has_doc = false;
+        for (const auto& part : *cit) has_doc = has_doc || part.value("type", "") == "__doc_parts";
+        if (has_doc) {
+            json flat = json::array();
+            for (auto& part : *cit) {
+                if (part.value("type", "") == "__doc_parts")
+                    for (auto& q : part["parts"]) flat.push_back(std::move(q));
+                else
+                    flat.push_back(std::move(part));
+            }
+            *cit = std::move(flat);
         }
     }
     /* Beside media, text that spells the marker would be taken for a media part's place in the

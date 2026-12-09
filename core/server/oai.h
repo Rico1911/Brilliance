@@ -215,6 +215,8 @@ struct OaiLimits {
     /* NX-12 (Radiance #971, text subset): the most bytes an inline text file part may decode
      * to; 0 refuses "file" / "input_file" parts (lower_text_document). */
     int64_t     document_text_max_bytes = 0;
+    /* --documents (ZX-02): file parts go to expand_document (PDF and text). */
+    bool        documents = false;
     /* Brilliance, PPC-1: non-empty refuses every image, video and audio part with this reason
      * (400), while text is served: a process-per-card job does not carry encoder rows to its
      * followers yet (core/ppc/job.h). */
@@ -341,7 +343,11 @@ ApiError template_refusal(const ChatRenderOptions& opt, const OaiLimits& lim, in
  * takes any value. */
 bool sampler_value_ok(const char* field, double v, std::string* why);
 
+class DocReader;   /* documents.h */
+
 struct OaiDeps {
+    /* --documents: the PDF reader; null without it. */
+    DocReader*        docs = nullptr;
     ITokenizer*       tok = nullptr;
     IChatTemplate*    chat = nullptr;
     IGrammarCompiler* grammar = nullptr;

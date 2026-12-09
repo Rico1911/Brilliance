@@ -40,7 +40,7 @@ int responses_part(const json& p, const OaiLimits& lim, json* out, ApiError* err
     }
     /* NX-12: with --document-text-max-mib an inline file goes to the chat layer as it is
      * (lower_text_document reads it); without, it is refused here as before, naming input[]. */
-    if (type == "input_file" && lim.document_text_max_bytes > 0) {
+    if (type == "input_file" && (lim.document_text_max_bytes > 0 || lim.documents)) {
         *out = p;
         return RAD_OK;
     }

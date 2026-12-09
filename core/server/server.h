@@ -24,6 +24,7 @@
 #include "liveview.h"
 #include "metrics.h"
 #include "oai.h"
+#include "documents.h"
 #include "sink.h"
 
 #include <atomic>
@@ -237,6 +238,8 @@ struct ServerOptions {
     bool        allow_audio = false;
     /* --document-text-max-mib in bytes; 0 refuses file parts. See OaiLimits. */
     int64_t     document_text_max_bytes = 0;
+    /* --documents. See DocOptions. */
+    DocOptions  docs;
 
     /* What /server_info and /version report about the engine. `engine_info` is a JSON object as
      * text, spliced in verbatim under "engine": the server knows nothing of the device layer,
@@ -619,6 +622,7 @@ private:
     ServerOptions  opt_;
     OaiLimits      lim_;
     OaiDeps        odeps_;
+    std::unique_ptr<DocReader> docs_;
     Router         router_;
     Metrics        metrics_;
     HttpTransport  transport_;
