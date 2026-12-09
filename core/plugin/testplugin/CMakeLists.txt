@@ -18,6 +18,11 @@ target_compile_definitions(radtest_badabi PRIVATE RADTEST_BADABI=1)
 rad_add_plugin(radtest_badlayout testkernels/bad SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/testplugin.cc)
 target_compile_definitions(radtest_badlayout PRIVATE RADTEST_BADLAYOUT=1)
 
+# The engine's own layout fingerprinted without the fork's identity (RAD_ABI_FORK): another tree's
+# plugin whose structs happen to coincide under the same ABI number. Must be refused as well.
+rad_add_plugin(radtest_untagged testkernels/bad SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/testplugin.cc)
+target_compile_definitions(radtest_untagged PRIVATE RADTEST_BADLAYOUT=1 RADTEST_UNTAGGED=1)
+
 # Two architecture plugins claiming one architecture id: the first is identified, the second
 # refused.
 rad_add_plugin(radtest_arch testarch SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/testplugin.cc)

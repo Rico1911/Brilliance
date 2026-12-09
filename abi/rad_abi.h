@@ -20,6 +20,16 @@ extern "C" {
  * (rad_abi_layout.h), so two layouts given one number are refused as well. A new optional export
  * (e.g. rad_plugin_reference) is not a change of shape: a plugin without it gets the default. */
 #define RAD_ABI_VERSION 48u
+/* The tree that owns this numbering. Upstream Brilliance 0.4.x (Radiance 2.6/2.7) numbers its own
+ * layouts too, and this fork carries fields upstream has not (RadBuildCtx::encoder_external,
+ * RadKVStream's KV window). A number alone cannot tell the trees apart, so the fork's identity is
+ * hashed into the layout fingerprint (rad_abi_layout.h): a plugin built against another tree's abi/
+ * headers is refused at load even where its structs happen to coincide, and the engine names both
+ * sides. RAD_ABI_FORK_REV moves with every layout change of this fork, beside RAD_ABI_VERSION. */
+#define RAD_ABI_FORK     "brilliance-claude"
+#define RAD_ABI_FORK_REV 1u
+/* "BRLCLD" in the high bytes, the revision in the low ones: the value mixed into the fingerprint. */
+#define RAD_ABI_FORK_TAG (0x42524C434C440000ull | (unsigned long long)RAD_ABI_FORK_REV)
 /* Extra encoder feature planes carried with each request. */
 #define RAD_ENCODER_MAX_AUX 4
 

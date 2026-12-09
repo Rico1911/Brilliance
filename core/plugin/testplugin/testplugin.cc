@@ -628,7 +628,13 @@ static const RadKernelInfo kKernels[] = {
       .domain = RAD_DOMAIN_DEVICE, .priority = 1000, .launch = t_launch },
 };
 
-#if defined(RADTEST_BADLAYOUT)
+#if defined(RADTEST_UNTAGGED)
+static const RadPluginInfo kInfo = {
+    RAD_PLUGIN_KERNEL, "radtest_untagged", "0.1",
+    "this engine's version and struct layout without the fork's identity, as another tree with "
+    "the same layout computes it; must be refused at load", "host",
+};
+#elif defined(RADTEST_BADLAYOUT)
 static const RadPluginInfo kInfo = {
     RAD_PLUGIN_KERNEL, "radtest_badlayout", "0.1",
     "reports this engine's ABI version over another layout; must be refused at load", "host",
@@ -650,7 +656,12 @@ uint32_t rad_plugin_abi_version(void) { return RAD_ABI_VERSION + 7u; }
 #else
 uint32_t rad_plugin_abi_version(void) { return RAD_ABI_VERSION; }
 #endif
-#if defined(RADTEST_BADLAYOUT)
+#if defined(RADTEST_UNTAGGED)
+/* Every struct where this engine has it, under the same number, but fingerprinted without
+ * RAD_ABI_FORK_TAG: what upstream's headers compute for a layout that happens to coincide. The
+ * number cannot tell the trees apart; the tag does. */
+uint64_t rad_plugin_abi_layout(void) { return rad_abi_layout_tagged(0); }
+#elif defined(RADTEST_BADLAYOUT)
 /* Deliberately wrong: the right version over another layout, as a plugin built against another
  * tree's headers at the same number reports it. Refused at load with both fingerprints. */
 uint64_t rad_plugin_abi_layout(void) { return rad_abi_layout() ^ 1u; }

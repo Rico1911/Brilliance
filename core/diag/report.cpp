@@ -158,7 +158,8 @@ std::string render(const std::vector<ConfigRow>& config, const std::vector<Decis
     /* Brilliance: the port's release and source commit, the upstream pin, and the plugin ABI the
      * plugins were held to, each on its own. */
     o += "BUILD -- Brilliance " BRILLIANCE_VERSION " (" BRILLIANCE_COMMIT "), upstream radiance "
-         BRILLIANCE_UPSTREAM ", plugin ABI " + std::to_string(RAD_ABI_VERSION) + "\n";
+         BRILLIANCE_UPSTREAM ", plugin ABI " + std::to_string(RAD_ABI_VERSION) + " (" RAD_ABI_FORK
+         " layout r" + std::to_string(RAD_ABI_FORK_REV) + ")\n";
 #endif
     o += r.all_options
              ? "CONFIGURATION -- every option, the value in force, and where it came from\n"
@@ -308,7 +309,9 @@ std::string to_json(const std::vector<ConfigRow>& config, const std::vector<Deci
     run["version"] = r.version;
 #if defined(_WIN32)
     run["brilliance"] = { { "version", BRILLIANCE_VERSION }, { "commit", BRILLIANCE_COMMIT },
-                          { "upstream", BRILLIANCE_UPSTREAM }, { "plugin_abi", (int)RAD_ABI_VERSION } };
+                          { "upstream", BRILLIANCE_UPSTREAM }, { "plugin_abi", (int)RAD_ABI_VERSION },
+                          { "plugin_abi_fork", RAD_ABI_FORK },
+                          { "plugin_abi_fork_rev", (int)RAD_ABI_FORK_REV } };
 #endif
     run["device_build"] = r.device_build;
     run["tp"] = r.tp;

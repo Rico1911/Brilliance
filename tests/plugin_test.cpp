@@ -241,6 +241,23 @@ TEST(a_foreign_layout_under_the_right_version_is_refused) {
     CHECK(has(e, fmt("this engine's %016llx", (unsigned long long)rad_abi_layout())));
 }
 
+/* The same number and, by construction, the same structs, but without this fork's identity in the
+ * fingerprint: upstream Brilliance 0.4.2 numbers its own, different, layout 49 too. Refused, with
+ * the fork named, and the identity changes the fingerprint (it is not a no-op). */
+TEST(a_layout_without_the_forks_identity_is_refused) {
+    CHECK(rad_abi_layout_tagged(0) != rad_abi_layout());
+    CHECK(rad_abi_layout_tagged(RAD_ABI_FORK_TAG) == rad_abi_layout());
+    Registry r;
+    const int st = r.load_plugin(bad_dir() + "/radtest_untagged.so", 0);
+    CHECK_EQ(st, RAD_E_ABI);
+    CHECK_EQ(r.plugins().size(), (size_t)0);
+    const std::string e = errs(r);
+    CHECK(has(e, "radtest_untagged.so"));
+    CHECK(has(e, "another layout"));
+    CHECK(has(e, fmt("%016llx", (unsigned long long)rad_abi_layout_tagged(0))));
+    CHECK(has(e, RAD_ABI_FORK));
+}
+
 /* Two disagreeing schemas would make the same positional call mean different things depending on
  * which plugin won selection. Refused at load, with both plugins named. */
 TEST(schema_conflict_is_refused_with_both_plugins_named) {

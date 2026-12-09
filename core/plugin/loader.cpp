@@ -203,8 +203,9 @@ int Registry::stage_(const std::string& path, Staged* out) {
     if (v != RAD_ABI_VERSION) {
         /* Named by file, not RadPluginInfo::name: that struct's layout may differ across ABI
          * versions. Both versions are printed so the operator can tell which side is stale. */
-        err_("plugin '%s' was built against ABI version %u; this engine is version %u -- refused",
-             path.c_str(), v, (unsigned)RAD_ABI_VERSION);
+        err_("plugin '%s' was built against ABI version %u; this engine is version %u (%s layout "
+             "r%u) -- refused", path.c_str(), v, (unsigned)RAD_ABI_VERSION, RAD_ABI_FORK,
+             (unsigned)RAD_ABI_FORK_REV);
         unstage_(*out);
         return RAD_E_ABI;
     }
@@ -220,10 +221,14 @@ int Registry::stage_(const std::string& path, Staged* out) {
     }
     static const uint64_t mine = rad_abi_layout();
     if (const uint64_t theirs = layout(); theirs != mine) {
+        /* The fingerprint carries the tree's identity (RAD_ABI_FORK): a plugin from another tree
+         * that numbers its layout alike (upstream 0.4.2's ABI 49) lands here, not in a struct. */
         err_("plugin '%s' reports ABI version %u, this engine's, but was built against another "
-             "layout of it (fingerprint %016llx, this engine's %016llx): its abi/ headers and the "
-             "engine's disagree on a struct; rebuild it against this engine's -- refused",
-             path.c_str(), v, (unsigned long long)theirs, (unsigned long long)mine);
+             "layout of it (fingerprint %016llx, this engine's %016llx, %s layout r%u): its abi/ "
+             "headers and the engine's disagree on a struct or come from another tree (upstream "
+             "Brilliance numbers its own layouts alike); rebuild it against this engine's -- refused",
+             path.c_str(), v, (unsigned long long)theirs, (unsigned long long)mine, RAD_ABI_FORK,
+             (unsigned)RAD_ABI_FORK_REV);
         unstage_(*out);
         return RAD_E_ABI;
     }

@@ -16,6 +16,7 @@
 #include "rad_test.h"
 
 #include "rad_abi.h"
+#include "rad_abi_layout.h"
 #include "rad_builder.h"
 #include "rad_device.h"
 #include "rad_encoding.h"
@@ -185,6 +186,25 @@ TEST(the_abi_layout_matches_the_table_for_its_version) {
     CHECK_EQ(bad, 0);
 }
 
+/* This fork's own appends, past every upstream field, at the offsets its plugins read them from:
+ * the external vision encoder flag (RadBuildCtx's old 240-byte end), the KV window of a stream (past
+ * host_bytes), and the batch's prefill tail mirror and layer range (past mm_aux). Upstream 0.4.2
+ * puts RadBatch::filt_b at 544, where this fork has prefill_tail_h: the layouts are not compatible,
+ * and the fork's identity in the fingerprint
+ * (RAD_ABI_FORK_TAG) is what refuses the other tree's plugins. */
+TEST(the_forks_own_fields_sit_past_upstreams_and_carry_its_identity) {
+    CHECK_EQ(offsetof(RadBuildCtx, encoder_external), (size_t)240);
+    CHECK_EQ(sizeof(RadBuildCtx), (size_t)248);
+    CHECK_EQ(offsetof(RadBatch, prefill_tail_h), (size_t)544);
+    CHECK_EQ(offsetof(RadBatch, layer_lo), (size_t)552);
+    CHECK_EQ(offsetof(RadBatch, layer_hi), (size_t)556);
+    CHECK_EQ(sizeof(RadBatch), (size_t)560);
+    CHECK(offsetof(RadKVStream, blocks) > offsetof(RadKVStream, host_bytes));
+    CHECK_EQ(offsetof(RadKVStream, cold) + sizeof(void*), sizeof(RadKVStream));
+    CHECK(rad_abi_layout() == rad_abi_layout_tagged(RAD_ABI_FORK_TAG));
+    CHECK(rad_abi_layout() != rad_abi_layout_tagged(0));
+}
+
 /* rad_yarn.h's C form computes what its C++ form does, bit for bit, over a sweep of coefficients
  * and rotary indices, and both validate alike: one is what a C plugin's kernel runs, the other
  * what libref, libavx and libr4d run. */
@@ -231,7 +251,8 @@ TEST(the_draft_head_and_expert_split_fields_are_appended_past_the_old_end) {
     CHECK_EQ(offsetof(RadBuildCtx, expert_split), (size_t)208);
     CHECK_EQ(offsetof(RadBuildCtx, dspark_walk), (size_t)216);
     CHECK_EQ(offsetof(RadBuildCtx, kv_host_tokens), (size_t)224);
-    CHECK_EQ(sizeof(RadBuildCtx), (size_t)240);
+    /* 240 upstream; this fork appends encoder_external there (see the vision sidecar test). */
+    CHECK_EQ(sizeof(RadBuildCtx), (size_t)248);
 }
 
 /* ABI 43: a checkpoint inside the step. The probe's flag takes the tail padding behind gen_shape;
@@ -261,7 +282,8 @@ TEST(the_slice_layer_fields_are_appended_past_the_old_ends) {
     CHECK_EQ(offsetof(RadBuildCtx, layer_slices), (size_t)220);
     CHECK_EQ(offsetof(RadBuildCtx, kv_host_tokens), (size_t)224);
     CHECK_EQ(offsetof(RadBuildCtx, trunk_shard), (size_t)232);
-    CHECK_EQ(sizeof(RadBuildCtx), (size_t)240);
+    CHECK_EQ(offsetof(RadBuildCtx, attn_shard), (size_t)236);
+    CHECK_EQ(sizeof(RadBuildCtx), (size_t)248);
     CHECK_EQ(offsetof(RadBatch, vl_mask), (size_t)496);
     CHECK_EQ(offsetof(RadBatch, n_mm_aux), (size_t)504);
     CHECK_EQ(offsetof(RadBatch, mm_aux), (size_t)512);

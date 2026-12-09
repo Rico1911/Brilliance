@@ -37,10 +37,12 @@ static inline uint64_t rad_abi_layout_mix(uint64_t h, uint64_t v) {
     return h;
 }
 
-/* The fingerprint of the abi/ headers this translation unit was compiled against. */
-static inline uint64_t rad_abi_layout(void) {
+/* The fingerprint of the abi/ headers this translation unit was compiled against, under the tree
+ * identity `fork_tag` (0: none, as upstream computes it; see RAD_ABI_FORK in rad_abi.h). */
+static inline uint64_t rad_abi_layout_tagged(uint64_t fork_tag) {
     uint64_t h = 0xcbf29ce484222325ull;
     h = rad_abi_layout_mix(h, RAD_ABI_VERSION);
+    if (fork_tag) h = rad_abi_layout_mix(h, fork_tag);
 #define ABI_STRUCT(T) h = rad_abi_layout_mix(h, sizeof(T));
 #define ABI_FIELD(T, f)                                         \
     h = rad_abi_layout_mix(h, offsetof(T, f));                  \
@@ -50,6 +52,9 @@ static inline uint64_t rad_abi_layout(void) {
 #undef ABI_FIELD
     return h;
 }
+
+/* The fingerprint a plugin exports and the loader compares: this tree's layout under its identity. */
+static inline uint64_t rad_abi_layout(void) { return rad_abi_layout_tagged(RAD_ABI_FORK_TAG); }
 
 /* The export the loader reads beside rad_plugin_abi_version: written once in a plugin, at file
  * scope. */
