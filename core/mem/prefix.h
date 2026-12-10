@@ -614,6 +614,9 @@ public:
         /* Entries and snapshots sweep_dead gave up: cached KV past the deepest snapshot a lookup
          * can still reach, and snapshots past a block the cache lost. Nothing could hit them. */
         int64_t dead = 0, ckpt_dead = 0;
+        /* CACHE CA-03 shared-head leases: taken, entries/snapshots spared by one, and leased
+         * entries/snapshots taken anyway because nothing else could go. */
+        int64_t leases = 0, lease_spared = 0, lease_broken = 0;
         /* Every entry the cache gave up, by where it was and why, for one drop counter
          * (radiance:kv_dropped_tokens_total): kDropVram and kDropHost lose the KV, kDropToHost
          * only moves it off the card. In entries; an entry is block_size() tokens. */
@@ -636,6 +639,9 @@ private:
         /* Last hit or publish, monotonic clock. Every path that moves an entry to the LRU's back
          * stamps it, so the list is in this order and expiry stops at the first entry it keeps. */
         uint64_t used_ns = 0;
+        /* CACHE CA-03: a shared head's entries are leased until this monotonic stamp (0: none).
+         * Eviction and checkpoint retention pass over them while anything else can go. */
+        uint64_t lease_ns = 0;
         std::list<BlockHash>::iterator lru;
     };
     struct Ckpt {
@@ -757,6 +763,21 @@ private:
         return std::find(reserved_.begin(), reserved_.end(), h) != reserved_.end();
     }
     mutable uint64_t clock_ = 0;
+    /* CACHE CA-03 shared-head lease (opt-in, BRILLIANCE_PREFIX_LEASE_S > 0). A lookup that leaves
+     * a cached chain where the cache knows another continuation (a head two prompts share) of at
+     * least lease_min_ tokens leases the head's entries for lease_ttl_ns_. Leases are bounded by
+     * lease_max_ entries in all (oldest dropped first) and never block an eviction that has
+     * nothing else to take. */
+    struct Lease { BlockHash tip; std::vector<BlockHash> chain; uint64_t until = 0; };
+    mutable std::vector<Lease> leases_;
+    uint64_t lease_ttl_ns_ = 0;
+    int64_t  lease_min_ = 0, lease_max_ = 0;
+    void lease_chain(const std::vector<BlockHash>& hs, int64_t n_blocks) const;
+    bool leased(const Entry& e, uint64_t now) const { return e.lease_ns > now; }
+    bool leased_key(const BlockHash& h, uint64_t now) const {
+        auto it = map_.find(h);
+        return it != map_.end() && it->second.lease_ns > now;
+    }
     std::unique_ptr<CheckpointPolicy> policy_;
     int64_t drafter_floor_ = 0;
     mutable Stats stats_;

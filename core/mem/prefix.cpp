@@ -5,6 +5,7 @@
 #include "mem/kvtier.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <numeric>
 #include <unordered_map>
@@ -211,6 +212,16 @@ int PrefixCache::configure(const Config& cfg, KVManager* kv, int64_t checkpoint_
     policy_ = make_checkpoint_policy(cfg.checkpoint_policy, checkpoint_interval);
     policy_->set_floor(drafter_floor_);
     report_.clear();
+    leases_.clear();
+    lease_ttl_ns_ = 0;
+    if (const char* v = std::getenv("BRILLIANCE_PREFIX_LEASE_S")) {
+        const double s = std::atof(v);
+        if (s > 0) lease_ttl_ns_ = (uint64_t)(s * 1e9);
+    }
+    lease_min_ = 2048;
+    if (const char* v = std::getenv("BRILLIANCE_PREFIX_LEASE_MIN")) lease_min_ = std::max<int64_t>(1, std::atoll(v));
+    lease_max_ = 131072;   /* tokens; turned into entries once block_size_ is known */
+    if (const char* v = std::getenv("BRILLIANCE_PREFIX_LEASE_TOKENS")) lease_max_ = std::max<int64_t>(0, std::atoll(v));
 
     if (!kv) return RAD_E_INVAL;
     if (!cfg.prefix_cache) {
@@ -496,6 +507,12 @@ CacheHit PrefixCache::lookup_impl(const std::vector<int32_t>& tokens,
 
     if (departed && matched > 0 && matched_entries[(size_t)matched - 1]->n_children >= 2)
         hit.branch_at = (int32_t)(matched * block_size_);
+    /* CACHE CA-03: the prompt leaves the cached chain where another continuation is known (not
+     * the tip of a conversation it extends): the matched head is shared, lease it. */
+    if (!read_only && lease_ttl_ns_ > 0 && departed && matched > 0 &&
+        matched_entries[(size_t)matched - 1]->n_children >= 1 &&
+        matched * block_size_ >= lease_min_)
+        lease_chain(hs, matched);
 
     /* Back a full hit off by one entry so one token remains to compute a logit from. */
     if (matched * block_size_ >= (int64_t)tokens.size() && matched > 0) --matched;
@@ -1147,22 +1164,67 @@ void PrefixCache::release_blocks(const Entry& e) {
         kv_->release_block(entry_groups_[k], e.blocks[k]);
 }
 
+void PrefixCache::lease_chain(const std::vector<BlockHash>& hs, int64_t n_blocks) const {
+    if (lease_ttl_ns_ == 0 || n_blocks <= 0 || block_size_ <= 0) return;
+    const int64_t cap = lease_max_ / block_size_;
+    if (n_blocks > cap) return;   /* a head past the whole budget is not leased */
+    const uint64_t now = rad_mono_ns();
+    const uint64_t until = now + lease_ttl_ns_;
+    const BlockHash tip = hs[(size_t)n_blocks - 1];
+    /* Drop expired leases, and refresh this head's if it has one. */
+    bool fresh = true;
+    for (size_t i = 0; i < leases_.size();) {
+        if (leases_[i].tip == tip) { leases_[i].until = until; fresh = false; ++i; continue; }
+        if (leases_[i].until <= now) { leases_.erase(leases_.begin() + (ptrdiff_t)i); continue; }
+        ++i;
+    }
+    if (fresh) {
+        Lease l;
+        l.tip = tip;
+        l.chain.assign(hs.begin(), hs.begin() + n_blocks);
+        l.until = until;
+        leases_.push_back(std::move(l));
+        ++stats_.leases;
+        RAD_INFO("prefix cache: shared head of %lld tokens leased for %.0f s",
+                 (long long)(n_blocks * block_size_), (double)lease_ttl_ns_ / 1e9);
+    }
+    /* Budget: the oldest leases go first. */
+    auto total = [&] { int64_t t = 0; for (const auto& l : leases_) t += (int64_t)l.chain.size(); return t; };
+    while (!leases_.empty() && total() > cap) {
+        auto old = std::min_element(leases_.begin(), leases_.end(),
+                                    [](const Lease& a, const Lease& b) { return a.until < b.until; });
+        leases_.erase(old);
+    }
+    /* Restamp: clear every leased stamp and set it from the leases that remain (heads overlap). */
+    for (auto& kv : map_) kv.second.lease_ns = 0;
+    for (const auto& l : leases_)
+        for (const BlockHash& h : l.chain) {
+            auto it = map_.find(h);
+            if (it != map_.end()) it->second.lease_ns = std::max(it->second.lease_ns, l.until);
+        }
+}
+
 int64_t PrefixCache::evict_lru(int64_t n) {
     int64_t done = 0;
     /* One pass over the list as it was on entry. An entry a live sequence also holds is in use:
      * it moves to the back, stamped, so the list stays in clock order and the next call does not
      * walk the same shared run. */
     const uint64_t now = rad_mono_ns();
+    /* CACHE CA-03: a leased entry is passed over like one in use; a second pass takes leased ones
+     * too when the first could not free enough (a lease never starves an allocation). */
+    for (int pass = 0; pass < (lease_ttl_ns_ > 0 ? 2 : 1) && done < n; ++pass)
     for (int64_t seen = (int64_t)lru_.size(); done < n && seen > 0 && !lru_.empty(); --seen) {
         const BlockHash h = lru_.front();
         auto it = map_.find(h);
         if (it == map_.end()) { lru_.pop_front(); continue; }
         Entry& e = it->second;
-        if (shared_with_live(e)) {
+        if (shared_with_live(e) || (pass == 0 && leased(e, now))) {
+            if (!shared_with_live(e)) ++stats_.lease_spared;
             lru_.splice(lru_.end(), lru_, lru_.begin());
             e.used_ns = now;
             continue;
         }
+        if (leased(e, now)) ++stats_.lease_broken;
         lru_.pop_front();
         e.in_lru = false;
         release_blocks(e);
@@ -1194,6 +1256,7 @@ int64_t PrefixCache::trim_sparing(int64_t n_entries,
     const bool keep = tiers_ && tiers_->host_on();
     const uint64_t now = rad_mono_ns();
     int64_t done = 0;
+    for (int pass = 0; pass < (lease_ttl_ns_ > 0 ? 2 : 1) && done < n_entries; ++pass) {
     auto it = lru_.begin();
     for (int64_t seen = (int64_t)lru_.size(); it != lru_.end() && done < n_entries && seen > 0;
          --seen) {
@@ -1202,6 +1265,9 @@ int64_t PrefixCache::trim_sparing(int64_t n_entries,
         if (m == map_.end()) { it = lru_.erase(it); continue; }
         Entry& e = m->second;
         if (spare && spare->count(h)) { ++it; continue; }
+        /* CACHE CA-03: leased entries only on the second pass. */
+        if (pass == 0 && leased(e, now)) { ++stats_.lease_spared; ++it; continue; }
+        if (leased(e, now)) ++stats_.lease_broken;
         if (shared_with_live(e)) {
             /* In use: to the back, as in evict_lru. */
             auto next = std::next(it);
@@ -1227,6 +1293,7 @@ int64_t PrefixCache::trim_sparing(int64_t n_entries,
             dead_pending_ = true;
         }
         ++done;
+    }
     }
     return done;
 }
@@ -1459,6 +1526,8 @@ int64_t PrefixCache::retain(uint64_t session) {
          * chain there (a rewritten last message), and its next turn most likely resumes there
          * again. */
         if (e->second.resumed > tip_made) { kept.push_back(a.second); continue; }
+        /* CACHE CA-03: a snapshot on a leased shared head stays while the lease runs. */
+        if (leased_key(a.second, rad_mono_ns())) { kept.push_back(a.second); ++stats_.lease_spared; continue; }
         RAD_DEBUG("prefix cache: snapshot at %lld of session %llu released by retention '%s' "
                   "(unused for %.1f s)", (long long)e->second.pos,
                   (unsigned long long)e->second.session, policy_->name(),
@@ -1516,10 +1585,19 @@ int PrefixCache::reserve_checkpoint(uint64_t session, int64_t pos, const BlockHa
              * rewrites its last message leaves one tip per turn that no later turn reaches, while
              * the anchor every turn resumes from is used each turn. */
             const Ckpt* victim = nullptr;
+            const uint64_t lnow = rad_mono_ns();
+            bool victim_leased = false;
             for (const auto& kvp : ck_by_prefix_) {
                 if (handed(kvp.first) || reserved(kvp.first)) continue;
-                if (!victim || kvp.second.used < victim->used) victim = &kvp.second;
+                /* CACHE CA-03: an unleased snapshot before any leased one, LRU within each. */
+                const bool l = leased_key(kvp.first, lnow);
+                if (!victim || (victim_leased && !l) ||
+                    (victim_leased == l && kvp.second.used < victim->used)) {
+                    victim = &kvp.second;
+                    victim_leased = l;
+                }
             }
+            if (victim && victim_leased) ++stats_.lease_broken;
             if (!victim) {
                 ++stats_.ckpt_refused;
                 RAD_DEBUG("prefix cache: no snapshot at %lld for session %llu: every one of the "
@@ -1666,6 +1744,13 @@ int64_t PrefixCache::expire(uint64_t now_ns, uint64_t ttl_ns) {
         if (it == map_.end()) { lru_.pop_front(); continue; }
         Entry& e = it->second;
         if (e.used_ns >= cutoff) break;
+        /* CACHE CA-03: a leased head outlives the idle TTL while its lease runs. */
+        if (leased(e, now_ns)) {
+            lru_.splice(lru_.end(), lru_, lru_.begin());
+            e.used_ns = now_ns;
+            ++stats_.lease_spared;
+            continue;
+        }
         lru_.pop_front();
         e.in_lru = false;
         release_blocks(e);
