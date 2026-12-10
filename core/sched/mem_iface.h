@@ -551,6 +551,10 @@ inline void media_keys(const Request& r, std::vector<MMContentKey>* out,
         k.hash = control_vector_salt ^ 0x43455643ull;   /* "CVEC" */
         out->push_back(k);
     }
+    /* CACHE CA-07: a tenant's cache_salt is one more span over the whole sequence; unsalted
+     * requests add none and hash exactly as before. */
+    if (r.cache_salt != 0)
+        out->push_back(MMContentKey{0, INT32_MAX, (r.cache_salt * 0x9e3779b97f4a7c15ull) ^ 0x53414C54ull});   /* "SALT" */
     if (!r.media) return;
     const mm::PromptMedia& pm = *r.media;
     for (const mm::RopeLayout::Run& run : pm.rope.runs) {

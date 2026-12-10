@@ -277,6 +277,7 @@ ApiError err_internal(const std::string& why) {
 namespace {
 
 const char* kAcceptedCommon[] = {
+    "cache_salt",
     "model", "stream", "stream_options", "usage", "n", "seed", "stop", "max_tokens",
     "max_completion_tokens", "max_output_tokens", "max_new_tokens", "n_predict",
     "temperature", "top_p", "top_k", "min_p", "typical_p", "typ_p",
@@ -511,6 +512,21 @@ KeyPolicy request_key_policy() {
 }
 
 /* The body of every generation endpoint: one JSON object, parsed into a bounded tree. */
+/* CACHE CA-07: vLLM's `cache_salt`, a non-empty string of at most 256 bytes, keys the request's
+ * prefix-cache entries (tenant isolation). FNV-1a 64, never 0. */
+static bool read_cache_salt(const json& b, OaiRequest* out, ApiError* err) {
+    auto it = b.find("cache_salt");
+    if (it == b.end() || it->is_null()) return true;
+    if (!it->is_string() || it->get<std::string>().empty() || it->get<std::string>().size() > 256) {
+        *err = err_bad("cache_salt", "cache_salt must be a non-empty string of at most 256 bytes");
+        return false;
+    }
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : it->get<std::string>()) { h ^= c; h *= 1099511628211ull; }
+    out->cache_salt = h ? h : 1;
+    return true;
+}
+
 int parse_request_object(const std::string& body, const OaiLimits& lim, json* b, ApiError* err) {
     bool over = false, deep = false;
     *b = parse_json_bounded(body, lim.max_ctx, &over, &deep);
@@ -2295,6 +2311,7 @@ int parse_chat_request(const std::string& body, const OaiDeps& d, const OaiLimit
     begin_request(out, Endpoint::Chat, "chatcmpl-", lim);
     if (!lim.version.empty()) out->system_fingerprint = "radiance-" + lim.version;
     if (!read_model(b, lim, out, err)) return RAD_E_INVAL;
+    if (!read_cache_salt(b, out, err)) return RAD_E_INVAL;
 
     RAD_TRY(parse_sampling(b, lim, out, err));
     std::string schema_json;
@@ -2723,6 +2740,7 @@ int parse_completion_request(const std::string& body, const OaiDeps& d, const Oa
     begin_request(out, Endpoint::Completion, "cmpl-", lim);
     if (!lim.version.empty()) out->system_fingerprint = "radiance-" + lim.version;
     if (!read_model(b, lim, out, err)) return RAD_E_INVAL;
+    if (!read_cache_salt(b, out, err)) return RAD_E_INVAL;
 
     RAD_TRY(parse_sampling(b, lim, out, err));
     RAD_TRY(parse_output_format(b, d, out, err));

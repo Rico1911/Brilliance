@@ -80,6 +80,8 @@ struct PromptInput {
 };
 
 struct OaiRequest {
+    /* CACHE CA-07: `cache_salt` (vLLM), hashed to a nonzero key; 0 when absent (Request::cache_salt). */
+    uint64_t cache_salt = 0;
     Endpoint    endpoint = Endpoint::Chat;
     std::string model;
     std::string id;               /* "chatcmpl-..." / "cmpl-..." */

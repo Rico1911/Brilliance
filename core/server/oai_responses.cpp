@@ -352,6 +352,8 @@ int responses_to_chat(const std::string& body, const OaiLimits& lim, std::string
         else o["tool_choice"] = type;
     }
     if (b.contains("max_output_tokens")) o["max_tokens"] = b.at("max_output_tokens");
+    /* CACHE CA-07: the tenant's cache_salt rides along (parse_chat_request vets it). */
+    if (b.contains("cache_salt")) o["cache_salt"] = b.at("cache_salt");
     auto re = b.find("reasoning");
     if (re != b.end() && re->is_object() && re->contains("effort") && re->at("effort").is_string())
         o["reasoning_effort"] = re->at("effort");

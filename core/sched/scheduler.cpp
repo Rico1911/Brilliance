@@ -2488,7 +2488,7 @@ bool Scheduler::live_fork_wait(SchedReq& s) {
         if (&o == &s || !o.req) return;
         const Request& a = *o.req;
         if (a.media || a.embed || a.lora_slot != b.lora_slot || a.lora_uid != b.lora_uid ||
-            a.cvec_salt != b.cvec_salt)
+            a.cvec_salt != b.cvec_salt || a.cache_salt != b.cache_salt)
             return;
         if (a.n_computed >= (int64_t)a.prompt.size()) return;   /* decoding: nothing to share live */
         size_t n = std::min(a.prompt.size(), b.prompt.size());

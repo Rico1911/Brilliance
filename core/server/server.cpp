@@ -629,7 +629,7 @@ int Server::submit_all(const OaiRequest& r, std::vector<Generation>* gens, ApiEr
          * every choice of it starts from the same parcel. Plain text only: an adapter or a
          * control vector changes what a block holds, and the prefill end ran neither. */
         std::shared_ptr<KVParcel> parcel;
-        if (lora_slot < 0 && !projection_on) parcel = handoff_prefill(r, p, gone);
+        if (lora_slot < 0 && !projection_on && r.cache_salt == 0) parcel = handoff_prefill(r, p, gone);
         if (stopping_.load() || (gone && *gone && (*gone)())) {
             gens->resize(first);
             *err = err_overloaded(kLeaving);
@@ -650,6 +650,7 @@ int Server::submit_all(const OaiRequest& r, std::vector<Generation>* gens, ApiEr
             if (!r.stops_after.empty()) g.detok->defer_stops_until(r.stops_after);
 
             Request rq;
+            rq.cache_salt = r.cache_salt;
             rq.prompt = r.prompts[p].tokens;
             rq.sp = r.sp;
             rq.sp.use_control_vector = projection_on;

@@ -831,6 +831,10 @@ struct Request {
      * drops the claim when it closes the request; the salt stays. All zero without slots. */
     int32_t              cvec_offset = 0;
     uint64_t             cvec_salt = 0;
+    /* CACHE CA-07: the request's cache_salt (vLLM's field), hashed; 0 for none. A salted request's
+     * prefix-cache blocks and snapshots are keyed under it, so it shares cached KV only with
+     * requests carrying the same salt (one tenant), and a live fork never pairs it with another. */
+    uint64_t             cache_salt = 0;
     bool                 cvec_add = false;
     std::shared_ptr<void> cvec_hold;
     /* Optional second stacked control-vector slot (applied right after pass 1 on every steered
