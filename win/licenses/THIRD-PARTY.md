@@ -243,6 +243,17 @@ and the architectures over it out of tree. `NOTICE`, one directory up, still nam
 radiance-exl3's notice and exllamav3's MIT text (Copyright (c) 2025 Turboderp,
 https://github.com/turboderp-org/exllamav3).
 
+## rad-pdf.exe: PDFium (the --documents reader)
+
+`rad-pdf.exe` (tools/rad_pdf.cpp, built by `tools/build-rad-pdf.cmd`) links PDFium (chromium/8209,
+f49e2ed, BSD-3-Clause) statically, without V8 or XFA, and with it these components: AGG 2.3 (MIT),
+FreeType (FTL; the FreeType Project is credited here as the FTL asks), Little CMS 2 (MIT), OpenJPEG
+(BSD-2-Clause), HarfBuzz (MIT), Highway and Abseil (Apache-2.0), Brotli (MIT), ICU (Unicode-3.0),
+libjpeg-turbo (IJG and BSD-3-Clause; "this software is based in part on the work of the Independent
+JPEG Group"), libyuv (BSD-3-Clause) and zlib (Zlib). The texts are in `pdfium/`, with
+`pdfium/MANIFEST.txt` (file, licence, source path, SHA256) and `pdfium/REVINFO.txt` (every pinned
+dependency revision). The engine installs them under `share/doc/radiance/third_party/pdfium/`.
+
 ## Attribution these licences ask for in the documentation
 
 **ROCr (NCSA).** `amdhip64_7.dll` contains AMD's ROCr HSA runtime, redistributed under the
