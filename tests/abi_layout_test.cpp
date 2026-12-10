@@ -345,13 +345,11 @@ TEST(the_op_schema_table_is_strictly_sorted_and_every_row_is_found) {
     int bad = 0;
     for (int i = 0; i < RAD_OP_SCHEMA_COUNT; ++i) {
         if (i > 0 && std::strcmp(kRadOpSchemas[i - 1].op, kRadOpSchemas[i].op) >= 0) {
-            std::printf("    out of order: %s before %s
-", kRadOpSchemas[i - 1].op, kRadOpSchemas[i].op);
+            std::printf("    out of order: %s before %s\n", kRadOpSchemas[i - 1].op, kRadOpSchemas[i].op);
             ++bad;
         }
         if (rad_op_schema_find(kRadOpSchemas[i].op) != &kRadOpSchemas[i]) {
-            std::printf("    not found: %s
-", kRadOpSchemas[i].op);
+            std::printf("    not found: %s\n", kRadOpSchemas[i].op);
             ++bad;
         }
     }
