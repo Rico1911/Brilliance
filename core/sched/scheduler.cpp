@@ -2460,6 +2460,62 @@ Scheduler::PreemptResult Scheduler::preempt_back() {
 /* ------------------------------------------------------------------ admission */
 /* Admission checks the KV budget before a request enters running; a request admitted without the
  * blocks to run would be preempted on its first step, a full recompute for nothing. */
+/* CACHE CA-02 (research, opt-in BRILLIANCE_LIVE_FORK=1): agents fanned out over one code base
+ * arrive together, and each computed the shared head itself -- the prefix cache publishes a
+ * prompt only when its request closes. Here a fresh prompt that shares at least
+ * BRILLIANCE_LIVE_FORK_MIN tokens (default 2048) with a prefill still short of that point names
+ * the head (on the checkpoint quantum) as the leader's Request::checkpoint_at and live_pub_at:
+ * the leader snapshots there and publishes its prefix at that commit, and the follower waits
+ * until then and takes an ordinary hit. Same cache identity only (adapter, control vector, loop
+ * passes, no media); a leader that is preempted, closes or has passed the head releases its
+ * followers, who then take whatever the cache holds. Output law unchanged: the follower resumes
+ * from a published prefix as any hit does. */
+bool Scheduler::live_fork_wait(SchedReq& s) {
+    static const bool on = [] { const char* e = std::getenv("BRILLIANCE_LIVE_FORK"); return e && e[0] == '1'; }();
+    static const int64_t min_tok = [] {
+        const char* e = std::getenv("BRILLIANCE_LIVE_FORK_MIN");
+        const long long v = e ? std::atoll(e) : 0;
+        return v > 0 ? (int64_t)v : (int64_t)2048;
+    }();
+    if (!on || !geo_.checkpoints() || geo_.quantum <= 0 || !pc_) return false;
+    const Request& b = *s.req;
+    if (b.media || b.embed || b.parcel_in || b.parcel_out) return false;
+    int64_t best = 0;
+    SchedReq* lead = nullptr;
+    auto consider = [&](int32_t slot) {
+        if (slot < 0 || (size_t)slot >= reqs_.size() || !reqs_[(size_t)slot]) return;
+        SchedReq& o = *reqs_[(size_t)slot];
+        if (&o == &s || !o.req) return;
+        const Request& a = *o.req;
+        if (a.media || a.embed || a.lora_slot != b.lora_slot || a.lora_uid != b.lora_uid ||
+            a.cvec_salt != b.cvec_salt)
+            return;
+        if (a.n_computed >= (int64_t)a.prompt.size()) return;   /* decoding: nothing to share live */
+        size_t n = std::min(a.prompt.size(), b.prompt.size());
+        if (n > 0) --n;
+        size_t l = 0;
+        while (l < n && a.prompt[l] == b.prompt[l]) ++l;
+        if ((int64_t)l > best) { best = (int64_t)l; lead = &o; }
+    };
+    for (int32_t sl : running_) consider(sl);
+    for (const StepEntry& e : plan_.e) consider(e.slot);
+    if (!lead) return false;
+    const int64_t keep = best / geo_.quantum * geo_.quantum;
+    if (keep < min_tok) return false;
+    Request& L = *lead->req;
+    if (L.n_computed >= keep) return false;   /* passed (or published) it: the lookup decides */
+    /* What the leader itself took from the cache the follower's own lookup takes too: wait only
+     * for a head that much longer than that. */
+    if (keep - (int64_t)L.n_cached < min_tok) return false;
+    if (lead->live_pub_at != keep) {
+        if (L.checkpoint_at == 0 || L.checkpoint_at > keep) L.checkpoint_at = keep;
+        lead->live_pub_at = keep;
+        RAD_INFO("live fork: request %llu waits for request %llu's head of %lld tokens",
+                 (unsigned long long)b.id, (unsigned long long)L.id, (long long)keep);
+    }
+    return true;
+}
+
 int Scheduler::admit_one(SchedReq& s, int64_t budget, int64_t reserve,
                          int64_t mixed_target_shares) {
     idle_refuse_ = false;
@@ -2539,6 +2595,12 @@ int Scheduler::admit_one(SchedReq& s, int64_t budget, int64_t reserve,
         room_wait_ = true;
         return kAdmitWait;
     }
+
+    /* CACHE CA-02 live fork: a fresh prompt whose head a running prefill is still computing
+     * waits for that head instead of computing it a second time beside it. */
+    if (r.n_computed == 0 && cfg_.prefix_cache && r.state != ReqState::Preempted &&
+        live_fork_wait(s))
+        return kAdmitWait;
 
     if (r.n_computed == 0 && cfg_.prefix_cache) {
         /* Restore before the lookup, which stops at the first block the tiers hold. This is
@@ -4659,6 +4721,16 @@ int Scheduler::commit(StepResult& res) {
             if (!slice_more) {
                 /* The checkpoint was committed above (the sliced chunk's on its last sub-step). */
                 r.n_computed += e.n_tokens;
+                /* CACHE CA-02: the head a waiting follower shares is computed (and snapshotted
+                 * above): publish it now instead of at this request's close. */
+                if (s.live_pub_at > 0 && r.n_computed >= s.live_pub_at) {
+                    const int64_t at = s.live_pub_at;
+                    s.live_pub_at = 0;
+                    const bool pub = publish_prefix(s);
+                    RAD_INFO("live fork: request %llu %s its head at %lld (computed %lld)",
+                             (unsigned long long)r.id, pub ? "published" : "could not publish",
+                             (long long)at, (long long)r.n_computed);
+                }
                 /* The chunk is committed: a window group returns its blocks below the window now,
                  * not at this sequence's next ensure(), which may be steps away. */
                 kv_->trim_window(r.id, r.n_computed);

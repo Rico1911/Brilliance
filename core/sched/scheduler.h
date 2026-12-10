@@ -172,6 +172,9 @@ struct SchedReq {
     /* Admission waited a step for a sequence's deferred release before cutting its restore
      * (Scheduler::admit_one); it waits once. */
     bool     restore_waited = false;
+    /* CACHE CA-02 live fork (BRILLIANCE_LIVE_FORK=1): a leader publishes its prefix once its
+     * prefill reaches live_pub_at, the head a waiting follower shares with it (0: none). */
+    int64_t  live_pub_at = 0;
     /* That attempt's restore came back cut (SchedMetrics::prefix_restore_cuts, counted once the
      * admission happens). */
     bool     restore_cut = false;
@@ -1285,6 +1288,8 @@ private:
     /* RAD_OK, or a negative status when the request cannot be admitted now, nor anything behind
      * it. `reserve`: tokens of the step to leave for the requests queued behind this one
      * (--busy-prefill-chunk; busy_cap); 0 plans the chunk on the whole budget. */
+    /* CACHE CA-02: true when this fresh prompt should wait for a running leader's head. */
+    bool live_fork_wait(SchedReq& s);
     int  admit_one(SchedReq& s, int64_t budget, int64_t reserve = 0,
                    int64_t mixed_target_shares = 0);
     /* Positive sentinel from admit_one: the request waits (its context is still being read off
