@@ -30,11 +30,14 @@
 #include "rad_spechub.h"
 #include "rad_types.h"
 #include "rad_yarn.h"
+#include "rad_op_schemas.h"
 
 #include "abi_layout.h"
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
+#include <cstring>
 #include <map>
 #include <set>
 #include <string>
@@ -333,6 +336,26 @@ TEST(the_trunk_shard_trade_fields_are_appended_past_the_old_ends) {
     CHECK_EQ(offsetof(RadBuildCtx, trunk_shard), (size_t)232);
     CHECK_EQ(offsetof(RadBuildCtx, attn_shard), (size_t)236);
     CHECK_EQ(offsetof(RadDeviceProps, mem_bw_bytes_per_s), (size_t)216);
+}
+
+/* rad_op_schema_find bisects kRadOpSchemas[], so the table must be strictly ascending by strcmp.
+ * A row out of place is found or missed depending on the table's size: dflash_couple_propose sat
+ * before dflash_conv_* (latent; ZX-03 found it when more ops moved the search path). */
+TEST(the_op_schema_table_is_strictly_sorted_and_every_row_is_found) {
+    int bad = 0;
+    for (int i = 0; i < RAD_OP_SCHEMA_COUNT; ++i) {
+        if (i > 0 && std::strcmp(kRadOpSchemas[i - 1].op, kRadOpSchemas[i].op) >= 0) {
+            std::printf("    out of order: %s before %s
+", kRadOpSchemas[i - 1].op, kRadOpSchemas[i].op);
+            ++bad;
+        }
+        if (rad_op_schema_find(kRadOpSchemas[i].op) != &kRadOpSchemas[i]) {
+            std::printf("    not found: %s
+", kRadOpSchemas[i].op);
+            ++bad;
+        }
+    }
+    CHECK_EQ(bad, 0);
 }
 
 RAD_TEST_MAIN()
